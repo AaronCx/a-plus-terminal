@@ -29,6 +29,36 @@
 //     cursor requires client-side rendering — Cursor gives the shape,
 //     PointerPos (when the server supports it) or locally injected input
 //     gives the position.
+//   * Unicode keysyms in VNCKeyCode.withCharacter (SDK/Input/VNCKeyCode.swift):
+//     a non-ASCII character's scalars at or above U+0100 are sent as
+//     0x01000000 | code point (RFC 6143 §7.5.4); below that the keysym is the
+//     code point. Upstream sent the bare code point for all of them, which
+//     outside Latin-1 is an undefined or different keysym, so such text
+//     mistyped on the host.
+//   * Per-message framebuffer update hook: VNCConnection.framebufferUpdateHandler
+//     with VNCConnection.FramebufferUpdateInfo (the frame rectangles' encoding
+//     types and the message's total wall time: socket wait, decoding and the
+//     delegate callbacks made during it) and the opt-in
+//     VNCConnection.measuresFramebufferUpdateReads, which measures the
+//     message's socket reads and so fills in the info's other two fields: the
+//     time spent waiting on the socket (readWaitDuration) and the byte count.
+//     The handler is called on the receive task after a whole
+//     FramebufferUpdate message is decoded and before the next
+//     FramebufferUpdateRequest is sent. Upstream's delegate fires once per
+//     rectangle with no message boundary, so this is the SDK's only
+//     end-of-message signal, and the only place the encodings a server
+//     actually uses, the time a message takes, how much of that was socket
+//     wait and the bytes received are exposed. New
+//     VNCConnection+FramebufferUpdateHook.swift (the info type, the receive
+//     wrapper, the measuring reader); two properties in VNCConnection.swift;
+//     the call site in VNCConnection+Receive.swift. With no handler set the
+//     receive path is upstream's plus one nil check; with a handler and
+//     measuring off it adds two clock reads per message and no reader wrapper.
+//   * VNCFramebuffer.ioSurface made public (upstream: internal;
+//     Framebuffer/VNCFramebuffer.swift). The app's iOS Metal renderer wraps
+//     the surface as an MTLTexture to copy each decoded message into its own
+//     texture on the GPU, mirroring upstream's macOS-only
+//     VNCCAFramebufferView. Access-level change only, no behavior change.
 // Non-manifest trims: Design/, Bindings/, android scripts (no code targets).
 
 import PackageDescription

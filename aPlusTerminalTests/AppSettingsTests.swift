@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import aPlusTerminal
 
@@ -65,6 +66,31 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertFalse(settings.autoReattachMultiplexer, "legacy autoReattachTmux must carry over")
         XCTAssertTrue(settings.multiplexerHintShown, "legacy tmuxMouseHintShown must carry over")
     }
+
+    #if MESHYY
+    func testVNCTelemetryOverlayDefaultsOffAndPersists() {
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertFalse(settings.vncTelemetryOverlay, "the Monitor telemetry overlay is opt-in")
+        settings.vncTelemetryOverlay = true
+        XCTAssertTrue(AppSettings(defaults: defaults).vncTelemetryOverlay)
+        settings.vncTelemetryOverlay = false
+        XCTAssertFalse(AppSettings(defaults: defaults).vncTelemetryOverlay)
+    }
+
+    /// The Monitor screen shows and hides the overlay from this value, so a
+    /// change has to reach SwiftUI (the property sits inside `#if MESHYY`).
+    func testVNCTelemetryOverlayChangesAreObserved() {
+        let settings = AppSettings(defaults: defaults)
+        var changed = false
+        withObservationTracking {
+            _ = settings.vncTelemetryOverlay
+        } onChange: {
+            changed = true
+        }
+        settings.vncTelemetryOverlay = true
+        XCTAssertTrue(changed)
+    }
+    #endif
 }
 
 final class ThemeTypeSizeTests: XCTestCase {

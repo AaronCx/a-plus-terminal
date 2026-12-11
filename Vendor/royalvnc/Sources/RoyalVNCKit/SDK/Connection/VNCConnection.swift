@@ -44,6 +44,36 @@ public final class VNCConnection: NSObjectOrAnyObject {
     
     public let framebufferAllocator: VNCFramebufferAllocator?
 
+	// a+Terminal VENDOR PATCH (see Package.swift header): per-message
+	// framebuffer update hook.
+	/// Called once per FramebufferUpdate message, on the connection's receive
+	/// task, after the whole message has been decoded and every per-rectangle
+	/// delegate callback (`connection(_:didUpdateFramebuffer:x:y:width:height:)`)
+	/// for it has run, and before the next FramebufferUpdateRequest is sent.
+	///
+	/// This is the only end-of-message signal the SDK gives: the delegate is
+	/// called once per rectangle, in a burst, with no message boundary. No
+	/// decoder writes to the framebuffer while the handler runs, and the server
+	/// is not asked for the next update until it returns, so keep it short.
+	/// It is not called for a message that fails to decode.
+	///
+	/// Set it before `connect()`: it is read on the receive task without a
+	/// lock. `nil` (the default) costs one nil check per message.
+	public var framebufferUpdateHandler: ((FramebufferUpdateInfo) -> Void)?
+
+	// a+Terminal VENDOR PATCH (see Package.swift header): per-message
+	// framebuffer update hook.
+	/// Whether the reads of each FramebufferUpdate message are measured, which
+	/// fills in `FramebufferUpdateInfo.byteCount` (how many bytes they
+	/// returned) and `FramebufferUpdateInfo.readWaitDuration` (how long they
+	/// took). Measuring wraps the socket reader for the duration of each
+	/// message (one extra call and two clock reads per read), so it is off by
+	/// default and only takes effect while `framebufferUpdateHandler` is set.
+	///
+	/// Set it before `connect()`: it is read on the receive task without a
+	/// lock.
+	public var measuresFramebufferUpdateReads = false
+
 	// MARK: - Private Properties
 	private let queue = DispatchQueue(label: "com.royalapps.royalvnc.connectionqueue",
 									  attributes: .concurrent)

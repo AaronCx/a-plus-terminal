@@ -151,11 +151,17 @@ struct SettingsScreen: View {
                 // On-device diagnostics. Nothing here leaves the phone unless
                 // the user shares it from inside the screen. Beta-only: the
                 // scroll trace exists to debug meshyy.
-                Section("Diagnostics") {
+                Section {
                     NavigationLink("Scroll trace") {
                         ScrollTraceView()
                     }
                     .accessibilityIdentifier("settings.scrollTrace")
+                    Toggle("Monitor telemetry overlay", isOn: $settings.vncTelemetryOverlay)
+                        .accessibilityIdentifier("settings.vncTelemetry")
+                } header: {
+                    Text("Diagnostics")
+                } footer: {
+                    Text("The overlay shows frame statistics on the Monitor screen: update rate, decode time, frames presented, data rate and encoding. They are measured on this phone and nothing leaves it.")
                 }
                 #endif
 

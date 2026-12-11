@@ -132,6 +132,15 @@ final class AppSettings {
         didSet { defaults.set(laptopLayoutWhenHalfFolded, forKey: Keys.laptopLayoutWhenHalfFolded) }
     }
 
+    #if MESHYY
+    /// Monitor telemetry overlay (Settings → Diagnostics): shows frame
+    /// statistics over the VNC Monitor. OFF by default; a measuring tool for
+    /// beta builds, compiled out of the App Store target with the scroll trace.
+    var vncTelemetryOverlay: Bool {
+        didSet { defaults.set(vncTelemetryOverlay, forKey: Keys.vncTelemetryOverlay) }
+    }
+    #endif
+
     /// The one-time "how to get notified" card has been shown (it raises the
     /// first time Claude Code is detected; Settings keeps it reachable).
     var notificationSetupCardShown: Bool {
@@ -179,6 +188,7 @@ final class AppSettings {
             ?? defaults.object(forKey: Keys.scrollTraceChannelDefault) as? Bool
             ?? false
         #endif
+        self.vncTelemetryOverlay = defaults.bool(forKey: Keys.vncTelemetryOverlay)
         #endif
         self.laptopLayoutWhenHalfFolded = defaults.object(forKey: Keys.laptopLayoutWhenHalfFolded) as? Bool ?? true
         self.notificationSetupCardShown = defaults.bool(forKey: Keys.notificationSetupCardShown)
@@ -200,6 +210,7 @@ final class AppSettings {
         static let meshyyTransport = "meshyyTransport"
         static let scrollTraceOverride = "scrollTraceEnabled"
         static let scrollTraceChannelDefault = "scrollTraceChannelDefault"
+        static let vncTelemetryOverlay = "vncTelemetryOverlay"
         #endif
         static let notificationSetupCardShown = "notificationSetupCardShown"
         static let laptopLayoutWhenHalfFolded = "laptopLayoutWhenHalfFolded"

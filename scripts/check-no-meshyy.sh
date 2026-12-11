@@ -21,7 +21,10 @@
 #      in the bundle's text resources — the bundled privacy policy ships), and
 #      no scroll-trace type or symbol name does (ScrollTraceStore,
 #      scrollTraceEnabled, ScrollGestureTracer, BuildChannel, … in any case:
-#      like "meshyy", type names survive -O, so these hold on an archive too);
+#      like "meshyy", type names survive -O, so these hold on an archive too).
+#      The same goes for the other beta-only diagnostic, the Monitor telemetry
+#      overlay: its Settings copy and its type and symbol names
+#      (VNCFrameTelemetry, VNCTelemetryOverlay, vncTelemetryOverlay);
 #   3. no Meshyy framework or file anywhere in the bundle;
 #   4. `otool -L` links nothing Meshyy;
 #   5. no QUIC symbol is imported from Network.framework. Plain "quic" STRINGS
@@ -49,9 +52,9 @@
 #     A Release (-O) binary folds Swift string literals of 15 bytes or fewer
 #     into immediates that `strings` cannot see, so on an archive the short
 #     needles ("Use meshyy", "meshyyd", "Still Running", "Resume Session",
-#     "Scroll trace") prove nothing. CI and `ship-testflight.sh --app-store`
-#     run it on the Debug simulator build for that reason; type names and
-#     longer copy are still visible in Release.
+#     "Scroll trace", "vnc.telemetry") prove nothing. CI and
+#     `ship-testflight.sh --app-store` run it on the Debug simulator build for
+#     that reason; type names and longer copy are still visible in Release.
 #   - Absolute build paths compiled into the binary (BoringSSL's __FILE__
 #     strings under SourcePackages/checkouts/swift-crypto survive Release) are
 #     cut back to the part from their first SourcePackages/ or Build/ on, so
@@ -81,6 +84,10 @@ fail() { echo "  FAIL  $1"; fails+=("$1"); }
 # SSH copy: "Your work is still running on the server").
 copy_needles=("Use meshyy" "meshyyd" "Resuming your session" "Still Running" "Resume Session"
               "Scroll trace" "Record scroll trace" "aplus-scroll-trace")
+# Monitor telemetry overlay (VNC frame statistics, Settings → Diagnostics): the
+# toggle's label, a phrase from its footer, and the overlay's accessibility id.
+# The first two are longer than 15 bytes, so they also hold on an archive.
+copy_needles+=("Monitor telemetry overlay" "frame statistics on the Monitor screen" "vnc.telemetry")
 # Distinctive enough to match in any case — also catches prose such as a
 # privacy-policy paragraph about "the optional scroll trace". The rest are the
 # scroll trace's type/symbol names (ScrollTrace*, scrollTrace*, the tracer, the
@@ -88,6 +95,16 @@ copy_needles=("Use meshyy" "meshyyd" "Resuming your session" "Still Running" "Re
 # the trace exists to debug meshyy and is compiled out with it.
 icase_needles=("scroll trace" "aplus-scroll-trace" "scrolltrace" "scrollgesturetracer"
                "buildchannel" "diagnosticuploadrace")
+# Monitor telemetry: the collector and overlay types (VNCFrameTelemetry* and
+# what is nested in it, such as its CallbackTimer; VNCTelemetryOverlay), the
+# setting and its key (vncTelemetryOverlay, settings.vncTelemetry) and the
+# DEBUG launch seam (…_TEST_VNC_TELEMETRY).
+# The vendored SDK's per-message hook that feeds it (framebufferUpdateHandler,
+# FramebufferUpdateInfo with its duration, readWaitDuration and byteCount, the
+# opt-in measuresFramebufferUpdateReads) is NOT a needle: RoyalVNCKit is
+# compiled once for both targets, and the hook is a general end-of-message
+# signal with timings any client could use, not telemetry.
+icase_needles+=("vncframetelemetry" "vnctelemetry" "vnc_telemetry")
 quic_symbols='NWProtocolQUIC|NWParametersC4quic|_nw_quic_|nw_protocol_copy_quic|nw_protocol_options_is_quic'
 
 plist_value() {  # plist_value <plist> <key> — prints the value as JSON, or nothing

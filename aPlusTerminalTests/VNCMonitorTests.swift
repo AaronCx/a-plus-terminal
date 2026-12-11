@@ -1,8 +1,9 @@
 import CoreGraphics
 import XCTest
 // @testable: VNCCursorEncodingTests pins the vendored patch via the
-// internal orderedEncodingTypes(). Xcode builds SPM deps with testability
-// in Debug, which is the only configuration tests run in.
+// internal orderedEncodingTypes(), and VNCFramebufferUpdateHookTests drives
+// the internal receive step with a scripted reader. Xcode builds SPM deps
+// with testability in Debug, which is the only configuration tests run in.
 @testable import RoyalVNCKit
 @testable import aPlusTerminal
 
@@ -38,8 +39,8 @@ private final class MockVNCConnection: VNCConnecting {
         delegate?.vncConnection(self, credentialFor: type, completion: completion)
     }
 
-    func emitFrame(_ image: CGImage, size: CGSize) {
-        delegate?.vncConnection(self, didUpdateFrame: image, size: size)
+    func emitFramebufferSize(_ size: CGSize) {
+        delegate?.vncConnection(self, didChangeFramebufferSize: size)
     }
 
     func emitCursorShape(_ shape: CGImage?, hotspot: CGPoint) {
@@ -192,16 +193,60 @@ final class VNCMonitorSessionTests: XCTestCase {
         XCTAssertEqual(session.state, .closed, "events after close never resurrect the session")
     }
 
-    func testFrameUpdatesStoreImageAndFirePipInvalidate() throws {
-        let session = try makeSession()
+    /// The new contract (Metal presentation): frames go to the renderer, not
+    /// through the session. The session learns the framebuffer's size from
+    /// the connection, and `lastFrame` (PiP's) is refreshed only while PiP is
+    /// bound: at once when it binds, then by the renderer at most every
+    /// 0.2 s, each refresh firing `pipInvalidate` once.
+    func testFrameUpdatesStoreImageAndFirePipInvalidate() async throws {
+        let clock = RendererTestClock()
+        var trailingPasses: [() -> Void] = []
+        let renderer = VNCFramebufferRenderer(clock: { clock.now }, scheduleAfter: { _, work in trailingPasses.append(work) })
+        let session = VNCMonitorSession(server: try makeSession().server, passwords: passwords,
+                                        makeConnection: factory.make, framebufferRenderer: renderer)
         session.connect()
         factory.latest.emit(.connected)
+        factory.latest.emitFramebufferSize(CGSize(width: 4, height: 4))
+        XCTAssertEqual(session.framebufferSize, CGSize(width: 4, height: 4))
+
+        // The connection feeds the renderer (as the adapter does).
+        let feed = VNCRendererFeed(renderer: renderer, width: 4, height: 4)
+        feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
+        feed.endMessage()
+        try await Task.sleep(nanoseconds: 5_000_000)
+        XCTAssertNil(session.lastFrame, "no PiP: no snapshot is rendered at all")
+
         var invalidations = 0
         session.pipInvalidate = { invalidations += 1 }
-        factory.latest.emitFrame(testImage(), size: CGSize(width: 4, height: 4))
-        XCTAssertNotNil(session.lastFrame)
-        XCTAssertEqual(session.framebufferSize, CGSize(width: 4, height: 4))
+        let bound = try XCTUnwrap(session.lastFrame, "binding PiP renders the current frame at once")
+        XCTAssertEqual(bound.width, 4)
+        XCTAssertEqual(invalidations, 0, "the pop-out renders right after binding; no extra invalidation")
+
+        clock.now += 0.1
+        feed.write(feed.full, pattern: rendererTestPattern(seed: 2))
+        feed.endMessage()
+        try await Task.sleep(nanoseconds: 5_000_000)
+        XCTAssertTrue(session.lastFrame === bound, "inside 0.2 s of the last snapshot: not yet")
+        XCTAssertEqual(trailingPasses.count, 1, "but owed, by a trailing pass")
+
+        clock.now += 0.15
+        trailingPasses.removeFirst()()
+        try await Task.sleep(nanoseconds: 5_000_000)
+        XCTAssertFalse(session.lastFrame === bound, "the trailing pass refreshed it")
         XCTAssertEqual(invalidations, 1)
+
+        clock.now += 0.25
+        feed.write(feed.full, pattern: rendererTestPattern(seed: 3))
+        feed.endMessage()
+        try await Task.sleep(nanoseconds: 5_000_000)
+        XCTAssertEqual(invalidations, 2, "past the window an update refreshes it directly")
+
+        session.pipInvalidate = nil
+        clock.now += 1
+        feed.write(feed.full, pattern: rendererTestPattern(seed: 4))
+        feed.endMessage()
+        try await Task.sleep(nanoseconds: 5_000_000)
+        XCTAssertEqual(invalidations, 2, "unbound: no more snapshots")
     }
 }
 
@@ -225,6 +270,274 @@ final class VNCCursorEncodingTests: XCTestCase {
                       "PointerPos (vendored patch) must be advertised for server-reported position")
         XCTAssertTrue(advertised.contains(VNCFrameEncodingType.zrle.rawValue),
                       "frame encodings still advertised")
+    }
+}
+
+/// A scripted socket: hands out the queued bytes the way a TCP stream would
+/// (at most what was asked for, an error once it runs dry). It can make one
+/// read wait first, as a socket does when the bytes have not arrived yet.
+/// Shared with VNCFrameTelemetryWiringTests.
+final class ScriptedVNCReader: NetworkConnectionReading {
+    private var pending: Data
+    private(set) var readCalls = 0
+    private let stall: (read: Int, seconds: TimeInterval)?
+
+    /// `stall`: which read (counted from 1) waits, and for how long.
+    init(_ bytes: [UInt8], stall: (read: Int, seconds: TimeInterval)? = nil) {
+        pending = Data(bytes)
+        self.stall = stall
+    }
+
+    var remaining: Int { pending.count }
+
+    func read(minimumLength: Int, maximumLength: Int) async throws -> Data {
+        readCalls += 1
+        if let stall, stall.read == readCalls {
+            try await Task.sleep(nanoseconds: UInt64(stall.seconds * 1_000_000_000))
+        }
+        guard pending.count >= minimumLength else { throw VNCError.connection(.closed) }
+        let chunk = Data(pending.prefix(maximumLength))
+        pending.removeFirst(chunk.count)
+        return chunk
+    }
+}
+
+/// Counts the SDK's per-rectangle framebuffer callbacks, and can take its
+/// time over each one, as a delegate that renders in the callback does.
+private final class RectangleCallbackCounter: NSObject, VNCConnectionDelegate {
+    private(set) var updatedRectangles = 0
+    var secondsPerRectangle: TimeInterval = 0
+
+    func connection(_ connection: VNCConnection, stateDidChange connectionState: VNCConnection.ConnectionState) {}
+    func connection(_ connection: VNCConnection, credentialFor authenticationType: VNCAuthenticationType,
+                    completion: @escaping (VNCCredential?) -> Void) {
+        completion(nil)
+    }
+    func connection(_ connection: VNCConnection, didCreateFramebuffer framebuffer: VNCFramebuffer) {}
+    func connection(_ connection: VNCConnection, didResizeFramebuffer framebuffer: VNCFramebuffer) {}
+    func connection(_ connection: VNCConnection, didUpdateFramebuffer framebuffer: VNCFramebuffer,
+                    x: UInt16, y: UInt16, width: UInt16, height: UInt16) {
+        updatedRectangles += 1
+        if secondsPerRectangle > 0 { Thread.sleep(forTimeInterval: secondsPerRectangle) }
+    }
+    func connection(_ connection: VNCConnection, didUpdateCursor cursor: VNCCursor) {}
+    func connection(_ connection: VNCConnection, didMovePointerToX x: UInt16, y: UInt16) {}
+}
+
+/// What it takes to drive the SDK's receive step for one FramebufferUpdate
+/// message without a socket: an SDK connection that never connects, a 4x4
+/// framebuffer for it, and the message's bytes. Shared with
+/// VNCFrameTelemetryWiringTests.
+enum VNCFramebufferUpdateFixture {
+    static func makeConnection() -> VNCConnection {
+        VNCConnection(settings: VNCConnection.Settings(
+            isDebugLoggingEnabled: false, hostname: "example.invalid", port: 5900,
+            isShared: true, isScalingEnabled: false, useDisplayLink: false,
+            inputMode: .none, isClipboardRedirectionEnabled: false,
+            colorDepth: .depth24Bit, frameEncodings: .default
+        ))
+    }
+
+    private static func rectangleHeader(x: UInt16, y: UInt16, width: UInt16, height: UInt16, encoding: Int32) -> [UInt8] {
+        func bigEndian(_ value: UInt16) -> [UInt8] { [UInt8(value >> 8), UInt8(value & 0xff)] }
+        let type = UInt32(bitPattern: encoding)
+        return bigEndian(x) + bigEndian(y) + bigEndian(width) + bigEndian(height)
+            + [UInt8(type >> 24), UInt8((type >> 16) & 0xff), UInt8((type >> 8) & 0xff), UInt8(type & 0xff)]
+    }
+
+    /// The body of one FramebufferUpdate message (everything after the
+    /// message-type byte, which the receive loop reads before dispatching):
+    /// a 2x2 Raw rectangle, a 2x2 CopyRect of it, and a PointerPos
+    /// pseudo-rectangle. 59 bytes; 47 without the PointerPos, which leaves a
+    /// message whose only delegate callbacks are the two per-rectangle ones.
+    static func messageBody(pointerPos: Bool = true) -> [UInt8] {
+        var body: [UInt8] = [0]                    // padding
+        body += [0, pointerPos ? 3 : 2]            // number of rectangles
+        body += rectangleHeader(x: 0, y: 0, width: 2, height: 2, encoding: 0)
+        body += [UInt8](repeating: 0x7f, count: 2 * 2 * 4)   // 32 bpp pixels
+        body += rectangleHeader(x: 2, y: 0, width: 2, height: 2, encoding: 1)
+        body += [0, 0, 0, 0]                       // CopyRect source x, y
+        if pointerPos {
+            body += rectangleHeader(x: 1, y: 1, width: 0, height: 0, encoding: -232)
+        }
+        return body
+    }
+
+    /// A message with no rectangle: the SDK makes no delegate callback for it
+    /// and still calls the per-message handler.
+    static let emptyMessageBody: [UInt8] = [0, 0, 0]
+
+    /// Notifies the connection's delegate, if it has one, of a resize.
+    static func makeFramebuffer(for connection: VNCConnection) throws -> VNCFramebuffer {
+        connection.recreateFramebuffer(size: VNCSize(width: 4, height: 4), screens: [], pixelFormat: .init(depth: 24))
+        return try XCTUnwrap(connection.framebuffer)
+    }
+}
+
+/// Pins the vendored per-message framebuffer update hook (see the header of
+/// Vendor/royalvnc/Package.swift): off by default, and when set, called once
+/// per FramebufferUpdate message, after the message is decoded and after the
+/// per-rectangle delegate burst, with the message's total time and, when
+/// measuring is on, its byte count and socket wait. The receive step is
+/// driven with a scripted reader; that the next FramebufferUpdateRequest goes
+/// out only afterwards needs a live server and is not covered here.
+final class VNCFramebufferUpdateHookTests: XCTestCase {
+    private func makeConnection() -> VNCConnection { VNCFramebufferUpdateFixture.makeConnection() }
+    private func messageBody() -> [UInt8] { VNCFramebufferUpdateFixture.messageBody() }
+    private func makeFramebuffer(for connection: VNCConnection) throws -> VNCFramebuffer {
+        try VNCFramebufferUpdateFixture.makeFramebuffer(for: connection)
+    }
+
+    func testHookIsOffByDefault() {
+        let connection = makeConnection()
+        XCTAssertNil(connection.framebufferUpdateHandler)
+        XCTAssertFalse(connection.measuresFramebufferUpdateReads)
+    }
+
+    func testHandlerFiresOncePerMessageAfterTheRectangleCallbacks() async throws {
+        let connection = makeConnection()
+        let delegate = RectangleCallbackCounter()
+        connection.delegate = delegate
+        let framebuffer = try makeFramebuffer(for: connection)
+
+        var infos: [VNCConnection.FramebufferUpdateInfo] = []
+        var rectangleCallbacksSeenByHandler: [Int] = []
+        connection.measuresFramebufferUpdateReads = true
+        connection.framebufferUpdateHandler = { info in
+            infos.append(info)
+            rectangleCallbacksSeenByHandler.append(delegate.updatedRectangles)
+        }
+
+        let body = messageBody()
+        XCTAssertEqual(body.count, 59)
+        let reader = ScriptedVNCReader(body + body)
+
+        try await connection.receiveFramebufferUpdate(from: reader, framebuffer: framebuffer)
+        XCTAssertEqual(infos.count, 1, "once per message, not once per rectangle")
+        XCTAssertEqual(infos[0].rectangleEncodings, [0, 1], "frame rectangles in wire order; the pseudo-rectangle is not listed")
+        XCTAssertEqual(infos[0].byteCount, 60, "the 59-byte body plus the message-type byte")
+        XCTAssertGreaterThan(infos[0].duration, 0)
+        XCTAssertLessThanOrEqual(infos[0].readWaitDuration, infos[0].duration, "the read wait is part of the total")
+        XCTAssertEqual(rectangleCallbacksSeenByHandler, [2], "both per-rectangle delegate callbacks ran before the handler")
+        XCTAssertEqual(reader.remaining, 59, "exactly one message consumed")
+
+        try await connection.receiveFramebufferUpdate(from: reader, framebuffer: framebuffer)
+        XCTAssertEqual(infos.count, 2)
+        XCTAssertEqual(infos[1].byteCount, 60, "the count is per message, not cumulative")
+        XCTAssertEqual(rectangleCallbacksSeenByHandler, [2, 4])
+        XCTAssertEqual(reader.remaining, 0)
+    }
+
+    /// The stall is long so that scheduling noise cannot decide the result:
+    /// the assertions leave a wide margin on both sides of it.
+    private let stall: TimeInterval = 0.2
+
+    /// A socket that makes the decoder wait is read wait. It is in the total,
+    /// and it is the only part of the total that `readWaitDuration` holds.
+    func testASocketStallIsReportedAsReadWait() async throws {
+        let connection = makeConnection()
+        let framebuffer = try makeFramebuffer(for: connection)
+        var infos: [VNCConnection.FramebufferUpdateInfo] = []
+        connection.measuresFramebufferUpdateReads = true
+        connection.framebufferUpdateHandler = { infos.append($0) }
+
+        let stalled = ScriptedVNCReader(messageBody(), stall: (read: 3, seconds: stall))
+        try await connection.receiveFramebufferUpdate(from: stalled, framebuffer: framebuffer)
+        XCTAssertEqual(infos.count, 1)
+        XCTAssertEqual(infos[0].byteCount, 60)
+        XCTAssertGreaterThanOrEqual(infos[0].readWaitDuration, stall * 0.9, "the stall is time spent waiting on the socket")
+        XCTAssertGreaterThanOrEqual(infos[0].duration, infos[0].readWaitDuration, "and the total includes it")
+        XCTAssertLessThan(infos[0].duration - infos[0].readWaitDuration, stall / 2,
+                          "what is left of the total (decoding, callbacks) holds none of the stall")
+
+        // The wait is per message: the next one, on a socket that does not
+        // stall, reports only its own.
+        try await connection.receiveFramebufferUpdate(from: ScriptedVNCReader(messageBody()), framebuffer: framebuffer)
+        XCTAssertEqual(infos.count, 2)
+        XCTAssertLessThan(infos[1].readWaitDuration, stall / 2)
+    }
+
+    /// A delegate that is slow in the per-rectangle callback (the app renders
+    /// there) makes the message take longer, and that time is not read wait.
+    /// The SDK does not report it separately: the delegate's owner has to
+    /// time its own callbacks to take it out of the total.
+    func testDurationIncludesTheDelegateCallbacksAndReadWaitDoesNot() async throws {
+        let connection = makeConnection()
+        let delegate = RectangleCallbackCounter()
+        delegate.secondsPerRectangle = stall / 2
+        connection.delegate = delegate
+        let framebuffer = try makeFramebuffer(for: connection)
+        var infos: [VNCConnection.FramebufferUpdateInfo] = []
+        connection.measuresFramebufferUpdateReads = true
+        connection.framebufferUpdateHandler = { infos.append($0) }
+
+        try await connection.receiveFramebufferUpdate(from: ScriptedVNCReader(messageBody()), framebuffer: framebuffer)
+        XCTAssertEqual(infos.count, 1)
+        XCTAssertEqual(delegate.updatedRectangles, 2)
+        XCTAssertGreaterThanOrEqual(infos[0].duration, stall * 0.9, "two callbacks of half the stall each are in the total")
+        XCTAssertLessThan(infos[0].readWaitDuration, stall / 2, "the callbacks are not socket wait")
+    }
+
+    /// With measuring off nothing wraps the reader: no byte count and no read
+    /// wait, even when the socket stalls. The total is still reported.
+    func testReadsAreNotMeasuredUnlessMeasuringIsOn() async throws {
+        let connection = makeConnection()
+        let framebuffer = try makeFramebuffer(for: connection)
+        var infos: [VNCConnection.FramebufferUpdateInfo] = []
+        connection.framebufferUpdateHandler = { infos.append($0) }
+
+        let stalled = ScriptedVNCReader(messageBody(), stall: (read: 3, seconds: stall))
+        try await connection.receiveFramebufferUpdate(from: stalled, framebuffer: framebuffer)
+        XCTAssertEqual(infos.count, 1)
+        XCTAssertEqual(infos[0].rectangleEncodings, [0, 1])
+        XCTAssertEqual(infos[0].byteCount, 0)
+        XCTAssertEqual(infos[0].readWaitDuration, 0)
+        XCTAssertGreaterThanOrEqual(infos[0].duration, stall * 0.9)
+    }
+
+    /// Without a handler the message is decoded exactly as before (same
+    /// reads, same delegate callbacks), measuring flag or not.
+    func testNoHandlerLeavesTheReceivePathAlone() async throws {
+        func receive(configure: (VNCConnection) -> Void) async throws -> (reads: Int, callbacks: Int, remaining: Int) {
+            let connection = makeConnection()
+            let delegate = RectangleCallbackCounter()
+            connection.delegate = delegate
+            let framebuffer = try makeFramebuffer(for: connection)
+            configure(connection)
+            let reader = ScriptedVNCReader(messageBody())
+            try await connection.receiveFramebufferUpdate(from: reader, framebuffer: framebuffer)
+            return (reader.readCalls, delegate.updatedRectangles, reader.remaining)
+        }
+
+        let plain = try await receive { _ in }
+        XCTAssertEqual(plain.callbacks, 2)
+        XCTAssertEqual(plain.remaining, 0)
+
+        let flagOnly = try await receive { $0.measuresFramebufferUpdateReads = true }
+        XCTAssertEqual(flagOnly.reads, plain.reads)
+        XCTAssertEqual(flagOnly.callbacks, 2)
+
+        let measured = try await receive {
+            $0.measuresFramebufferUpdateReads = true
+            $0.framebufferUpdateHandler = { _ in }
+        }
+        XCTAssertEqual(measured.reads, plain.reads, "the measuring reader forwards each read one for one")
+        XCTAssertEqual(measured.callbacks, 2)
+        XCTAssertEqual(measured.remaining, 0)
+    }
+
+    func testNoHandlerCallForAMessageThatFailsToDecode() async throws {
+        let connection = makeConnection()
+        let framebuffer = try makeFramebuffer(for: connection)
+        var calls = 0
+        connection.framebufferUpdateHandler = { _ in calls += 1 }
+        let truncated = Array(messageBody().prefix(20))
+        do {
+            try await connection.receiveFramebufferUpdate(from: ScriptedVNCReader(truncated), framebuffer: framebuffer)
+            XCTFail("a truncated message must throw")
+        } catch {
+            XCTAssertEqual(calls, 0)
+        }
     }
 }
 
@@ -295,7 +608,7 @@ final class VNCControlModeTests: XCTestCase {
         let session = VNCMonitorSession(server: server, passwords: passwords, makeConnection: factory.make)
         session.connect()
         factory.latest.emit(.connected)
-        factory.latest.emitFrame(testImage(), size: CGSize(width: 1920, height: 1080))
+        factory.latest.emitFramebufferSize(CGSize(width: 1920, height: 1080))
         return session
     }
 
@@ -355,37 +668,65 @@ final class VNCControlModeTests: XCTestCase {
     }
 }
 
-/// Frame pacing with a trailing edge (build-31 lag fix): bursts suppress to
-/// one emit per window plus ONE trailing re-emit, so the last frame of a
-/// burst always lands.
+/// Frame pacing with a trailing edge (build-31 lag fix), now pacing the
+/// Monitor's PiP snapshots: bursts suppress to one emit per window plus ONE
+/// trailing pass, so the last frame of a burst always lands. On an injected
+/// clock, so nothing sleeps.
 final class VNCFrameThrottleTests: XCTestCase {
     func testBurstEmitsLeadingThenSchedulesExactlyOneTrailing() {
-        let throttle = VNCFrameThrottle(minInterval: 10)
+        var now: TimeInterval = 50
+        let throttle = VNCFrameThrottle(minInterval: 10, clock: { now })
         XCTAssertEqual(throttle.decide(force: false), .emit, "first frame emits immediately")
-        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailing: true),
-                       "first suppression schedules the trailing re-emit")
-        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailing: false),
+        now += 4
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: 6),
+                       "first suppression schedules the trailing pass for the end of the window")
+        now += 1
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: nil),
                        "later suppressions in the same window schedule nothing")
     }
 
-    func testTrailingGateEmitsAfterWindowAndIsRedundantAfterFreshEmit() async throws {
-        let throttle = VNCFrameThrottle(minInterval: 0.05)
+    func testTrailingGateEmitsAfterWindowAndIsRedundantAfterFreshEmit() {
+        var now: TimeInterval = 50
+        let throttle = VNCFrameThrottle(minInterval: 0.25, clock: { now })
         XCTAssertEqual(throttle.decide(force: false), .emit)
-        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailing: true))
-        try await Task.sleep(for: .milliseconds(80))
-        XCTAssertTrue(throttle.trailingGate(), "past the window, the trailing pass emits")
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: 0.25))
+        now += 0.25
+        XCTAssertEqual(throttle.trailingGate(), .emit, "past the window, the trailing pass emits")
 
-        // A regular emit right before the trailing fire makes it redundant.
-        try await Task.sleep(for: .milliseconds(80))
+        // A regular emit after the suppression makes the trailing pass redundant.
+        now += 0.5
         XCTAssertEqual(throttle.decide(force: false), .emit)
-        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailing: true))
-        XCTAssertFalse(throttle.trailingGate(), "inside the window after an emit, trailing skips")
+        now += 0.125
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: 0.125))
+        now += 0.25
+        XCTAssertEqual(throttle.decide(force: false), .emit)
+        XCTAssertEqual(throttle.trailingGate(), .skip, "nothing was suppressed since the last emit")
+
+        // But a frame suppressed AFTER that emit is owed: the pass, scheduled
+        // for the old window, retries instead of dropping it (the old
+        // throttle lost that frame until the next one came).
+        now += 0.5
+        XCTAssertEqual(throttle.decide(force: false), .emit)
+        now += 0.125
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: 0.125))
+        now += 0.125
+        XCTAssertEqual(throttle.decide(force: false), .emit)
+        now += 0.0625
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: nil))
+        XCTAssertEqual(throttle.trailingGate(), .retry(after: 0.1875))
+        now += 0.1875
+        XCTAssertEqual(throttle.trailingGate(), .emit)
     }
 
     func testForceBypassesTheWindow() {
-        let throttle = VNCFrameThrottle(minInterval: 10)
+        var now: TimeInterval = 50
+        let throttle = VNCFrameThrottle(minInterval: 10, clock: { now })
         XCTAssertEqual(throttle.decide(force: false), .emit)
-        XCTAssertEqual(throttle.decide(force: true), .emit, "framebuffer create/resize always emits")
+        now += 1
+        XCTAssertEqual(throttle.decide(force: true), .emit, "an explicit request (PiP just bound) always emits")
+        now += 9.5
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: 0.5),
+                       "and counts as an emit for the window")
     }
 }
 
@@ -557,7 +898,7 @@ final class VNCCursorBridgeTests: XCTestCase {
         session.cursorBridge = bridge
         session.connect()
         factory.latest.emit(.connected)
-        factory.latest.emitFrame(testImage(), size: CGSize(width: 1920, height: 1080))
+        factory.latest.emitFramebufferSize(CGSize(width: 1920, height: 1080))
         try await Task.sleep(for: .milliseconds(100))
 
         feed.yield("100,200,1920,1080")
@@ -574,7 +915,7 @@ final class VNCCursorBridgeTests: XCTestCase {
         let session = VNCMonitorSession(server: server, passwords: passwords, makeConnection: factory.make)
         session.connect()
         factory.latest.emit(.connected)
-        factory.latest.emitFrame(testImage(), size: CGSize(width: 1920, height: 1080))
+        factory.latest.emitFramebufferSize(CGSize(width: 1920, height: 1080))
 
         session.setControlEnabled(true)
         session.sendTap(at: CGPoint(x: 500, y: 500))

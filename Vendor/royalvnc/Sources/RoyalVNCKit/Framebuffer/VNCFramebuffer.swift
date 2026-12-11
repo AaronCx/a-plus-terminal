@@ -86,7 +86,14 @@ public final class VNCFramebuffer: NSObjectOrAnyObject {
 	let needsColorConversion: Bool
     
 #if canImport(IOSurface) && canImport(CoreVideo)
-    var ioSurface: IOSurface? {
+    // a+Terminal VENDOR PATCH (see Package.swift header): made public
+    // (upstream: internal) so the app's iOS Metal renderer can wrap the
+    // surface as an MTLTexture, the way upstream's macOS-only
+    // VNCCAFramebufferView does from inside the module.
+    /// The IOSurface backing the framebuffer's pixels, or nil when a
+    /// non-IOSurface allocator is in use. 32-bit BGRA, rows top-down, row
+    /// stride exactly width * 4 (no padding).
+    public var ioSurface: IOSurface? {
         guard let surfaceAllocator = allocator as? VNCFramebufferIOSurfaceAllocator else {
             return nil
         }
