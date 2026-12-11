@@ -126,6 +126,13 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting {
     /// in the PR as a beta limitation.
     private let maxImageEdge: CGFloat
 
+    #if MESHYY
+    /// Beta-only: the session's frame-statistics collector, handed over
+    /// before `connect()`. Nil = the SDK's per-message hook is never
+    /// installed and no bytes are counted.
+    var frameTelemetry: VNCFrameTelemetry?
+    #endif
+
     init(server: Server, minFrameInterval: TimeInterval = 1.0 / 15.0, maxImageEdge: CGFloat = 2560) {
         let settings = VNCConnection.Settings(
             isDebugLoggingEnabled: false,
@@ -154,6 +161,9 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting {
     }
 
     func connect() {
+        #if MESHYY
+        installFrameTelemetryHook()
+        #endif
         connection.connect()
     }
 
@@ -314,3 +324,39 @@ extension RoyalVNCConnectionAdapter: VNCConnectionDelegate {
         }
     }
 }
+
+#if MESHYY
+extension RoyalVNCConnectionAdapter: VNCFrameTelemetryFeeding {
+    /// Routes the SDK's per-message framebuffer update hook (vendor patch)
+    /// into the collector. Called on the main actor before the connection
+    /// starts: the SDK reads both properties from its receive task without a
+    /// lock, so they are set once here and never changed.
+    private func installFrameTelemetryHook() {
+        guard let frameTelemetry else { return }
+        connection.countsFramebufferUpdateBytes = true
+        connection.framebufferUpdateHandler = Self.frameTelemetryHandler(
+            telemetry: frameTelemetry, connection: connection
+        )
+    }
+
+    /// Built in a nonisolated context on purpose: the SDK calls the handler
+    /// on its receive task, so it must not inherit this class's main-actor
+    /// isolation.
+    private nonisolated static func frameTelemetryHandler(
+        telemetry: VNCFrameTelemetry, connection: VNCConnection
+    ) -> (VNCConnection.FramebufferUpdateInfo) -> Void {
+        { [weak connection] info in
+            telemetry.recordUpdate(
+                rectangleEncodings: info.rectangleEncodings,
+                duration: info.duration,
+                byteCount: info.byteCount
+            )
+            // The receive task is also the only writer of `framebuffer`, so
+            // this read cannot race a resize.
+            if let size = connection?.framebuffer?.size {
+                telemetry.recordFramebufferSize(width: Int(size.width), height: Int(size.height))
+            }
+        }
+    }
+}
+#endif

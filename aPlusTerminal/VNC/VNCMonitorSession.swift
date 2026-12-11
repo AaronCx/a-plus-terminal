@@ -159,6 +159,14 @@ final class VNCMonitorSession: Identifiable, Hashable {
     private(set) var lastFrame: CGImage?
     private(set) var framebufferSize: CGSize = .zero
 
+    #if MESHYY
+    /// Beta-only frame statistics (Settings → Diagnostics → Monitor telemetry
+    /// overlay). One collector for the session's whole life: every connection
+    /// the session opens feeds it, and each new connection starts it from
+    /// zero. It is not observed: the overlay polls it on its own clock.
+    let frameTelemetry = VNCFrameTelemetry()
+    #endif
+
     // MARK: Control mode (touch + keyboard input; off = classic view-only)
 
     /// Whether taps/keys are forwarded to the host. Per-session, defaults
@@ -281,6 +289,12 @@ final class VNCMonitorSession: Identifiable, Hashable {
         connection?.delegate = nil
         connection?.disconnect()
         let fresh = makeConnection(server)
+        #if MESHYY
+        // Handed over before connect(): that is when the adapter installs the
+        // SDK hook, which cannot be changed once the connection is running.
+        frameTelemetry.reset()
+        (fresh as? VNCFrameTelemetryFeeding)?.frameTelemetry = frameTelemetry
+        #endif
         connection = fresh
         fresh.delegate = self
         state = newState

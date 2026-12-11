@@ -1,0 +1,364 @@
+// Beta-only (`MESHYY`), like the scroll trace: a measuring tool for the Monitor,
+// not a feature, and App Review tests the exact uploaded binary (no dormant
+// features), so App Store candidates compile it out.
+#if MESHYY
+import Foundation
+
+/// Frame statistics for one VNC monitor session (Settings → Diagnostics →
+/// Monitor telemetry overlay).
+///
+/// Fed from two threads: the SDK's receive task reports each decoded
+/// FramebufferUpdate message, and the main thread reports each frame put on
+/// screen. Read on the main actor about twice a second by the overlay. One
+/// lock guards everything; the arithmetic lives in `Core`, which takes its
+/// timestamps as arguments so tests never sleep.
+///
+/// Local only: nothing is written to disk and nothing leaves the phone.
+final class VNCFrameTelemetry: @unchecked Sendable {
+    /// Rates over the last `Core.window` seconds.
+    struct Snapshot: Equatable {
+        /// FramebufferUpdate messages per second.
+        var updatesPerSecond = 0.0
+        /// Frame rectangles per second (one message carries one or more).
+        var rectanglesPerSecond = 0.0
+        /// Receive-plus-decode time per message: wall clock around reading and
+        /// decoding it, so it includes waiting on the socket.
+        var decodeMeanMs = 0.0
+        var decodeMaxMs = 0.0
+        /// Frames put on screen per second.
+        var presentedPerSecond = 0.0
+        var bytesPerSecond = 0.0
+        /// How long presenting waited for the framebuffer (zero until the
+        /// renderer reports it).
+        var presentWaitMeanMs = 0.0
+        var presentWaitMaxMs = 0.0
+        /// Rectangle count per encoding type in the window.
+        var encodings: [Int32: Int] = [:]
+        /// Name of the encoding with the most rectangles in the window,
+        /// "none" when there were none.
+        var dominantEncoding = VNCFrameTelemetry.noEncodingName
+    }
+
+    /// Running sums since the collector was created or last reset, so a
+    /// harness can average over a whole run (difference two readings).
+    struct Totals: Equatable {
+        var updates = 0
+        var rectangles = 0
+        var framesPresented = 0
+        var bytes = 0
+        var decodeSeconds = 0.0
+        var elapsedSeconds = 0.0
+        var encodings: [Int32: Int] = [:]
+    }
+
+    /// The lock-free arithmetic. Timestamps are seconds on any monotonic
+    /// clock and must not go backwards.
+    struct Core {
+        static let window: TimeInterval = 1
+
+        private struct Update {
+            var time: TimeInterval
+            var duration: TimeInterval
+            var byteCount: Int
+            var rectangleEncodings: [Int32]
+        }
+
+        private struct PresentWait {
+            var time: TimeInterval
+            var seconds: TimeInterval
+        }
+
+        private var updates: [Update] = []
+        private var presentedFrames: [TimeInterval] = []
+        private var presentWaits: [PresentWait] = []
+        private var sums = Totals()
+        private var startedAt: TimeInterval
+
+        init(now: TimeInterval) {
+            startedAt = now
+        }
+
+        mutating func recordUpdate(rectangleEncodings: [Int32], duration: TimeInterval, byteCount: Int, at now: TimeInterval) {
+            dropExpired(at: now)
+            updates.append(Update(time: now, duration: duration, byteCount: byteCount,
+                                  rectangleEncodings: rectangleEncodings))
+            sums.updates += 1
+            sums.rectangles += rectangleEncodings.count
+            sums.bytes += byteCount
+            sums.decodeSeconds += duration
+            for encoding in rectangleEncodings {
+                sums.encodings[encoding, default: 0] += 1
+            }
+        }
+
+        mutating func recordPresentedFrame(at now: TimeInterval) {
+            dropExpired(at: now)
+            presentedFrames.append(now)
+            sums.framesPresented += 1
+        }
+
+        mutating func recordPresentWait(seconds: TimeInterval, at now: TimeInterval) {
+            dropExpired(at: now)
+            presentWaits.append(PresentWait(time: now, seconds: seconds))
+        }
+
+        mutating func snapshot(at now: TimeInterval) -> Snapshot {
+            dropExpired(at: now)
+            var result = Snapshot()
+            var decodeSum = 0.0
+            var decodeMax = 0.0
+            var rectangles = 0
+            var bytes = 0
+            for update in updates {
+                decodeSum += update.duration
+                decodeMax = max(decodeMax, update.duration)
+                rectangles += update.rectangleEncodings.count
+                bytes += update.byteCount
+                for encoding in update.rectangleEncodings {
+                    result.encodings[encoding, default: 0] += 1
+                }
+            }
+            result.updatesPerSecond = Double(updates.count) / Self.window
+            result.rectanglesPerSecond = Double(rectangles) / Self.window
+            result.bytesPerSecond = Double(bytes) / Self.window
+            result.presentedPerSecond = Double(presentedFrames.count) / Self.window
+            if !updates.isEmpty {
+                result.decodeMeanMs = decodeSum / Double(updates.count) * 1000
+                result.decodeMaxMs = decodeMax * 1000
+            }
+            if !presentWaits.isEmpty {
+                result.presentWaitMeanMs = presentWaits.reduce(0) { $0 + $1.seconds } / Double(presentWaits.count) * 1000
+                result.presentWaitMaxMs = (presentWaits.map(\.seconds).max() ?? 0) * 1000
+            }
+            result.dominantEncoding = VNCFrameTelemetry.dominantEncodingName(in: result.encodings)
+            return result
+        }
+
+        func totals(at now: TimeInterval) -> Totals {
+            var totals = sums
+            totals.elapsedSeconds = max(0, now - startedAt)
+            return totals
+        }
+
+        mutating func reset(at now: TimeInterval) {
+            self = Core(now: now)
+        }
+
+        /// An event is in the window while it is less than `window` old.
+        private mutating func dropExpired(at now: TimeInterval) {
+            let cutoff = now - Self.window
+            updates.removeFirst(updates.prefix { $0.time <= cutoff }.count)
+            presentedFrames.removeFirst(presentedFrames.prefix { $0 <= cutoff }.count)
+            presentWaits.removeFirst(presentWaits.prefix { $0.time <= cutoff }.count)
+        }
+    }
+
+    /// One consistent reading for the overlay: window, totals and the
+    /// framebuffer size, taken under a single lock.
+    struct Report: Equatable {
+        var snapshot = Snapshot()
+        var totals = Totals()
+        var framebufferWidth = 0
+        var framebufferHeight = 0
+    }
+
+    private let lock = NSLock()
+    private let clock: () -> TimeInterval
+    private var core: Core
+    private var framebufferWidth = 0
+    private var framebufferHeight = 0
+
+    /// `clock` is read under the collector's lock, so it must not call back
+    /// into the collector. The default is system uptime (monotonic).
+    init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.clock = clock
+        self.core = Core(now: clock())
+    }
+
+    /// One decoded FramebufferUpdate message (called on the SDK's receive task).
+    func recordUpdate(rectangleEncodings: [Int32], duration: TimeInterval, byteCount: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        core.recordUpdate(rectangleEncodings: rectangleEncodings, duration: duration,
+                          byteCount: byteCount, at: clock())
+    }
+
+    /// One new frame put on screen.
+    func recordPresentedFrame() {
+        lock.lock()
+        defer { lock.unlock() }
+        core.recordPresentedFrame(at: clock())
+    }
+
+    /// How long one present waited for the framebuffer.
+    func recordPresentWait(seconds: TimeInterval) {
+        lock.lock()
+        defer { lock.unlock() }
+        core.recordPresentWait(seconds: seconds, at: clock())
+    }
+
+    /// The remote framebuffer's size in pixels. Not cleared by `reset()`.
+    func recordFramebufferSize(width: Int, height: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        framebufferWidth = width
+        framebufferHeight = height
+    }
+
+    func snapshot() -> Snapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return core.snapshot(at: clock())
+    }
+
+    func totals() -> Totals {
+        lock.lock()
+        defer { lock.unlock() }
+        return core.totals(at: clock())
+    }
+
+    func report() -> Report {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = clock()
+        return Report(snapshot: core.snapshot(at: now), totals: core.totals(at: now),
+                      framebufferWidth: framebufferWidth, framebufferHeight: framebufferHeight)
+    }
+
+    /// Empties the window and zeroes the totals; elapsed time restarts.
+    func reset() {
+        lock.lock()
+        defer { lock.unlock() }
+        core.reset(at: clock())
+    }
+}
+
+// MARK: - Encoding names
+
+extension VNCFrameTelemetry {
+    static let noEncodingName = "none"
+
+    /// RFB frame encoding numbers as the names RoyalVNCKit uses; anything
+    /// else is shown as its number.
+    static func encodingName(_ type: Int32) -> String {
+        switch type {
+        case 0: return "raw"
+        case 1: return "copyRect"
+        case 2: return "rre"
+        case 4: return "coRRE"
+        case 5: return "hextile"
+        case 6: return "zlib"
+        case 7: return "tight"
+        case 16: return "zrle"
+        default: return String(type)
+        }
+    }
+
+    /// The encoding with the most rectangles; a tie goes to the lower number
+    /// so the answer is stable.
+    static func dominantEncodingName(in histogram: [Int32: Int]) -> String {
+        let dominant = histogram.max { lhs, rhs in
+            lhs.value != rhs.value ? lhs.value < rhs.value : lhs.key > rhs.key
+        }
+        return dominant.map { encodingName($0.key) } ?? noEncodingName
+    }
+
+    static func namedHistogram(_ histogram: [Int32: Int]) -> [String: Int] {
+        Dictionary(uniqueKeysWithValues: histogram.map { (encodingName($0.key), $0.value) })
+    }
+}
+
+// MARK: - Presentation
+
+extension VNCFrameTelemetry.Report {
+    /// The overlay's text, one entry per line.
+    var lines: [String] {
+        var lines = [
+            String(format: "updates %.1f/s  rects %.0f/s", snapshot.updatesPerSecond, snapshot.rectanglesPerSecond),
+            String(format: "decode %.1f ms (max %.1f)", snapshot.decodeMeanMs, snapshot.decodeMaxMs),
+            String(format: "presented %.1f fps", snapshot.presentedPerSecond),
+            "\(Self.formatRate(bytesPerSecond: snapshot.bytesPerSecond))  \(snapshot.dominantEncoding)",
+        ]
+        if snapshot.presentWaitMaxMs > 0 {
+            lines.append(String(format: "present wait %.2f ms (max %.2f)", snapshot.presentWaitMeanMs, snapshot.presentWaitMaxMs))
+        }
+        lines.append("\(framebufferWidth)x\(framebufferHeight)")
+        return lines
+    }
+
+    static func formatRate(bytesPerSecond: Double) -> String {
+        switch bytesPerSecond {
+        case 1_000_000...: return String(format: "%.2f MB/s", bytesPerSecond / 1_000_000)
+        case 1_000...: return String(format: "%.1f kB/s", bytesPerSecond / 1_000)
+        default: return String(format: "%.0f B/s", bytesPerSecond)
+        }
+    }
+
+    /// One line of compact JSON with sorted keys: what a UI test reads from
+    /// the overlay's accessibility value instead of parsing the display text.
+    var json: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = (try? encoder.encode(JSONPayload(self))) ?? Data("{}".utf8)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private struct JSONPayload: Encodable {
+        let updatesPerSec: Double
+        let rectsPerSec: Double
+        let decodeMeanMs: Double
+        let decodeMaxMs: Double
+        let presentedPerSec: Double
+        let bytesPerSec: Int
+        let presentWaitMeanMs: Double
+        let presentWaitMaxMs: Double
+        let encoding: String
+        let encodings: [String: Int]
+        let fbWidth: Int
+        let fbHeight: Int
+        let totalUpdates: Int
+        let totalRects: Int
+        let totalFrames: Int
+        let totalBytes: Int
+        let totalDecodeSec: Double
+        let totalElapsedSec: Double
+        let totalEncodings: [String: Int]
+
+        init(_ report: VNCFrameTelemetry.Report) {
+            func rounded(_ value: Double, places: Double) -> Double {
+                (value * places).rounded() / places
+            }
+            let snapshot = report.snapshot
+            let totals = report.totals
+            updatesPerSec = rounded(snapshot.updatesPerSecond, places: 10)
+            rectsPerSec = rounded(snapshot.rectanglesPerSecond, places: 10)
+            decodeMeanMs = rounded(snapshot.decodeMeanMs, places: 100)
+            decodeMaxMs = rounded(snapshot.decodeMaxMs, places: 100)
+            presentedPerSec = rounded(snapshot.presentedPerSecond, places: 10)
+            bytesPerSec = Int(snapshot.bytesPerSecond.rounded())
+            presentWaitMeanMs = rounded(snapshot.presentWaitMeanMs, places: 100)
+            presentWaitMaxMs = rounded(snapshot.presentWaitMaxMs, places: 100)
+            encoding = snapshot.dominantEncoding
+            encodings = VNCFrameTelemetry.namedHistogram(snapshot.encodings)
+            fbWidth = report.framebufferWidth
+            fbHeight = report.framebufferHeight
+            totalUpdates = totals.updates
+            totalRects = totals.rectangles
+            totalFrames = totals.framesPresented
+            totalBytes = totals.bytes
+            totalDecodeSec = rounded(totals.decodeSeconds, places: 10_000)
+            totalElapsedSec = rounded(totals.elapsedSeconds, places: 1_000)
+            totalEncodings = VNCFrameTelemetry.namedHistogram(totals.encodings)
+        }
+    }
+}
+
+/// A connection that can feed a session's frame telemetry. A beta-only seam
+/// beside `VNCConnecting` (which stays the same in both app targets): the
+/// session hands its collector to any connection that adopts this, before
+/// `connect()`.
+@MainActor
+protocol VNCFrameTelemetryFeeding: AnyObject {
+    var frameTelemetry: VNCFrameTelemetry? { get set }
+}
+#endif

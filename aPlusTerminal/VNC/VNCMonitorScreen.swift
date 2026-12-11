@@ -10,6 +10,9 @@ struct VNCMonitorScreen: View {
     @Environment(VNCMonitorManager.self) private var vncManager
     @Environment(PiPCoordinator.self) private var pip
     @Environment(\.dismiss) private var dismiss
+    #if MESHYY
+    @Environment(AppSettings.self) private var settings
+    #endif
 
     let session: VNCMonitorSession
 
@@ -57,6 +60,15 @@ struct VNCMonitorScreen: View {
                 case .connected, .closed:
                     EmptyView()
                 }
+
+                #if MESHYY
+                // Beta-only frame statistics, switched on in Settings →
+                // Diagnostics. Drawn over the canvas, never part of it.
+                if settings.vncTelemetryOverlay && session.state == .connected {
+                    VNCTelemetryOverlay(telemetry: session.frameTelemetry)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+                #endif
             }
             .navigationTitle(session.server.name)
             .navigationBarTitleDisplayMode(.inline)
@@ -240,6 +252,9 @@ struct VNCFramebufferCanvas: UIViewRepresentable {
         view.onTap = { [weak session] point in
             session?.sendTap(at: point)
         }
+        #if MESHYY
+        view.frameTelemetry = session.frameTelemetry
+        #endif
         return view
     }
 
@@ -277,6 +292,12 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     /// True between our leftDown and leftUp — the release must fire exactly
     /// once even across off-content exits and gesture cancellation.
     private var dragButtonHeld = false
+
+    #if MESHYY
+    /// Beta-only: counts the frames this view puts on screen (see `display`).
+    var frameTelemetry: VNCFrameTelemetry?
+    private var lastPresentedFrame: CGImage?
+    #endif
 
     private lazy var tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap))
     private lazy var longPressRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress))
@@ -360,6 +381,15 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     }
 
     func display(frame: CGImage?, size: CGSize, cursor: CursorState, controlEnabled: Bool) {
+        #if MESHYY
+        // A frame counts as presented when it is a different image from the
+        // last one: cursor and Control-mode changes also come through here,
+        // with the same CGImage again.
+        if let frame, frame !== lastPresentedFrame {
+            frameTelemetry?.recordPresentedFrame()
+        }
+        lastPresentedFrame = frame
+        #endif
         imageView.layer.contents = frame
         framebufferSize = size
         self.cursor = cursor

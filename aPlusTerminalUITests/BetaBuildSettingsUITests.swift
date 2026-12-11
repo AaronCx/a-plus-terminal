@@ -1,10 +1,10 @@
 import XCTest
 
 /// Mirror of `AppStoreBuildSettingsUITests` against the BETA app (MESHYY set):
-/// the same form walk must find the meshyy toggle (and the Scroll trace row)
-/// here. This is what makes the App Store test's "found nothing" mean
-/// something — a walk that cannot see the row would pass there for the wrong
-/// reason.
+/// the same form walk must find the meshyy toggle (and the Diagnostics rows:
+/// Scroll trace and the Monitor telemetry overlay toggle) here. This is what
+/// makes the App Store test's "found nothing" mean something — a walk that
+/// cannot see the row would pass there for the wrong reason.
 ///
 /// Needs no SSH and no environment, so it is not LIVE_QA-gated: CI runs it.
 final class BetaBuildSettingsUITests: XCTestCase {
@@ -49,6 +49,12 @@ final class BetaBuildSettingsUITests: XCTestCase {
         XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("scroll trace") },
                       "walk never saw the Scroll trace row")
         XCTAssertTrue(texts.contains("settings.scrollTrace"), "Scroll trace row identifier not found by the walk")
+        // The Monitor telemetry overlay toggle is the section's other
+        // beta-only row. The App Store test needs no matching negative: it
+        // already asserts there is no Diagnostics section at all.
+        XCTAssertTrue(texts.contains("settings.vncTelemetry"), "Monitor telemetry toggle identifier not found by the walk")
+        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Monitor telemetry overlay") },
+                      "walk never saw the Monitor telemetry overlay row")
         // Same coverage landmarks as the App Store test.
         for landmark in ["Capture console output", "Customize key bar", "Third-Party Notices"] {
             XCTAssertTrue(texts.contains(landmark), "walk never reached \"\(landmark)\"")

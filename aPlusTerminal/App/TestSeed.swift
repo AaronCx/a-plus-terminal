@@ -195,6 +195,15 @@ enum TestSeed {
             settings.previewConsoleCapture = true
             print("TESTSEED: preview console capture enabled")
         }
+        #if MESHYY
+        // VNC perf live QA (VNCPerfLiveUITests): the Monitor telemetry
+        // overlay is a beta-only Diagnostics toggle; the harness reads its
+        // numbers from the overlay, so it has to be on from launch.
+        if env["APLUSTERMINAL_TEST_VNC_TELEMETRY"] == "1", let settings {
+            settings.vncTelemetryOverlay = true
+            print("TESTSEED: monitor telemetry overlay enabled")
+        }
+        #endif
         guard let json = env["APLUSTERMINAL_TEST_SERVER"],
               let pemBase64 = env["APLUSTERMINAL_TEST_PRIVATE_KEY"],
               let pemData = Data(base64Encoded: pemBase64),
