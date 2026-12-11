@@ -25,6 +25,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(settings.defaultMultiplexerProfileID, "tmux")
         XCTAssertFalse(settings.popOutSessions, "Pop-Out Sessions beta defaults OFF (PiP brief §3.3)")
         XCTAssertFalse(settings.autoPopOutOnAppSwitch, "auto pop-out defaults OFF (PiP brief §3.3)")
+        XCTAssertTrue(settings.laptopLayoutWhenHalfFolded, "iPhone Duo laptop layout defaults ON (1.0.5 B.4)")
     }
 
     func testPersistsAcrossInstances() {
@@ -37,6 +38,7 @@ final class AppSettingsTests: XCTestCase {
         settings.defaultMultiplexerProfileID = "zellij"
         settings.popOutSessions = true
         settings.autoPopOutOnAppSwitch = true
+        settings.laptopLayoutWhenHalfFolded = false
 
         let reloaded = AppSettings(defaults: defaults)
         XCTAssertFalse(reloaded.autoReattachMultiplexer)
@@ -47,6 +49,10 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(reloaded.defaultMultiplexerProfileID, "zellij")
         XCTAssertTrue(reloaded.popOutSessions)
         XCTAssertTrue(reloaded.autoPopOutOnAppSwitch)
+        XCTAssertFalse(reloaded.laptopLayoutWhenHalfFolded)
+
+        reloaded.laptopLayoutWhenHalfFolded = true
+        XCTAssertTrue(AppSettings(defaults: defaults).laptopLayoutWhenHalfFolded, "turning it back on persists too")
     }
 
     func testMigratesLegacyKeys() {

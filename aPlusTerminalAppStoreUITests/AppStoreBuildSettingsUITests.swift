@@ -78,6 +78,8 @@ final class AppStoreBuildSettingsUITests: XCTestCase {
         for landmark in ["Capture console output", "Customize key bar", "Third-Party Notices"] {
             XCTAssertTrue(seen.contains(landmark), "walk never reached \"\(landmark)\"")
         }
+        // iPhone Duo laptop mode is not a meshyy feature: its switch ships.
+        XCTAssertTrue(seen.contains("settings.laptopLayout"), "no Display → Laptop layout row in the App Store build")
     }
 
     /// Custom agents are not a meshyy feature: Settings → Agents ships in the

@@ -53,5 +53,6 @@ final class BetaBuildSettingsUITests: XCTestCase {
         for landmark in ["Capture console output", "Customize key bar", "Third-Party Notices"] {
             XCTAssertTrue(texts.contains(landmark), "walk never reached \"\(landmark)\"")
         }
+        XCTAssertTrue(texts.contains("settings.laptopLayout"), "no Display → Laptop layout row")
     }
 }

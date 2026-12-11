@@ -124,6 +124,14 @@ final class AppSettings {
     }
     #endif
 
+    /// iPhone Duo laptop mode (Settings → Display): half-folded with the fold
+    /// across the screen, the terminal sits above the fold and the key bar
+    /// and keyboard below it. ON by default; off keeps the normal layout in
+    /// every pose.
+    var laptopLayoutWhenHalfFolded: Bool {
+        didSet { defaults.set(laptopLayoutWhenHalfFolded, forKey: Keys.laptopLayoutWhenHalfFolded) }
+    }
+
     /// The one-time "how to get notified" card has been shown (it raises the
     /// first time Claude Code is detected; Settings keeps it reachable).
     var notificationSetupCardShown: Bool {
@@ -172,6 +180,7 @@ final class AppSettings {
             ?? false
         #endif
         #endif
+        self.laptopLayoutWhenHalfFolded = defaults.object(forKey: Keys.laptopLayoutWhenHalfFolded) as? Bool ?? true
         self.notificationSetupCardShown = defaults.bool(forKey: Keys.notificationSetupCardShown)
     }
 
@@ -193,6 +202,7 @@ final class AppSettings {
         static let scrollTraceChannelDefault = "scrollTraceChannelDefault"
         #endif
         static let notificationSetupCardShown = "notificationSetupCardShown"
+        static let laptopLayoutWhenHalfFolded = "laptopLayoutWhenHalfFolded"
         // Legacy keys, read-only for migration.
         static let legacyAutoReattachTmux = "autoReattachTmux"
         static let legacyTmuxMouseHintShown = "tmuxMouseHintShown"
