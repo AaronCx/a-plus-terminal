@@ -89,11 +89,47 @@ final class VNCMonitorManager {
         // session starts/stops it with its state.
         if let sshServer = cursorBridgeServer(for: server) {
             session.cursorBridge = makeBridge(sshServer)
+            session.cursorBridgeSource = sshServer
         }
         sessions.append(session)
         session.connect()
         presented = session
         return session
+    }
+
+    /// The edit form saved this monitor. Other edits reach an open monitor
+    /// the next time it is opened from the server list (`open(server:)`
+    /// replaces a session whose config differs), but a Quality change has to
+    /// apply to the monitor that is open now: its session reconnects with the
+    /// saved entry (`VNCMonitorSession.reconnect(applying:)`).
+    ///
+    /// The session then holds the whole entry, so `open(server:)` reuses it
+    /// instead of building a fresh one. So the session gets here the bridge a
+    /// fresh session would have now: the one built from the SSH server the
+    /// saved entry resolves to today, compared with the one its running
+    /// bridge was built from (a host or link edit, or an SSH server saved,
+    /// edited or deleted since the monitor opened). An unchanged source keeps
+    /// the running bridge.
+    func monitorSaved(_ server: Server) {
+        for session in sessions where session.server.id == server.id
+            && session.server.effectiveVNCQuality != server.effectiveVNCQuality {
+            session.reconnect(applying: server)
+            // After the reconnect: the session is not connected at this
+            // point, so a new bridge starts with the next connection, not now.
+            let bridgeServer = cursorBridgeServer(for: server)
+            if bridgeServer != session.cursorBridgeSource {
+                session.cursorBridge = bridgeServer.map(makeBridge)
+                session.cursorBridgeSource = bridgeServer
+            }
+        }
+    }
+
+    /// What the edit form's Save does with an edited monitor: store the
+    /// entry, then let an open monitor of it pick up a changed Quality. One
+    /// call, so the form cannot store an edit and skip the open monitor.
+    func saveEdited(_ server: Server, in store: ServerStore) {
+        store.update(server)
+        monitorSaved(server)
     }
 
     /// Wired at app init: a closing session must also end any pop-out that

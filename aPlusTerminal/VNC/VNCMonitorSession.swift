@@ -21,8 +21,12 @@ enum VNCMonitorSessionState: Equatable {
     }
 
     /// A connection (or attempt) that would be interrupted by suspension.
+    /// Includes `.reconnecting`: the quiet retry or a Quality save has a new
+    /// handshake in flight, which would otherwise finish in the background
+    /// and be left open when iOS freezes the app.
     var isActiveConnection: Bool {
         self == .connecting || self == .authenticating || self == .connected
+            || self == .reconnecting
     }
 }
 
@@ -147,6 +151,10 @@ final class VNCMonitorSession: Identifiable, Hashable {
             }
         }
     }
+    /// The saved SSH server `cursorBridge` was built from, as it was then
+    /// (set with the bridge by the manager), so a later save can tell whether
+    /// a fresh session would get a different bridge.
+    @ObservationIgnored var cursorBridgeSource: Server?
     /// Freshly injected input outranks bridge samples briefly — a pre-tap
     /// sample arriving late must not yank the overlay backwards.
     @ObservationIgnored private var inputPriorityUntil = Date.distantPast
@@ -293,11 +301,34 @@ final class VNCMonitorSession: Identifiable, Hashable {
         openConnection(as: .connecting)
     }
 
+    /// The saved monitor was edited in a way that only takes effect at the
+    /// handshake (its Quality): take the saved entry as this session's, and if
+    /// a connection is up or on its way, close it and open a new one with it.
+    /// The session itself stays (its renderer, pop-out and Control mode; the
+    /// manager swaps the cursor bridge if the entry changed which SSH server
+    /// drives it), so an open Monitor shows "Reconnecting…" and comes back
+    /// with the new settings. A suspended or failed monitor only takes the
+    /// entry: its Reconnect or Retry connects with it.
+    func reconnect(applying server: Server) {
+        guard server.id == self.server.id, state != .closed else { return }
+        self.server = server
+        switch state {
+        case .connecting, .authenticating, .connected, .reconnecting:
+            // A deliberate reconnect earns a fresh quiet-retry budget, as
+            // connect() and retry() do.
+            reconnectAttempted = false
+            openConnection(as: .reconnecting)
+        case .idle, .suspended, .failed, .closed:
+            break
+        }
+    }
+
     /// Backgrounded without a pop-out keeping the process alive: tear the
     /// socket down cleanly. The user reconnects on return (no auto path,
     /// matching the SSH contract).
     func suspend() {
-        guard state == .connected || state == .connecting || state == .authenticating else { return }
+        // The same set the manager's background path checks for.
+        guard state.isActiveConnection else { return }
         suspending = true
         connection?.disconnect()
         state = .suspended
@@ -307,6 +338,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
         state = .closed
         cursorBridge?.stop()
         cursorBridge = nil
+        cursorBridgeSource = nil
         connection?.delegate = nil
         connection?.disconnect()
         connection = nil

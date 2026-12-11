@@ -55,11 +55,14 @@ private final class MockVNCConnection: VNCConnecting {
 @MainActor
 private final class MockConnectionFactory {
     private(set) var created: [MockVNCConnection] = []
+    /// The server each connection was made for, in order.
+    private(set) var servers: [Server] = []
     var latest: MockVNCConnection { created.last! }
 
     func make(_ server: Server) -> VNCConnecting {
         let connection = MockVNCConnection()
         created.append(connection)
+        servers.append(server)
         return connection
     }
 }
@@ -181,6 +184,24 @@ final class VNCMonitorSessionTests: XCTestCase {
         XCTAssertEqual(factory.created.count, 2)
     }
 
+    /// A handshake in flight when the app goes to the background (the quiet
+    /// retry, or a Quality save) is wound down like any other connection.
+    /// Left alone it would finish in the background and be frozen half-open.
+    func testSuspendDuringAReconnectPausesTheMonitor() throws {
+        let session = try makeSession()
+        session.connect()
+        factory.latest.emit(.connected)
+        factory.latest.emit(.disconnected(VNCError.connection(.failed(nil))))
+        XCTAssertEqual(session.state, .reconnecting)
+        let inFlight = factory.latest
+
+        session.suspend()
+        XCTAssertEqual(session.state, .suspended)
+        XCTAssertEqual(inFlight.disconnectCalls, 1, "the new handshake is closed")
+        inFlight.emit(.disconnected(nil))
+        XCTAssertEqual(session.state, .suspended, "its late disconnect event keeps the suspended state")
+    }
+
     func testCloseIsTerminal() throws {
         let session = try makeSession()
         session.connect()
@@ -270,6 +291,141 @@ final class VNCCursorEncodingTests: XCTestCase {
                       "PointerPos (vendored patch) must be advertised for server-reported position")
         XCTAssertTrue(advertised.contains(VNCFrameEncodingType.zrle.rawValue),
                       "frame encodings still advertised")
+    }
+}
+
+/// Pins the vendored per-connection JPEG quality and compression level (see
+/// the header of Vendor/royalvnc/Package.swift) through the SetEncodings list
+/// the SDK sends at the handshake: JPEGQualityLevel is -32 + level and
+/// CompressionLevel is -256 + level.
+final class VNCQualityEncodingTests: XCTestCase {
+    private func settings(colorDepth: VNCConnection.Settings.ColorDepth = .depth24Bit,
+                          frameEncodings: [VNCFrameEncodingType] = .default,
+                          jpeg: UInt8? = nil, compression: UInt8? = nil) -> VNCConnection.Settings {
+        if let jpeg, let compression {
+            return VNCConnection.Settings(
+                isDebugLoggingEnabled: false, hostname: "example.invalid", port: 5900,
+                isShared: true, isScalingEnabled: false, useDisplayLink: false,
+                inputMode: .none, isClipboardRedirectionEnabled: false,
+                colorDepth: colorDepth, frameEncodings: frameEncodings,
+                jpegQualityLevel: jpeg, compressionLevel: compression
+            )
+        }
+        // The pre-patch call, as every existing call site makes it.
+        return VNCConnection.Settings(
+            isDebugLoggingEnabled: false, hostname: "example.invalid", port: 5900,
+            isShared: true, isScalingEnabled: false, useDisplayLink: false,
+            inputMode: .none, isClipboardRedirectionEnabled: false,
+            colorDepth: colorDepth, frameEncodings: frameEncodings
+        )
+    }
+
+    /// The list as the handshake builds it: the pixel format is set first, and
+    /// it decides whether Tight (and so the JPEG level) survives.
+    private func handshakeEncodings(_ settings: VNCConnection.Settings) throws -> [Int64] {
+        let connection = VNCConnection(settings: settings)
+        connection.state.pixelFormat = VNCProtocol.PixelFormat(depth: settings.colorDepth.rawValue)
+        return try connection.orderedEncodingTypes().map(\.rawValue)
+    }
+
+    private func jpegLevels(in list: [Int64]) -> [Int64] { list.filter { (-32 ... -23).contains($0) } }
+    private func compressionLevels(in list: [Int64]) -> [Int64] { list.filter { (-256 ... -247).contains($0) } }
+
+    func testDefaultsSendTheLevelsUpstreamHardCoded() throws {
+        let old = settings()
+        XCTAssertEqual(old.jpegQualityLevel, 6)
+        XCTAssertEqual(old.compressionLevel, 5)
+        let list = try handshakeEncodings(old)
+        XCTAssertEqual(jpegLevels(in: list), [-26], "JPEG 6, upstream's jpegQualityLevel6")
+        XCTAssertEqual(compressionLevels(in: list), [-251], "RFB compression 5, upstream's compressionLevel6")
+    }
+
+    func testTheListCarriesTheConfiguredLevels() throws {
+        for (jpeg, compression) in [(8, 2), (6, 6), (4, 9), (0, 0), (9, 9)] as [(UInt8, UInt8)] {
+            let list = try handshakeEncodings(settings(jpeg: jpeg, compression: compression))
+            XCTAssertEqual(jpegLevels(in: list), [-32 + Int64(jpeg)], "JPEG \(jpeg): \(list)")
+            XCTAssertEqual(compressionLevels(in: list), [-256 + Int64(compression)], "compression \(compression): \(list)")
+        }
+    }
+
+    func testLevelsAboveNineAreClamped() throws {
+        let clamped = settings(jpeg: 12, compression: 200)
+        XCTAssertEqual(clamped.jpegQualityLevel, 9)
+        XCTAssertEqual(clamped.compressionLevel, 9)
+        let list = try handshakeEncodings(clamped)
+        XCTAssertEqual(jpegLevels(in: list), [-23])
+        XCTAssertEqual(compressionLevels(in: list), [-247])
+    }
+
+    /// The SDK drops Tight at 16-bit, and the JPEG level with it: the reason
+    /// Fast is 24-bit (VNCQualityPreset).
+    func testNoJPEGLevelWithoutTight() throws {
+        let list = try handshakeEncodings(settings(colorDepth: .depth16Bit, jpeg: 4, compression: 9))
+        XCTAssertFalse(list.contains(VNCFrameEncodingType.tight.rawValue.rawValue))
+        XCTAssertEqual(jpegLevels(in: list), [])
+        XCTAssertEqual(compressionLevels(in: list), [-247])
+    }
+
+    /// What each Quality preset puts on the wire, through the settings the
+    /// adapter builds: Tight with that preset's JPEG and compression levels,
+    /// and never CoRRE.
+    func testEveryPresetSendsTightWithItsLevelsAndNoCoRRE() throws {
+        for quality in VNCQuality.allCases {
+            let server = Server(name: "m", host: "h", port: 5900, username: "", kind: .vncMonitor, vncQuality: quality)
+            let preset = quality.preset
+            let list = try handshakeEncodings(RoyalVNCConnectionAdapter.connectionSettings(for: server))
+            XCTAssertTrue(list.contains(VNCFrameEncodingType.tight.rawValue.rawValue), "\(quality): \(list)")
+            XCTAssertFalse(list.contains(VNCFrameEncodingType.coRRE.rawValue.rawValue), "\(quality): \(list)")
+            XCTAssertEqual(jpegLevels(in: list), [-32 + Int64(preset.jpegQualityLevel)], "\(quality): \(list)")
+            XCTAssertEqual(compressionLevels(in: list), [-256 + Int64(preset.compressionLevel)], "\(quality): \(list)")
+        }
+    }
+}
+
+/// The three Quality presets, as passed to the SDK.
+final class VNCQualityPresetTests: XCTestCase {
+    func testPresetValues() {
+        let encodings: [VNCFrameEncodingType] = [.tight, .zlib, .zrle, .hextile, .rre]
+        XCTAssertEqual(VNCQuality.sharp.preset, VNCQualityPreset(
+            colorDepth: .depth24Bit, jpegQualityLevel: 8, compressionLevel: 2, frameEncodings: encodings))
+        XCTAssertEqual(VNCQuality.balanced.preset, VNCQualityPreset(
+            colorDepth: .depth24Bit, jpegQualityLevel: 6, compressionLevel: 6, frameEncodings: encodings))
+        // 24-bit, not 16-bit: measured, see VNCQualityPreset.
+        XCTAssertEqual(VNCQuality.fast.preset, VNCQualityPreset(
+            colorDepth: .depth24Bit, jpegQualityLevel: 4, compressionLevel: 9, frameEncodings: encodings))
+    }
+
+    func testAdapterBuildsSettingsFromTheMonitorsQuality() {
+        for quality in [VNCQuality?.none] + VNCQuality.allCases.map(Optional.some) {
+            let server = Server(name: "m", host: "studio.local", port: 5901, username: "",
+                                kind: .vncMonitor, vncQuality: quality)
+            let expected = (quality ?? .balanced).preset
+            let settings = RoyalVNCConnectionAdapter.connectionSettings(for: server)
+            let label = String(describing: quality)
+            XCTAssertEqual(settings.colorDepth, expected.colorDepth, label)
+            XCTAssertEqual(settings.jpegQualityLevel, expected.jpegQualityLevel, label)
+            XCTAssertEqual(settings.compressionLevel, expected.compressionLevel, label)
+            XCTAssertEqual(settings.frameEncodings, expected.frameEncodings, label)
+            XCTAssertEqual(settings.hostname, "studio.local")
+            XCTAssertEqual(settings.port, 5901)
+        }
+    }
+
+    /// The picker lists exactly these, in this order.
+    func testPickerOptions() {
+        XCTAssertEqual(VNCQuality.allCases.map(\.title), ["Sharp", "Balanced", "Fast"])
+    }
+
+    /// The picker is bound to `effectiveVNCQuality`: it shows Balanced for a
+    /// monitor with no saved Quality, and a choice lands in the stored field.
+    func testPickerSelectionReadsAndWritesTheStoredQuality() {
+        var monitor = Server(name: "m", host: "h", port: 5900, username: "", kind: .vncMonitor)
+        XCTAssertEqual(monitor.effectiveVNCQuality, .balanced)
+        for quality in VNCQuality.allCases {
+            monitor.effectiveVNCQuality = quality
+            XCTAssertEqual(monitor.vncQuality, quality)
+            XCTAssertEqual(monitor.effectiveVNCQuality, quality)
+        }
     }
 }
 
@@ -833,6 +989,286 @@ final class VNCMonitorManagerTests: XCTestCase {
         manager.close(session)
         XCTAssertEqual(closed, [session.id], "closing a monitor tells the PiP coordinator to let go")
     }
+
+    // MARK: Quality changes (what saving the edit form does)
+
+    private func makeManager(_ factory: MockConnectionFactory) -> VNCMonitorManager {
+        VNCMonitorManager(passwords: PasswordStore(secrets: InMemorySecretStore()), makeConnection: factory.make)
+    }
+
+    private let monitorID = UUID()
+
+    /// The same saved monitor (one id) as the edit form would save it.
+    private func monitor(_ quality: VNCQuality? = nil, port: Int = 5900) -> Server {
+        Server(id: monitorID, name: "studio", host: "studio.local", port: port, username: "",
+               kind: .vncMonitor, vncAuthMethod: VNCAuthMethod.none, vncQuality: quality)
+    }
+
+    func testQualityChangeReconnectsTheOpenMonitorWithTheNewSettings() {
+        let factory = MockConnectionFactory()
+        let manager = makeManager(factory)
+        var server = monitor()
+        let session = manager.open(server: server)
+        let first = factory.latest
+        first.emit(.connected)
+        XCTAssertEqual(session.state, .connected)
+
+        server.vncQuality = .fast
+        manager.monitorSaved(server)
+
+        XCTAssertEqual(factory.created.count, 2, "a new connection")
+        XCTAssertEqual(factory.servers.last?.vncQuality, .fast, "made with the saved Quality")
+        XCTAssertEqual(first.disconnectCalls, 1, "the old connection is closed")
+        XCTAssertEqual(session.state, .reconnecting)
+        XCTAssertTrue(manager.sessions.first === session, "the same session, so the Monitor and a pop-out stay")
+        XCTAssertEqual(manager.sessions.count, 1)
+        XCTAssertTrue(manager.presented === session)
+
+        first.emit(.disconnected(nil))
+        XCTAssertEqual(session.state, .reconnecting, "the old connection's close is ignored")
+        factory.latest.emit(.connected)
+        XCTAssertEqual(session.state, .connected)
+
+        // The session now holds the saved entry, so opening it from the server
+        // list re-presents it instead of replacing it.
+        XCTAssertTrue(manager.open(server: server) === session)
+        XCTAssertEqual(factory.created.count, 2)
+    }
+
+    func testSaveWithTheSameQualityLeavesTheOpenMonitorAlone() {
+        let factory = MockConnectionFactory()
+        let manager = makeManager(factory)
+        let session = manager.open(server: monitor())
+        factory.latest.emit(.connected)
+
+        // Other edits reach it at the next open from the list, as before.
+        manager.monitorSaved(monitor(port: 5901))
+        // Nil and an explicit Balanced are the same setting.
+        manager.monitorSaved(monitor(.balanced))
+
+        XCTAssertEqual(factory.created.count, 1, "no reconnect")
+        XCTAssertEqual(session.state, .connected)
+        XCTAssertEqual(session.server.port, 5900)
+    }
+
+    func testQualityChangeOnAPausedMonitorAppliesWhenItReconnects() {
+        let factory = MockConnectionFactory()
+        let manager = makeManager(factory)
+        let session = manager.open(server: monitor(.sharp))
+        factory.latest.emit(.connected)
+        session.suspend()
+
+        manager.monitorSaved(monitor(.fast))
+        XCTAssertEqual(factory.created.count, 1, "nothing connects while paused")
+        XCTAssertEqual(session.state, .suspended)
+
+        session.retry()
+        XCTAssertEqual(factory.created.count, 2)
+        XCTAssertEqual(factory.servers.last?.vncQuality, .fast, "Reconnect uses the saved Quality")
+    }
+
+    func testQualityChangeOnlyTouchesThatMonitor() {
+        let factory = MockConnectionFactory()
+        let manager = makeManager(factory)
+        let other = Server(name: "other", host: "other.local", port: 5900, username: "",
+                           kind: .vncMonitor, vncAuthMethod: VNCAuthMethod.none)
+        let otherSession = manager.open(server: other)
+        factory.latest.emit(.connected)
+
+        var edited = other
+        edited.id = UUID()
+        edited.vncQuality = .fast
+        manager.monitorSaved(edited)
+
+        XCTAssertEqual(factory.created.count, 1)
+        XCTAssertEqual(otherSession.state, .connected)
+    }
+
+    // MARK: The edit form's Save
+
+    /// `VNCMonitorEditView.save()` hands an edited monitor to `saveEdited`:
+    /// the entry is stored and the open monitor reconnects with it.
+    func testSavingTheEditFormStoresTheQualityAndReconnectsTheOpenMonitor() throws {
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("servers-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let store = ServerStore(fileURL: fileURL)
+        let factory = MockConnectionFactory()
+        let manager = VNCMonitorManager(passwords: PasswordStore(secrets: InMemorySecretStore()),
+                                        serverStore: store, makeConnection: factory.make)
+        var server = monitor(.sharp)
+        store.add(server)
+        let session = manager.open(server: server)
+        factory.latest.emit(.connected)
+
+        // What choosing Fast in the picker writes into the form's entry.
+        server.effectiveVNCQuality = .fast
+        manager.saveEdited(server, in: store)
+
+        XCTAssertEqual(ServerStore(fileURL: fileURL).server(for: server.id)?.vncQuality, .fast,
+                       "the edit is saved")
+        XCTAssertEqual(factory.created.count, 2, "the open monitor reconnects")
+        XCTAssertEqual(factory.servers.last?.vncQuality, .fast, "with the saved Quality")
+        XCTAssertEqual(session.state, .reconnecting)
+    }
+
+    // MARK: Cursor bridge across a Quality save
+
+    private func bridgedManager(
+        _ factory: MockConnectionFactory, built: @escaping (String) -> Void
+    ) -> VNCMonitorManager {
+        let macA = Server(name: "MacA", host: "10.0.0.1", username: "acx")
+        let macB = Server(name: "MacB", host: "10.0.0.2", username: "acx")
+        return VNCMonitorManager(
+            passwords: PasswordStore(secrets: InMemorySecretStore()),
+            makeConnection: factory.make,
+            makeBridge: { built($0.name); return VNCCursorBridge { AsyncThrowingStream { $0.finish() } } },
+            sshServers: { [macA, macB] }
+        )
+    }
+
+    /// The session takes the whole saved entry, so the next tap on the row
+    /// reuses it: a host edit saved with the Quality must bring the bridge
+    /// that a fresh session for the new host would get.
+    func testQualitySavedWithAHostChangeMovesTheCursorBridgeToTheNewHost() {
+        let factory = MockConnectionFactory()
+        var built: [String] = []
+        let manager = bridgedManager(factory) { built.append($0) }
+        var server = monitor()
+        server.host = "10.0.0.1"
+        let session = manager.open(server: server)
+        factory.latest.emit(.connected)
+        let firstBridge = session.cursorBridge
+        XCTAssertEqual(built, ["MacA"])
+
+        server.host = "10.0.0.2"
+        server.vncQuality = .fast
+        manager.monitorSaved(server)
+        factory.latest.emit(.connected)
+
+        XCTAssertEqual(factory.servers.last?.host, "10.0.0.2", "it reconnects to the new host")
+        XCTAssertTrue(manager.open(server: server) === session, "and the row now re-presents it")
+        XCTAssertEqual(built, ["MacA", "MacB"], "with the new host's bridge")
+        XCTAssertNotNil(session.cursorBridge)
+        XCTAssertFalse(session.cursorBridge === firstBridge)
+    }
+
+    func testQualitySavedWithTheBridgeTurnedOffDropsTheCursorBridge() {
+        let factory = MockConnectionFactory()
+        var built: [String] = []
+        let manager = bridgedManager(factory) { built.append($0) }
+        var server = monitor()
+        server.host = "10.0.0.1"
+        let session = manager.open(server: server)
+        factory.latest.emit(.connected)
+        XCTAssertNotNil(session.cursorBridge)
+
+        // A link that resolves to nothing turns the bridge off.
+        server.cursorBridgeSSHServerID = UUID()
+        server.vncQuality = .fast
+        manager.monitorSaved(server)
+
+        XCTAssertTrue(manager.open(server: server) === session)
+        XCTAssertNil(session.cursorBridge, "no bridge, as a fresh session would have")
+        XCTAssertEqual(built, ["MacA"])
+    }
+
+    func testQualityChangeAloneKeepsTheCursorBridge() {
+        let factory = MockConnectionFactory()
+        var built: [String] = []
+        let manager = bridgedManager(factory) { built.append($0) }
+        var server = monitor()
+        server.host = "10.0.0.1"
+        let session = manager.open(server: server)
+        factory.latest.emit(.connected)
+        let firstBridge = session.cursorBridge
+
+        server.vncQuality = .fast
+        manager.monitorSaved(server)
+
+        XCTAssertEqual(built, ["MacA"], "the same SSH server: no second SSH connection")
+        XCTAssertTrue(session.cursorBridge === firstBridge)
+    }
+
+    /// The SSH server list changes after the monitor opened, then only the
+    /// Quality is saved: the reused session gets the bridge a fresh session
+    /// for the saved entry would get from today's list.
+    func testQualitySavedAfterTheMonitorsSSHServerWasAddedBridgesIt() {
+        let factory = MockConnectionFactory()
+        var built: [String] = []
+        var ssh: [Server] = []
+        let macA = Server(name: "MacA", host: "10.0.0.1", username: "acx")
+        let manager = VNCMonitorManager(
+            passwords: PasswordStore(secrets: InMemorySecretStore()),
+            makeConnection: factory.make,
+            makeBridge: { built.append($0.name); return VNCCursorBridge { AsyncThrowingStream { $0.finish() } } },
+            sshServers: { ssh }
+        )
+        var server = monitor()
+        server.host = "10.0.0.1"
+        let session = manager.open(server: server)
+        factory.latest.emit(.connected)
+        XCTAssertNil(session.cursorBridge)
+
+        ssh = [macA]
+        server.vncQuality = .fast
+        manager.monitorSaved(server)
+
+        XCTAssertTrue(manager.open(server: server) === session)
+        XCTAssertNotNil(session.cursorBridge, "bridged to the SSH server saved since")
+        XCTAssertEqual(built, ["MacA"])
+    }
+
+    func testQualitySavedAfterTheMonitorsSSHServerWasDeletedDropsTheBridge() {
+        let factory = MockConnectionFactory()
+        var built: [String] = []
+        let macA = Server(name: "MacA", host: "10.0.0.1", username: "acx")
+        var ssh: [Server] = [macA]
+        let manager = VNCMonitorManager(
+            passwords: PasswordStore(secrets: InMemorySecretStore()),
+            makeConnection: factory.make,
+            makeBridge: { built.append($0.name); return VNCCursorBridge { AsyncThrowingStream { $0.finish() } } },
+            sshServers: { ssh }
+        )
+        var server = monitor()
+        server.host = "10.0.0.1"
+        let session = manager.open(server: server)
+        factory.latest.emit(.connected)
+        XCTAssertNotNil(session.cursorBridge)
+
+        ssh = []
+        server.vncQuality = .fast
+        manager.monitorSaved(server)
+
+        XCTAssertTrue(manager.open(server: server) === session)
+        XCTAssertNil(session.cursorBridge, "no bridge to a deleted SSH server")
+        XCTAssertEqual(built, ["MacA"])
+    }
+
+    // MARK: Backgrounding during a Quality reconnect
+
+    /// Runs the real grace window (5 s), then expects the wind-down.
+    func testBackgroundingDuringAQualityReconnectPausesTheMonitor() async throws {
+        let factory = MockConnectionFactory()
+        let manager = makeManager(factory)
+        var server = monitor(.sharp)
+        let session = manager.open(server: server)
+        factory.latest.emit(.connected)
+        server.vncQuality = .fast
+        manager.monitorSaved(server)
+        XCTAssertEqual(session.state, .reconnecting)
+        let inFlight = factory.latest
+
+        manager.appDidEnterBackground()
+        defer { manager.appWillEnterForeground() }
+        let deadline = Date().addingTimeInterval(8)
+        while session.state != .suspended, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        XCTAssertEqual(session.state, .suspended, "the grace window ends in the wind-down")
+        XCTAssertEqual(inFlight.disconnectCalls, 1, "the new handshake is closed, not left to finish")
+    }
 }
 
 /// The VNC pop-out source paces invalidations at ≤5 fps ahead of the
@@ -962,6 +1398,85 @@ final class ServerKindCodableTests: XCTestCase {
         let json = String(decoding: try JSONEncoder().encode([server]), as: UTF8.self)
         XCTAssertFalse(json.lowercased().contains("password\":"), "only the UUID ref is stored")
         XCTAssertTrue(json.contains("passwordRef"))
+    }
+
+    // MARK: Quality (1.0.5)
+
+    /// What 1.0.4's ServerStore wrote for a monitor (pretty-printed, sorted
+    /// keys, nil fields left out), next to an SSH server: no vncQuality key.
+    private static let storeWrittenBy104 = """
+    [
+      {
+        "cursorBridgeSSHServerID" : "6F1C2D3E-4B5A-4C6D-8E7F-901A2B3C4D5E",
+        "host" : "studio.local",
+        "id" : "0B8E5A44-1F0C-4E86-9D63-2C6A3B1F7E90",
+        "kind" : "vncMonitor",
+        "name" : "Studio",
+        "passwordRef" : "8A2D4E61-3C7B-4F95-A1E0-6B9C2D8F4A37",
+        "port" : 5900,
+        "username" : "aaron",
+        "vncAuthMethod" : "ard"
+      },
+      {
+        "host" : "box.local",
+        "id" : "6F1C2D3E-4B5A-4C6D-8E7F-901A2B3C4D5E",
+        "kind" : "ssh",
+        "name" : "box",
+        "port" : 22,
+        "username" : "acx"
+      }
+    ]
+    """
+
+    func testMonitorSavedBy104LoadsAsBalanced() throws {
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("servers-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        try Data(Self.storeWrittenBy104.utf8).write(to: fileURL)
+
+        let servers = ServerStore(fileURL: fileURL).servers
+        XCTAssertEqual(servers.count, 2, "the whole list loads")
+        let monitor = try XCTUnwrap(servers.first { $0.kind == .vncMonitor })
+        XCTAssertNil(monitor.vncQuality)
+        XCTAssertEqual(monitor.effectiveVNCQuality, .balanced)
+        XCTAssertEqual(monitor.vncAuthMethod, .ard, "the other monitor fields still decode")
+        XCTAssertEqual(monitor.port, 5900)
+    }
+
+    func testEachQualityRoundTripsThroughTheStore() throws {
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("servers-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let store = ServerStore(fileURL: fileURL)
+        for quality in VNCQuality.allCases {
+            store.add(Server(name: quality.rawValue, host: "h", port: 5900, username: "",
+                             kind: .vncMonitor, vncAuthMethod: VNCAuthMethod.none, vncQuality: quality))
+        }
+        let json = try String(contentsOf: fileURL, encoding: .utf8)
+        XCTAssertTrue(json.contains(#""vncQuality" : "fast""#), json)
+
+        let reloaded = ServerStore(fileURL: fileURL).servers
+        XCTAssertEqual(reloaded.map(\.vncQuality), [.sharp, .balanced, .fast])
+    }
+
+    /// A value from a newer version must not fail the decode: ServerStore
+    /// decodes all or nothing, so one throw would empty the list.
+    func testUnknownQualityReadsAsBalancedAndKeepsTheList() throws {
+        let json = Self.storeWrittenBy104.replacingOccurrences(
+            of: #""vncAuthMethod" : "ard""#, with: #""vncAuthMethod" : "ard", "vncQuality" : "ultra""#)
+        XCTAssertTrue(json.contains("ultra"))
+        let servers = try JSONDecoder().decode([Server].self, from: Data(json.utf8))
+        XCTAssertEqual(servers.count, 2)
+        XCTAssertEqual(servers.first?.effectiveVNCQuality, .balanced)
+        XCTAssertEqual(servers.first?.name, "Studio")
+    }
+
+    /// Entries without a Quality (SSH servers, untouched monitors) gain no key.
+    func testNoQualityWritesNoKey() throws {
+        let servers = [
+            Server(name: "box", host: "box.local", username: "acx"),
+            Server(name: "m", host: "h", port: 5900, username: "", kind: .vncMonitor),
+        ]
+        let json = String(decoding: try JSONEncoder().encode(servers), as: UTF8.self)
+        XCTAssertFalse(json.contains("vncQuality"), json)
     }
 
     func testDisplayAddressOmitsDefaultVNCPort() {

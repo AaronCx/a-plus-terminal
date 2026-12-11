@@ -16,6 +16,25 @@ enum VNCAuthMethod: String, Codable {
     case none
 }
 
+/// How a VNC monitor trades picture quality against data: the per-monitor
+/// Quality setting. Lives here, not with the VNC code, because the widget
+/// compiles this file; the settings each preset sends are in
+/// `VNCQualityPreset`, which only the app has.
+enum VNCQuality: String, Codable, CaseIterable {
+    case sharp
+    case balanced
+    case fast
+
+    /// The Quality picker's label.
+    var title: String {
+        switch self {
+        case .sharp: return "Sharp"
+        case .balanced: return "Balanced"
+        case .fast: return "Fast"
+        }
+    }
+}
+
 /// One saved host. Compiled into both the app and the widget extension —
 /// the widget reads the shared server list to render status. Contains no
 /// secrets: keys and passwords stay in the Keychain, referenced by UUID.
@@ -37,6 +56,10 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
     /// macOS screen sharing itself reports nothing about the cursor. Nil =
     /// no bridge (overlay shows injected positions only).
     var cursorBridgeSSHServerID: UUID?
+    /// VNC monitors only: the Quality setting. Nil = Balanced, which is what
+    /// a monitor saved before the setting existed gets; read it through
+    /// `effectiveVNCQuality`.
+    var vncQuality: VNCQuality?
     /// Optional list grouping (e.g. "Home", "Work"). Nil = ungrouped.
     var group: String?
     /// Reference into KeyStore. Contains no secret material.
@@ -69,6 +92,13 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
     /// can't resolve the ".local" name (off the home network). Optional —
     /// older saved lists and manually-entered servers decode with nil.
     var lastKnownAddress: String?
+
+    /// The monitor's Quality, Balanced when none was saved. The edit form's
+    /// Quality picker is bound to it: a choice is stored, Balanced included.
+    var effectiveVNCQuality: VNCQuality {
+        get { vncQuality ?? .balanced }
+        set { vncQuality = newValue }
+    }
 
     var displayAddress: String {
         let defaultPort = kind == .vncMonitor ? 5900 : 22
@@ -108,7 +138,7 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
         case lastMeshyySession
         #endif
         case knownHostKey, macAddress, lastKnownAddress
-        case kind, vncAuthMethod, cursorBridgeSSHServerID
+        case kind, vncAuthMethod, cursorBridgeSSHServerID, vncQuality
     }
 
     /// Read-only key from pre-refactor saved lists, consulted during migration.
@@ -118,7 +148,7 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
 
     init(id: UUID = UUID(), name: String, host: String, port: Int = 22, username: String,
          kind: ServerKind = .ssh, vncAuthMethod: VNCAuthMethod? = nil,
-         cursorBridgeSSHServerID: UUID? = nil,
+         cursorBridgeSSHServerID: UUID? = nil, vncQuality: VNCQuality? = nil,
          group: String? = nil, keyID: UUID? = nil, passwordRef: UUID? = nil,
          lastMultiplexerTarget: String? = nil,
          agentProfileID: String? = nil,
@@ -132,6 +162,7 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
         self.kind = kind
         self.vncAuthMethod = vncAuthMethod
         self.cursorBridgeSSHServerID = cursorBridgeSSHServerID
+        self.vncQuality = vncQuality
         self.group = group
         self.keyID = keyID
         self.passwordRef = passwordRef
@@ -153,6 +184,12 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
         kind = try c.decodeIfPresent(ServerKind.self, forKey: .kind) ?? .ssh
         vncAuthMethod = try c.decodeIfPresent(VNCAuthMethod.self, forKey: .vncAuthMethod)
         cursorBridgeSSHServerID = try c.decodeIfPresent(UUID.self, forKey: .cursorBridgeSSHServerID)
+        // Optional like vncAuthMethod: an entry saved before Quality existed
+        // has no key and reads as Balanced. Unlike it, a value this build does
+        // not know (saved by a newer version) also reads as Balanced instead
+        // of throwing, because one entry that fails to decode empties the
+        // whole list (ServerStore decodes it all or nothing).
+        vncQuality = try? c.decodeIfPresent(VNCQuality.self, forKey: .vncQuality)
         group = try c.decodeIfPresent(String.self, forKey: .group)
         keyID = try c.decodeIfPresent(UUID.self, forKey: .keyID)
         passwordRef = try c.decodeIfPresent(UUID.self, forKey: .passwordRef)

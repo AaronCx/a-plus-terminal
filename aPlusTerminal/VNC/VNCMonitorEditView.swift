@@ -6,6 +6,7 @@ struct VNCMonitorEditView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(ServerStore.self) private var serverStore
     @Environment(PasswordStore.self) private var passwords
+    @Environment(VNCMonitorManager.self) private var vncManager
 
     @State private var server: Server
     @State private var portText: String
@@ -67,6 +68,20 @@ struct VNCMonitorEditView: View {
                     Text("Authentication")
                 } footer: {
                     Text(footerText)
+                }
+
+                Section {
+                    Picker("Quality", selection: $server.effectiveVNCQuality) {
+                        ForEach(VNCQuality.allCases, id: \.self) { quality in
+                            Text(quality.title).tag(quality)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("vnc.quality")
+                } header: {
+                    Text("Quality")
+                } footer: {
+                    Text("Sharp uses more data. Fast suits slow connections.")
                 }
 
                 Section {
@@ -175,7 +190,8 @@ struct VNCMonitorEditView: View {
         if isNew {
             serverStore.add(server)
         } else {
-            serverStore.update(server)
+            // Stores it; a changed Quality also reconnects the open monitor.
+            vncManager.saveEdited(server, in: serverStore)
         }
         dismiss()
     }
