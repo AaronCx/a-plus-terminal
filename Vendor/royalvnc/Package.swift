@@ -54,6 +54,11 @@
 //     the call site in VNCConnection+Receive.swift. With no handler set the
 //     receive path is upstream's plus one nil check; with a handler and
 //     measuring off it adds two clock reads per message and no reader wrapper.
+//   * VNCFramebuffer.ioSurface made public (upstream: internal;
+//     Framebuffer/VNCFramebuffer.swift). The app's iOS Metal renderer wraps
+//     the surface as an MTLTexture to copy each decoded message into its own
+//     texture on the GPU, mirroring upstream's macOS-only
+//     VNCCAFramebufferView. Access-level change only, no behavior change.
 // Non-manifest trims: Design/, Bindings/, android scripts (no code targets).
 
 import PackageDescription
