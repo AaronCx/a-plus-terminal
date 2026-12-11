@@ -251,3 +251,108 @@ struct KeyAccessoryBar: View {
         }
     }
 }
+
+/// iPhone Duo laptop mode with a hardware keyboard: no software keyboard
+/// comes up, so the lower half carries the keys a hardware keyboard lacks or
+/// buries, large enough to hit on a table: Esc, Tab, sticky Ctrl, the tmux
+/// prefix, the arrows and dictation. Same bridge as the bar (`sendKey`, the
+/// sticky Ctrl and prefix state) and the same dictation sheet (`onMic`).
+struct HardwareKeyPalette: View {
+    @Bindable var bridge: TerminalBridge
+    var onMic: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 24) {
+            Grid(horizontalSpacing: 10, verticalSpacing: 10) {
+                GridRow {
+                    key("esc", a11y: "Esc", id: "esc") { bridge.sendKey(.esc) }
+                    key("tab", a11y: "Tab", id: "tab") { bridge.sendKey(.tab) }
+                }
+                GridRow {
+                    sticky("ctrl", isOn: bridge.ctrlActive, a11y: "Control", id: "ctrl") {
+                        bridge.ctrlActive.toggle()
+                    }
+                    sticky("C-b", isOn: bridge.prefixActive, a11y: "tmux prefix Control-B", id: "prefix") {
+                        bridge.prefixActive.toggle()
+                    }
+                }
+                GridRow {
+                    Button(action: onMic) {
+                        Label("Dictate", systemImage: "mic.fill")
+                            .font(.system(size: 17, weight: .medium))
+                            .frame(maxWidth: .infinity, minHeight: Self.keyHeight)
+                            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                            .foregroundStyle(.primary)
+                    }
+                    .accessibilityLabel("Dictate")
+                    .accessibilityIdentifier("keyPalette.dictate")
+                    .gridCellColumns(2)
+                }
+            }
+            .frame(maxWidth: 2 * Self.keyWidth + 10)
+
+            Grid(horizontalSpacing: 10, verticalSpacing: 10) {
+                GridRow {
+                    Color.clear.frame(width: Self.keyWidth, height: Self.keyHeight)
+                    arrow(.up, "arrow.up", a11y: "Arrow Up")
+                    Color.clear.frame(width: Self.keyWidth, height: Self.keyHeight)
+                }
+                GridRow {
+                    arrow(.left, "arrow.left", a11y: "Arrow Left")
+                    arrow(.down, "arrow.down", a11y: "Arrow Down")
+                    arrow(.right, "arrow.right", a11y: "Arrow Right")
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private static let keyWidth: CGFloat = 60
+    private static let keyHeight: CGFloat = 50
+    /// Three rows of keys, their spacing and the padding, plus room for the
+    /// home indicator the lower half runs over.
+    static let minimumHeight: CGFloat = 3 * keyHeight + 2 * 10 + 2 * 16 + 34
+
+    private func key(_ label: String, a11y: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 17, weight: .medium, design: .monospaced))
+                .frame(width: Self.keyWidth, height: Self.keyHeight)
+                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                .foregroundStyle(.primary)
+        }
+        .accessibilityLabel(a11y)
+        .accessibilityIdentifier("keyPalette.\(id)")
+    }
+
+    private func sticky(_ label: String, isOn: Bool, a11y: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 17, weight: .medium, design: .monospaced))
+                .frame(width: Self.keyWidth, height: Self.keyHeight)
+                .background(
+                    isOn ? Color.accentColor : Color(.tertiarySystemFill),
+                    in: RoundedRectangle(cornerRadius: 10)
+                )
+                .foregroundStyle(isOn ? .white : .primary)
+        }
+        .accessibilityLabel(a11y)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+        .accessibilityIdentifier("keyPalette.\(id)")
+    }
+
+    private func arrow(_ key: TerminalKey, _ symbol: String, a11y: String) -> some View {
+        Button {
+            bridge.sendKey(key)
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .semibold))
+                .frame(width: Self.keyWidth, height: Self.keyHeight)
+                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                .foregroundStyle(.primary)
+        }
+        .accessibilityLabel(a11y)
+        .accessibilityIdentifier("keyPalette.\(symbol)")
+    }
+}
