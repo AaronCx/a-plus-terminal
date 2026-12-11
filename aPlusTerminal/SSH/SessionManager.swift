@@ -539,6 +539,16 @@ final class TerminalSession: Identifiable, Hashable {
     private let outboxContinuation: AsyncStream<Outbound>.Continuation
     private var outboxTask: Task<Void, Never>?
 
+    /// How long a layout-driven grid change waits for the next one before
+    /// it reaches the pty. A fold (or the keyboard animating) walks the view
+    /// through intermediate sizes; each one sent would make the far side
+    /// (shell, tmux, an agent's TUI) reflow and repaint for a size that is
+    /// gone a frame later.
+    static let layoutResizeDelay: TimeInterval = 0.12
+    /// Trailing debounce for `requestLayoutResize`, yielding to the outbox.
+    /// Its scheduler is swappable for tests.
+    @ObservationIgnored let layoutResizeDebouncer: TrailingDebouncer<(cols: Int, rows: Int)>
+
     init(server: Server, keyStore: KeyStore, serverStore: ServerStore, passwords: PasswordStore, settings: AppSettings, profiles: ProfileStore) {
         self.server = server
         self.keyStore = keyStore
@@ -550,6 +560,10 @@ final class TerminalSession: Identifiable, Hashable {
             candidates: Self.resolveAgentCandidates(server: server, settings: settings, profiles: profiles)
         )
         (outboxStream, outboxContinuation) = AsyncStream.makeStream(of: Outbound.self)
+        let outbox = outboxContinuation
+        layoutResizeDebouncer = TrailingDebouncer(delay: Self.layoutResizeDelay) { size in
+            outbox.yield(.resize(cols: size.cols, rows: size.rows))
+        }
         startOutbox()
 
         let io = SessionIO(session: self)
@@ -744,12 +758,27 @@ final class TerminalSession: Identifiable, Hashable {
     }
 
     func resize(cols: Int, rows: Int) {
+        // Immediate, and newer than any layout resize still waiting in the
+        // debounce: drop that one so it cannot land after this and win.
+        // (The keepalive's ping resends `lastRequestedSize`, which is that
+        // waiting size anyway.)
+        layoutResizeDebouncer.cancel()
         // Remember the size even when not connected yet — the PTY may open
         // before the view lays out, and a dropped resize leaves the server
         // rendering 80 columns into a phone-width screen (wrapped/doubled
         // text). `syncWindowSize` replays this after every (re)connect.
         lastRequestedSize = (cols, rows)
         outboxContinuation.yield(.resize(cols: cols, rows: rows))
+    }
+
+    /// A grid change from layout (`SessionIO.sizeChanged`). The size is
+    /// remembered at once, so a (re)connect or keepalive in the meantime
+    /// already sends it, but the outbox gets it only after
+    /// `layoutResizeDelay` without a newer one: the latest size always wins
+    /// and the intermediate sizes of a fold never reach the pty.
+    func requestLayoutResize(cols: Int, rows: Int) {
+        lastRequestedSize = (cols, rows)
+        layoutResizeDebouncer.submit((cols, rows))
     }
 
     // MARK: - Attachments (image or file)
@@ -1191,6 +1220,7 @@ final class TerminalSession: Identifiable, Hashable {
         #endif
         pumpTask?.cancel()
         pumpTask = nil
+        layoutResizeDebouncer.cancel()
         outboxTask?.cancel()
         outboxContinuation.finish()
         await stopPreview()
@@ -1975,7 +2005,8 @@ private final class SessionIO: TerminalViewDelegate {
 
     /// SwiftTerm calls this only when cols/rows actually change — a real
     /// resize, never the keepalive's same-size ping (that goes straight to
-    /// `TerminalSession.resize`).
+    /// `TerminalSession.resize`). The disruption mark and the probe stay
+    /// synchronous; only the pty resize is debounced (`requestLayoutResize`).
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
         agentAlertLog.notice("resize \(newCols, privacy: .public)x\(newRows, privacy: .public)")
         MainActor.assumeIsolated {
@@ -1983,7 +2014,7 @@ private final class SessionIO: TerminalViewDelegate {
             AgentAlertProbe.shared.noteResize()
             #endif
             session?.noteDisruption("resize")
-            session?.resize(cols: newCols, rows: newRows)
+            session?.requestLayoutResize(cols: newCols, rows: newRows)
         }
     }
 
