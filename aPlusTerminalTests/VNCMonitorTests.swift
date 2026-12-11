@@ -1,8 +1,9 @@
 import CoreGraphics
 import XCTest
 // @testable: VNCCursorEncodingTests pins the vendored patch via the
-// internal orderedEncodingTypes(). Xcode builds SPM deps with testability
-// in Debug, which is the only configuration tests run in.
+// internal orderedEncodingTypes(), and VNCFramebufferUpdateHookTests drives
+// the internal receive step with a scripted reader. Xcode builds SPM deps
+// with testability in Debug, which is the only configuration tests run in.
 @testable import RoyalVNCKit
 @testable import aPlusTerminal
 
@@ -225,6 +226,186 @@ final class VNCCursorEncodingTests: XCTestCase {
                       "PointerPos (vendored patch) must be advertised for server-reported position")
         XCTAssertTrue(advertised.contains(VNCFrameEncodingType.zrle.rawValue),
                       "frame encodings still advertised")
+    }
+}
+
+/// A scripted socket: hands out the queued bytes the way a TCP stream would
+/// (at most what was asked for, an error once it runs dry).
+private final class ScriptedVNCReader: NetworkConnectionReading {
+    private var pending: Data
+    private(set) var readCalls = 0
+
+    init(_ bytes: [UInt8]) {
+        pending = Data(bytes)
+    }
+
+    var remaining: Int { pending.count }
+
+    func read(minimumLength: Int, maximumLength: Int) async throws -> Data {
+        readCalls += 1
+        guard pending.count >= minimumLength else { throw VNCError.connection(.closed) }
+        let chunk = Data(pending.prefix(maximumLength))
+        pending.removeFirst(chunk.count)
+        return chunk
+    }
+}
+
+/// Counts the SDK's per-rectangle framebuffer callbacks.
+private final class RectangleCallbackCounter: NSObject, VNCConnectionDelegate {
+    private(set) var updatedRectangles = 0
+
+    func connection(_ connection: VNCConnection, stateDidChange connectionState: VNCConnection.ConnectionState) {}
+    func connection(_ connection: VNCConnection, credentialFor authenticationType: VNCAuthenticationType,
+                    completion: @escaping (VNCCredential?) -> Void) {
+        completion(nil)
+    }
+    func connection(_ connection: VNCConnection, didCreateFramebuffer framebuffer: VNCFramebuffer) {}
+    func connection(_ connection: VNCConnection, didResizeFramebuffer framebuffer: VNCFramebuffer) {}
+    func connection(_ connection: VNCConnection, didUpdateFramebuffer framebuffer: VNCFramebuffer,
+                    x: UInt16, y: UInt16, width: UInt16, height: UInt16) {
+        updatedRectangles += 1
+    }
+    func connection(_ connection: VNCConnection, didUpdateCursor cursor: VNCCursor) {}
+    func connection(_ connection: VNCConnection, didMovePointerToX x: UInt16, y: UInt16) {}
+}
+
+/// Pins the vendored per-message framebuffer update hook (see the header of
+/// Vendor/royalvnc/Package.swift): off by default, and when set, called once
+/// per FramebufferUpdate message, after the message is decoded and after the
+/// per-rectangle delegate burst. The receive step is driven with a scripted
+/// reader; that the next FramebufferUpdateRequest goes out only afterwards
+/// needs a live server and is not covered here.
+final class VNCFramebufferUpdateHookTests: XCTestCase {
+    private func makeConnection() -> VNCConnection {
+        VNCConnection(settings: VNCConnection.Settings(
+            isDebugLoggingEnabled: false, hostname: "example.invalid", port: 5900,
+            isShared: true, isScalingEnabled: false, useDisplayLink: false,
+            inputMode: .none, isClipboardRedirectionEnabled: false,
+            colorDepth: .depth24Bit, frameEncodings: .default
+        ))
+    }
+
+    private func rectangleHeader(x: UInt16, y: UInt16, width: UInt16, height: UInt16, encoding: Int32) -> [UInt8] {
+        func bigEndian(_ value: UInt16) -> [UInt8] { [UInt8(value >> 8), UInt8(value & 0xff)] }
+        let type = UInt32(bitPattern: encoding)
+        return bigEndian(x) + bigEndian(y) + bigEndian(width) + bigEndian(height)
+            + [UInt8(type >> 24), UInt8((type >> 16) & 0xff), UInt8((type >> 8) & 0xff), UInt8(type & 0xff)]
+    }
+
+    /// The body of one FramebufferUpdate message (everything after the
+    /// message-type byte, which the receive loop reads before dispatching):
+    /// a 2x2 Raw rectangle, a 2x2 CopyRect of it, and a PointerPos
+    /// pseudo-rectangle. 59 bytes.
+    private func messageBody() -> [UInt8] {
+        var body: [UInt8] = [0]                    // padding
+        body += [0, 3]                             // number of rectangles
+        body += rectangleHeader(x: 0, y: 0, width: 2, height: 2, encoding: 0)
+        body += [UInt8](repeating: 0x7f, count: 2 * 2 * 4)   // 32 bpp pixels
+        body += rectangleHeader(x: 2, y: 0, width: 2, height: 2, encoding: 1)
+        body += [0, 0, 0, 0]                       // CopyRect source x, y
+        body += rectangleHeader(x: 1, y: 1, width: 0, height: 0, encoding: -232)
+        return body
+    }
+
+    private func makeFramebuffer(for connection: VNCConnection) throws -> VNCFramebuffer {
+        connection.recreateFramebuffer(size: VNCSize(width: 4, height: 4), screens: [], pixelFormat: .init(depth: 24))
+        return try XCTUnwrap(connection.framebuffer)
+    }
+
+    func testHookIsOffByDefault() {
+        let connection = makeConnection()
+        XCTAssertNil(connection.framebufferUpdateHandler)
+        XCTAssertFalse(connection.countsFramebufferUpdateBytes)
+    }
+
+    func testHandlerFiresOncePerMessageAfterTheRectangleCallbacks() async throws {
+        let connection = makeConnection()
+        let delegate = RectangleCallbackCounter()
+        connection.delegate = delegate
+        let framebuffer = try makeFramebuffer(for: connection)
+
+        var infos: [VNCConnection.FramebufferUpdateInfo] = []
+        var rectangleCallbacksSeenByHandler: [Int] = []
+        connection.countsFramebufferUpdateBytes = true
+        connection.framebufferUpdateHandler = { info in
+            infos.append(info)
+            rectangleCallbacksSeenByHandler.append(delegate.updatedRectangles)
+        }
+
+        let body = messageBody()
+        XCTAssertEqual(body.count, 59)
+        let reader = ScriptedVNCReader(body + body)
+
+        try await connection.receiveFramebufferUpdate(from: reader, framebuffer: framebuffer)
+        XCTAssertEqual(infos.count, 1, "once per message, not once per rectangle")
+        XCTAssertEqual(infos[0].rectangleEncodings, [0, 1], "frame rectangles in wire order; the pseudo-rectangle is not listed")
+        XCTAssertEqual(infos[0].byteCount, 60, "the 59-byte body plus the message-type byte")
+        XCTAssertGreaterThanOrEqual(infos[0].duration, 0)
+        XCTAssertEqual(rectangleCallbacksSeenByHandler, [2], "both per-rectangle delegate callbacks ran before the handler")
+        XCTAssertEqual(reader.remaining, 59, "exactly one message consumed")
+
+        try await connection.receiveFramebufferUpdate(from: reader, framebuffer: framebuffer)
+        XCTAssertEqual(infos.count, 2)
+        XCTAssertEqual(infos[1].byteCount, 60, "the count is per message, not cumulative")
+        XCTAssertEqual(rectangleCallbacksSeenByHandler, [2, 4])
+        XCTAssertEqual(reader.remaining, 0)
+    }
+
+    func testByteCountStaysZeroUnlessCountingIsOn() async throws {
+        let connection = makeConnection()
+        let framebuffer = try makeFramebuffer(for: connection)
+        var infos: [VNCConnection.FramebufferUpdateInfo] = []
+        connection.framebufferUpdateHandler = { infos.append($0) }
+
+        try await connection.receiveFramebufferUpdate(from: ScriptedVNCReader(messageBody()), framebuffer: framebuffer)
+        XCTAssertEqual(infos.count, 1)
+        XCTAssertEqual(infos[0].rectangleEncodings, [0, 1])
+        XCTAssertEqual(infos[0].byteCount, 0)
+    }
+
+    /// Without a handler the message is decoded exactly as before (same
+    /// reads, same delegate callbacks), counting flag or not.
+    func testNoHandlerLeavesTheReceivePathAlone() async throws {
+        func receive(configure: (VNCConnection) -> Void) async throws -> (reads: Int, callbacks: Int, remaining: Int) {
+            let connection = makeConnection()
+            let delegate = RectangleCallbackCounter()
+            connection.delegate = delegate
+            let framebuffer = try makeFramebuffer(for: connection)
+            configure(connection)
+            let reader = ScriptedVNCReader(messageBody())
+            try await connection.receiveFramebufferUpdate(from: reader, framebuffer: framebuffer)
+            return (reader.readCalls, delegate.updatedRectangles, reader.remaining)
+        }
+
+        let plain = try await receive { _ in }
+        XCTAssertEqual(plain.callbacks, 2)
+        XCTAssertEqual(plain.remaining, 0)
+
+        let flagOnly = try await receive { $0.countsFramebufferUpdateBytes = true }
+        XCTAssertEqual(flagOnly.reads, plain.reads)
+        XCTAssertEqual(flagOnly.callbacks, 2)
+
+        let counted = try await receive {
+            $0.countsFramebufferUpdateBytes = true
+            $0.framebufferUpdateHandler = { _ in }
+        }
+        XCTAssertEqual(counted.reads, plain.reads, "the counting reader forwards each read one for one")
+        XCTAssertEqual(counted.callbacks, 2)
+        XCTAssertEqual(counted.remaining, 0)
+    }
+
+    func testNoHandlerCallForAMessageThatFailsToDecode() async throws {
+        let connection = makeConnection()
+        let framebuffer = try makeFramebuffer(for: connection)
+        var calls = 0
+        connection.framebufferUpdateHandler = { _ in calls += 1 }
+        let truncated = Array(messageBody().prefix(20))
+        do {
+            try await connection.receiveFramebufferUpdate(from: ScriptedVNCReader(truncated), framebuffer: framebuffer)
+            XCTFail("a truncated message must throw")
+        } catch {
+            XCTAssertEqual(calls, 0)
+        }
     }
 }
 

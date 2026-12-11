@@ -29,6 +29,25 @@
 //     cursor requires client-side rendering — Cursor gives the shape,
 //     PointerPos (when the server supports it) or locally injected input
 //     gives the position.
+//   * Unicode keysyms in VNCKeyCode.withCharacter (SDK/Input/VNCKeyCode.swift):
+//     a non-ASCII character's scalars at or above U+0100 are sent as
+//     0x01000000 | code point (RFC 6143 §7.5.4); below that the keysym is the
+//     code point. Upstream sent the bare code point for all of them, which
+//     outside Latin-1 is an undefined or different keysym, so such text
+//     mistyped on the host.
+//   * Per-message framebuffer update hook: VNCConnection.framebufferUpdateHandler
+//     with VNCConnection.FramebufferUpdateInfo (the frame rectangles' encoding
+//     types, receive-plus-decode wall time, byte count) and the opt-in
+//     VNCConnection.countsFramebufferUpdateBytes. It is called on the receive
+//     task after a whole FramebufferUpdate message is decoded and before the
+//     next FramebufferUpdateRequest is sent. Upstream's delegate fires once
+//     per rectangle with no message boundary, so this is the SDK's only
+//     end-of-message signal, and the only place the encodings a server
+//     actually uses, the decode time and the bytes received are exposed. New
+//     VNCConnection+FramebufferUpdateHook.swift (the info type, the receive
+//     wrapper, the counting reader); two properties in VNCConnection.swift;
+//     the call site in VNCConnection+Receive.swift. With no handler set the
+//     receive path is upstream's plus one nil check.
 // Non-manifest trims: Design/, Bindings/, android scripts (no code targets).
 
 import PackageDescription
