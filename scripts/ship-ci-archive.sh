@@ -3,10 +3,12 @@
 # — sign and upload a TestFlight build whose archive was built on CI.
 #
 # Why this exists: the iPhone Duo work needs the iOS 27.1 SDK (Xcode 27.1),
-# which this Mac Mini doesn't have. So .github/workflows/duo-archive.yml
-# archives the App Store scheme UNSIGNED on GitHub's xcode-27 image, and this
-# script does the rest here, where the signing identity lives: no signing
-# material ever reaches GitHub.
+# which this Mac Mini didn't have until 2026-12-10 (it has Xcode 27.2 now).
+# Candidates still come from the pinned Xcode 27.1 release:
+# .github/workflows/duo-archive.yml archives the App Store scheme UNSIGNED on
+# GitHub's xcode-27 image, with laptop mode compiled in
+# (DUO_SDK_CONDITION=DUO_SDK), and this script does the rest here, where the
+# signing identity lives: no signing material ever reaches GitHub.
 #
 # Without --app-store it ships a TEST build, and What to Test says it is not a
 # candidate. With --app-store it ships an App Store candidate. That requires
@@ -30,10 +32,17 @@
 #     - plus agent-notification copy that matches the commit's project.yml
 #       switch, AGENT_NOTIFY_CONDITION: absent when it is empty (compiled
 #       out, as in the 1.0.4 candidate), present when it is AGENT_NOTIFY
-#       (develop).
+#       (develop);
+#     - plus laptop mode compiled in: the app binary imports the iOS 27.1
+#       fold API (GeometryProxy.reservedRegions) that only `#if DUO_SDK`
+#       code calls. DUO_SDK comes from duo-archive.yml's
+#       DUO_SDK_CONDITION=DUO_SDK, so step 1 also checks the commit keeps
+#       project.yml's DUO_SDK_CONDITION empty and that flag in the workflow.
+#       Without it the Duo build ships with the flat layout in every pose.
 #     Its Debug-build meshyy check runs in ci.yml instead, so --app-store
 #     also requires ci.yml green on the commit (step 1).
-#  5. Upload with xcodebuild -exportArchive (Xcode 26.5 here).
+#  5. Upload with xcodebuild -exportArchive (this Mac's Xcode, DEV_DIR:
+#     27.2 since 2026-12-10).
 #  6. Poll to VALID, write What to Test, and send ONE Pushover.
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin"
@@ -107,6 +116,18 @@ case "$notify_switch" in
   AGENT_NOTIFY) NOTIFY=1 ;;
   *) die "project.yml's AGENT_NOTIFY_CONDITION is '$notify_switch'; expected empty or AGENT_NOTIFY" ;;
 esac
+# Laptop mode's switch: project.yml must leave DUO_SDK_CONDITION empty (one
+# line; ci.yml's iOS 26 SDK cannot compile the fold APIs) and duo-archive.yml
+# must turn it on for the archive. The binary itself is checked in step 4.
+duo_lines=$(git show "$remote_head:project.yml" | grep '^ *DUO_SDK_CONDITION:' || true)
+[[ $(grep -c . <<<"$duo_lines") -eq 1 ]] \
+  || die "project.yml must set DUO_SDK_CONDITION on exactly one line; found: ${duo_lines:-none}"
+[[ -z "$(sed 's/^ *DUO_SDK_CONDITION: *//' <<<"$duo_lines" | tr -d '"')" ]] \
+  || die "project.yml sets DUO_SDK_CONDITION to a value ($duo_lines); it must stay empty, only the Duo workflows set it"
+archive_workflow=$(git show "$remote_head:.github/workflows/duo-archive.yml") \
+  || die "could not read .github/workflows/duo-archive.yml at ${remote_head:0:9}"
+grep -qE '^[^#]*DUO_SDK_CONDITION=DUO_SDK' <<<"$archive_workflow" \
+  || die "duo-archive.yml at ${remote_head:0:9} does not pass DUO_SDK_CONDITION=DUO_SDK: its archive has no laptop mode"
 if (( APP_STORE )); then
   # The Debug-build meshyy check (make build-appstore check-appstore) runs in
   # ci.yml, not here, so a candidate needs ci.yml green on this exact commit.
@@ -198,9 +219,16 @@ for needle in 'Send test notification' 'preferredNotifChannel' 'To get notified'
   fi
 done
 if (( NOTIFY )); then notify_gate="notification copy present"; else notify_gate="no notification copy"; fi
-echo "gates: ITMS-90626 ok, 0 @rpath, $(wc -l <<<"$icons" | tr -d ' ') agent icons in app and widget, no meshyy, $notify_gate" | tee -a "$LOG"
+# Laptop mode is compiled in: only `#if DUO_SDK` code calls the iOS 27.1
+# fold API, and an import survives stripping and the optimizer, unlike a
+# short string. Captured once, like the copy above (pipefail).
+imports=$(DEVELOPER_DIR="$DEV_DIR" xcrun nm -u "$app_bin") || die "nm -u failed on $app_bin"
+grep -qF -- 'reservedRegions' <<<"$imports" \
+  || die "laptop-mode gate: $app_bin imports no reservedRegions (iPhone Duo fold API); archive built without DUO_SDK_CONDITION=DUO_SDK?"
+echo "gates: ITMS-90626 ok, 0 @rpath, $(wc -l <<<"$icons" | tr -d ' ') agent icons in app and widget, no meshyy, $notify_gate, laptop mode (DUO_SDK) compiled in" | tee -a "$LOG"
 
-# [5] Upload (Xcode 26.5's exportArchive re-signs with the App Store profiles).
+# [5] Upload (this Mac's Xcode, DEV_DIR: its exportArchive re-signs with the
+# App Store profiles).
 exp=$(mktemp -t exportopts).plist
 cat >"$exp" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -33,13 +33,20 @@ notes. The candidate Aaron tests is the build that gets submitted; any change
 after his review means a new candidate. Archives are kept in
 `~/Library/Developer/Xcode/Archives/aPlusTerminal/`.
 
-The iPhone Duo build needs the iOS 27.1 SDK, which this Mac doesn't have.
-`.github/workflows/duo-archive.yml` therefore archives it unsigned on GitHub's
-`xcode-27` image, pinned to the Xcode 27.1 release (27A9275). That runs when a
+The iPhone Duo build needs the iOS 27.1 SDK and laptop mode compiled in
+(`DUO_SDK_CONDITION=DUO_SDK`; see `CLAUDE.md`). This Mac has had Xcode 27.2
+since 2026-12-10, so local builds can compile the fold APIs, but
+`ship-testflight.sh` doesn't pass the condition and candidates still come
+from CI: `.github/workflows/duo-archive.yml` archives the candidate unsigned
+on GitHub's `xcode-27` image, pinned to the Xcode 27.1 release (27A9275),
+with `DUO_SDK_CONDITION=DUO_SDK`. That runs when a
 push to a `test/**` branch has `[duo-archive]` in its head commit message.
 Then `scripts/ship-ci-archive.sh <build> <archive.zip> <commit> --app-store`
 signs it here and uploads it as the candidate. It runs the archive gates
-above, including `check-no-meshyy.sh` on the archived app. The Debug-build
+above, including `check-no-meshyy.sh` on the archived app, plus a laptop-mode
+gate: the app binary must import the iOS 27.1 fold API (`reservedRegions`),
+and at that commit `project.yml`'s `DUO_SDK_CONDITION` must be empty and
+`duo-archive.yml` must pass `DUO_SDK_CONDITION=DUO_SDK`. The Debug-build
 meshyy check runs in `ci.yml` (`make check-appstore`), so the script requires
 `ci.yml` to have passed on that commit. Run the dev-signed launch proof on the
 iPhone before the upload. The script refuses an archive from any other Xcode,

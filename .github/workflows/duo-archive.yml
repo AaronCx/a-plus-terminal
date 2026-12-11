@@ -12,6 +12,10 @@ name: Duo archive (iOS 27.1 SDK, unsigned)
 # A different build at that path fails the job instead of archiving quietly.
 # Keep the pin in step with .github/actions/duo-setup and
 # scripts/ship-ci-archive.sh.
+#
+# DUO_SDK_CONDITION=DUO_SDK compiles laptop mode in (`#if DUO_SDK`, the iOS
+# 27.1 fold reads); project.yml keeps it empty for ci.yml's iOS 26 SDK.
+# scripts/ship-ci-archive.sh refuses an archive without it.
 
 # Runs when a push to a test/** branch has [duo-archive] in its head commit
 # message (workflow_dispatch can't reach a file that isn't on main).
@@ -57,7 +61,7 @@ jobs:
             -configuration Release -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/aPlusTerminal.xcarchive" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            archive 2>&1 | tee "$RUNNER_TEMP/archive.log" | grep -E 'error:|warning: .*deprecated|\*\* ARCHIVE (SUCCEEDED|FAILED)'
+            DUO_SDK_CONDITION=DUO_SDK archive 2>&1 | tee "$RUNNER_TEMP/archive.log" | grep -E 'error:|warning: .*deprecated|\*\* ARCHIVE (SUCCEEDED|FAILED)'
           test -d "$RUNNER_TEMP/aPlusTerminal.xcarchive/Products/Applications/aPlusTerminal.app"
           /usr/libexec/PlistBuddy -c 'Print :DTXcodeBuild' -c 'Print :DTSDKName' -c 'Print :DTSDKBuild' -c 'Print :CFBundleVersion' \
             "$RUNNER_TEMP/aPlusTerminal.xcarchive/Products/Applications/aPlusTerminal.app/Info.plist"
