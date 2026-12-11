@@ -49,9 +49,12 @@ done
 DISPLAY=:1 python3 -u /opt/vnc-perf/workload.py &
 wpid=$!
 
-# First one to exit takes the container down with it.
-wait -n "$xpid" "$wpid"
-status=$?
+# First one to exit takes the container down with it. The status is taken with
+# `||` on purpose: a crash is a non-zero status, and under `set -e` a bare
+# `wait -n` would end the script right there, before the line below that says
+# what happened.
+status=0
+wait -n "$xpid" "$wpid" || status=$?
 echo "entrypoint: a process exited (status $status); stopping" >&2
 kill "$xpid" "$wpid" 2>/dev/null || true
 exit "$status"

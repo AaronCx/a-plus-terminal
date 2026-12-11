@@ -96,6 +96,18 @@ cmd_start() {
   if ! [[ "$frame_rate" =~ ^[1-9][0-9]{0,2}$ ]] || [ "$frame_rate" -gt 240 ]; then
     die "bad --frame-rate '$frame_rate' (want 1-240)"
   fi
+  # Split --netem into words once, here, before anything is created. A value
+  # with no word in it (empty, or only blanks) means no shaping. Settling that
+  # now keeps the label, the NET_ADMIN capability and the tc call in step, and
+  # keeps an empty array away from "${netem_args[@]}" below: bash 3.2 (macOS
+  # /bin/bash) treats that as an unbound variable under `set -u`, which used
+  # to end the script after the container was started and leave it running.
+  local netem_args=()
+  set -f # no globbing while the value is split
+  # shellcheck disable=SC2206
+  netem_args=($netem)
+  set +f
+  if [ "${#netem_args[@]}" -gt 0 ]; then netem="${netem_args[*]}"; else netem=""; fi
 
   need_docker
   ensure_image
@@ -142,8 +154,6 @@ cmd_start() {
   [ "$published" = "127.0.0.1:$port" ] || fail_start "port is published as '$published', expected 127.0.0.1:$port only"
 
   if [ -n "$netem" ]; then
-    local netem_args
-    read -r -a netem_args <<<"$netem"
     docker exec -u 0 "$name" tc qdisc replace dev eth0 root netem "${netem_args[@]}" \
       || fail_start "tc netem '$netem' was rejected"
   fi
@@ -190,17 +200,21 @@ cmd_stop() {
 
 cmd_status() {
   need_docker
-  local names target state greeting
+  local names target state greeting published
   names="$(docker ps -a --filter "label=$label=1" --format '{{.Names}}' | sort)"
   [ -n "$names" ] || { echo "no vnc-perf containers"; return 0; }
   while IFS= read -r target; do
     state="$(docker container inspect -f '{{ .State.Status }}' "$target")"
     greeting="$(banner "$(container_label "$target" "$label.port")")"
+    # `docker port` prints nothing at all for an instance that is not running,
+    # so the fallback has to be the shell's: sed cannot rewrite a line it
+    # never gets.
+    published="$(docker port "$target" 5900/tcp 2>/dev/null | tr '\n' ' ' | sed 's/ $//' || true)"
     printf '%s: %s, %s at %s Hz, published %s, banner %s, netem %s\n' \
       "$target" "$state" \
       "$(container_label "$target" "$label.geometry")" \
       "$(container_label "$target" "$label.frame-rate")" \
-      "$(docker port "$target" 5900/tcp 2>/dev/null | tr '\n' ' ' | sed 's/ $//;s/^$/nowhere/')" \
+      "${published:-nowhere}" \
       "${greeting:-none}" \
       "$(container_label "$target" "$label.netem" | sed 's/^$/off/')"
   done <<<"$names"

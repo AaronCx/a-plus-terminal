@@ -31,7 +31,7 @@ scripts/vnc-perf/serve.sh stop --all            # every instance this script mad
 | `--port N` | `5901` | Port on `127.0.0.1`. |
 | `--name NAME` | `aplus-vnc-perf` | Container name; one per instance. |
 | `--frame-rate HZ` | `60` | TigerVNC's frame clock (`-FrameRate`). See [Frame clock](#frame-clock-60-or-120). |
-| `--netem '<args>'` | off | `tc netem` arguments for the container's `eth0`. See [Emulated link](#emulated-link). |
+| `--netem '<args>'` | off | `tc netem` arguments for the container's `eth0`. An empty or blank value means off. See [Emulated link](#emulated-link). |
 
 What `start` does:
 
@@ -48,6 +48,17 @@ What `start` does:
 The script only touches containers that carry its own label
 (`aplus-vnc-perf=1`). A container of the same name that it did not create makes
 `start`, `stop` and `logs` fail without touching it.
+
+An instance stops by itself when the server or the workload exits. `status`
+then lists it as `exited`, published `nowhere`, and its log ends with the
+reason:
+
+```
+$ scripts/vnc-perf/serve.sh status
+aplus-vnc-perf: exited, 1920x1080 at 60 Hz, published nowhere, banner none, netem off
+$ scripts/vnc-perf/serve.sh logs | tail -1
+entrypoint: a process exited (status 143); stopping
+```
 
 To connect a client: host `127.0.0.1`, port `5901`, no credentials. The server
 offers only RFB security type 1 (None). The iOS Simulator shares the Mac's
@@ -258,8 +269,29 @@ What it shapes, and what it does not:
 - **The server skips frames too.** See [Frame clock](#frame-clock-60-or-120).
   A missing index in a capture is the client's fault only if the server
   delivered it.
-- **The pointer.** A client that does not ask for the cursor pseudo-encoding
-  gets the pointer drawn into the picture, at the centre of the screen.
+- **The pointer is in the picture.** The server draws its pointer, a black
+  arrow with a white outline about 10 by 16 pixels, into the picture it
+  sends. It starts at the centre of the screen and moves to wherever a
+  client's PointerEvent puts it.
+  - A client that asks for the Cursor pseudo-encoding (the app does) is sent
+    an empty cursor shape and still gets the arrow in its picture. Once that
+    client has sent a PointerEvent of its own, anywhere, the arrow is gone
+    from its picture, and the cursor shape is still empty: there is nothing
+    for a client-side cursor overlay to draw on this server.
+  - A client that does not ask for Cursor always gets the arrow.
+  - The first update of a connection sometimes comes without the arrow (3 of
+    12 connections in one check), so a first frame can differ in that patch
+    from a later frame with the same index.
+
+  So a view-only client has the arrow over the middle of its picture. Keep
+  that in mind when judging sharpness there, or send one PointerEvent first.
+- **Raw at 5120x2880 does not work.** TigerVNC 1.13 closes the connection
+  when one update needs more than 32 MiB (`BufferedOutStream overrun` in the
+  log). A full 5120x2880 frame is 59 MB at 32 bits per pixel, so a client
+  that negotiated Raw is disconnected on its first full-screen update. The
+  app is not affected: it lists Tight, and its 5K updates are about 2 MB. A
+  capture tool that decodes pixels the simple way has to list Tight as well,
+  or ask for part of the screen (the left 2048 columns, 23.6 MB, work).
 
 ## Safety
 
