@@ -129,8 +129,12 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting {
     #if MESHYY
     /// Beta-only: the session's frame-statistics collector, handed over
     /// before `connect()`. Nil = the SDK's per-message hook is never
-    /// installed and no bytes are counted.
+    /// installed and the SDK measures no reads.
     var frameTelemetry: VNCFrameTelemetry?
+    /// Beta-only: times this adapter's own work in the SDK delegate callbacks
+    /// that a FramebufferUpdate message causes (the frame render), so the
+    /// collector can tell it apart from decoding. See the callbacks below.
+    private let frameTelemetryCallbackTimer = VNCFrameTelemetry.CallbackTimer()
     #endif
 
     init(server: Server, minFrameInterval: TimeInterval = 1.0 / 15.0, maxImageEdge: CGFloat = 2560) {
@@ -162,7 +166,7 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting {
 
     func connect() {
         #if MESHYY
-        installFrameTelemetryHook()
+        installFrameTelemetryHook(on: connection)
         #endif
         connection.connect()
     }
@@ -207,6 +211,14 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting {
 
 // RoyalVNCKit delivers these on its own background queues; every body hops
 // to the main actor before touching the session.
+//
+// Beta-only (`MESHYY`) timing: the SDK makes the framebuffer, cursor and
+// pointer callbacks below synchronously on its receive task while it processes
+// a FramebufferUpdate message, so whatever they do counts towards the time the
+// SDK reports for that message. Each one is timed with
+// `frameTelemetryCallbackTimer`, and the per-message handler takes the sum
+// (see `frameTelemetryHandler`). `didCreateFramebuffer` is not timed: it comes
+// from the handshake, before the first message.
 extension RoyalVNCConnectionAdapter: VNCConnectionDelegate {
     nonisolated func connection(_ connection: VNCConnection, stateDidChange connectionState: VNCConnection.ConnectionState) {
         let status = connectionState.status
@@ -252,17 +264,29 @@ extension RoyalVNCConnectionAdapter: VNCConnectionDelegate {
     }
 
     nonisolated func connection(_ connection: VNCConnection, didResizeFramebuffer framebuffer: VNCFramebuffer) {
+        #if MESHYY
+        let callbackStart = frameTelemetryCallbackTimer.begin()
+        defer { frameTelemetryCallbackTimer.end(callbackStart) }
+        #endif
         framebufferBox.set(framebuffer)
         publishFrame(framebuffer, force: true)
     }
 
     nonisolated func connection(_ connection: VNCConnection, didUpdateFramebuffer framebuffer: VNCFramebuffer, x: UInt16, y: UInt16, width: UInt16, height: UInt16) {
+        #if MESHYY
+        let callbackStart = frameTelemetryCallbackTimer.begin()
+        defer { frameTelemetryCallbackTimer.end(callbackStart) }
+        #endif
         // Dirty rects are ignored: the monitor redraws the whole image at a
         // capped rate (the vendor's iOS demo does the same).
         publishFrame(framebuffer, force: false)
     }
 
     nonisolated func connection(_ connection: VNCConnection, didUpdateCursor cursor: VNCCursor) {
+        #if MESHYY
+        let callbackStart = frameTelemetryCallbackTimer.begin()
+        defer { frameTelemetryCallbackTimer.end(callbackStart) }
+        #endif
         let shape = cursor.isEmpty ? nil : cursor.cgImage
         let hotspot = cursor.cgHotspot
         Task { @MainActor [weak self] in
@@ -272,6 +296,10 @@ extension RoyalVNCConnectionAdapter: VNCConnectionDelegate {
     }
 
     nonisolated func connection(_ connection: VNCConnection, didMovePointerToX x: UInt16, y: UInt16) {
+        #if MESHYY
+        let callbackStart = frameTelemetryCallbackTimer.begin()
+        defer { frameTelemetryCallbackTimer.end(callbackStart) }
+        #endif
         // PointerPos (vendored patch). macOS Screen Sharing never sends it
         // (probe-verified 2026-07-24); other servers may.
         let position = CGPoint(x: CGFloat(x), y: CGFloat(y))
@@ -331,24 +359,35 @@ extension RoyalVNCConnectionAdapter: VNCFrameTelemetryFeeding {
     /// into the collector. Called on the main actor before the connection
     /// starts: the SDK reads both properties from its receive task without a
     /// lock, so they are set once here and never changed.
-    private func installFrameTelemetryHook() {
+    ///
+    /// `connection` is always this adapter's own. It is a parameter so that a
+    /// test can install the hook on an SDK connection it drives with scripted
+    /// bytes, without opening a socket.
+    func installFrameTelemetryHook(on connection: VNCConnection) {
         guard let frameTelemetry else { return }
-        connection.countsFramebufferUpdateBytes = true
+        // Byte counts, and the socket wait that has to come out of the
+        // message's total time before it can be called decode time.
+        connection.measuresFramebufferUpdateReads = true
         connection.framebufferUpdateHandler = Self.frameTelemetryHandler(
-            telemetry: frameTelemetry, connection: connection
+            telemetry: frameTelemetry, callbackTimer: frameTelemetryCallbackTimer, connection: connection
         )
     }
 
     /// Built in a nonisolated context on purpose: the SDK calls the handler
     /// on its receive task, so it must not inherit this class's main-actor
     /// isolation.
-    private nonisolated static func frameTelemetryHandler(
-        telemetry: VNCFrameTelemetry, connection: VNCConnection
+    ///
+    /// The handler runs after every delegate callback of its message, so what
+    /// `callbackTimer` holds at that point is this message's callback time.
+    nonisolated static func frameTelemetryHandler(
+        telemetry: VNCFrameTelemetry, callbackTimer: VNCFrameTelemetry.CallbackTimer, connection: VNCConnection
     ) -> (VNCConnection.FramebufferUpdateInfo) -> Void {
         { [weak connection] info in
             telemetry.recordUpdate(
                 rectangleEncodings: info.rectangleEncodings,
                 duration: info.duration,
+                readWait: info.readWaitDuration,
+                callbackTime: callbackTimer.takeElapsed(),
                 byteCount: info.byteCount
             )
             // The receive task is also the only writer of `framebuffer`, so

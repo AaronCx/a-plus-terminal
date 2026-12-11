@@ -63,14 +63,16 @@ public final class VNCConnection: NSObjectOrAnyObject {
 
 	// a+Terminal VENDOR PATCH (see Package.swift header): per-message
 	// framebuffer update hook.
-	/// Whether `FramebufferUpdateInfo.byteCount` is filled in. Counting wraps
-	/// the socket reader for the duration of each FramebufferUpdate message
-	/// (one extra call per read), so it is off by default and only takes
-	/// effect while `framebufferUpdateHandler` is set.
+	/// Whether the reads of each FramebufferUpdate message are measured, which
+	/// fills in `FramebufferUpdateInfo.byteCount` (how many bytes they
+	/// returned) and `FramebufferUpdateInfo.readWaitDuration` (how long they
+	/// took). Measuring wraps the socket reader for the duration of each
+	/// message (one extra call and two clock reads per read), so it is off by
+	/// default and only takes effect while `framebufferUpdateHandler` is set.
 	///
 	/// Set it before `connect()`: it is read on the receive task without a
 	/// lock.
-	public var countsFramebufferUpdateBytes = false
+	public var measuresFramebufferUpdateReads = false
 
 	// MARK: - Private Properties
 	private let queue = DispatchQueue(label: "com.royalapps.royalvnc.connectionqueue",

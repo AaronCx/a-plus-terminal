@@ -1,7 +1,32 @@
 #if MESHYY
 import CoreGraphics
 import XCTest
+// @testable RoyalVNCKit: the wiring tests build the SDK's FramebufferUpdateInfo
+// and drive its internal receive step with a scripted reader (the fixtures are
+// in VNCMonitorTests.swift, which says why this works for tests).
+@testable import RoyalVNCKit
 @testable import aPlusTerminal
+
+/// A clock the test moves by hand.
+private final class ManualClock: @unchecked Sendable {
+    var now: TimeInterval = 1_000
+}
+
+// For the tests that are not about where a message's time went: an update
+// whose whole time is decoding (no socket wait, no callback).
+private extension VNCFrameTelemetry.Core {
+    mutating func recordUpdate(rectangleEncodings: [Int32], decode: TimeInterval, byteCount: Int, at now: TimeInterval) {
+        recordUpdate(rectangleEncodings: rectangleEncodings, duration: decode, readWait: 0, callbackTime: 0,
+                     byteCount: byteCount, at: now)
+    }
+}
+
+private extension VNCFrameTelemetry {
+    func recordUpdate(rectangleEncodings: [Int32], decode: TimeInterval, byteCount: Int) {
+        recordUpdate(rectangleEncodings: rectangleEncodings, duration: decode, readWait: 0, callbackTime: 0,
+                     byteCount: byteCount)
+    }
+}
 
 // MARK: - The arithmetic (timestamps passed in: nothing here sleeps)
 
@@ -10,6 +35,7 @@ final class VNCFrameTelemetryCoreTests: XCTestCase {
 
     func testIdleCollectorReportsZeros() {
         var core = Core(now: 100)
+        XCTAssertEqual(core.retainedEventCount, 0)
         XCTAssertEqual(core.snapshot(at: 100), VNCFrameTelemetry.Snapshot())
         XCTAssertEqual(core.snapshot(at: 250), VNCFrameTelemetry.Snapshot(), "still zero after a long idle stretch")
         let snapshot = core.snapshot(at: 250)
@@ -23,12 +49,17 @@ final class VNCFrameTelemetryCoreTests: XCTestCase {
         XCTAssertEqual(core.totals(at: 250), expected)
     }
 
-    func testRatesAndDecodeTimesOverTheWindow() {
+    func testRatesAndTimesOverTheWindow() {
         var core = Core(now: 10)
-        core.recordUpdate(rectangleEncodings: [7, 7, 1], duration: 0.002, byteCount: 1_000, at: 10.0)
+        // Three messages of 10, 20 and 12 ms. Their decode share is what the
+        // socket wait and the callbacks leave: 2, 4 and 9 ms.
+        core.recordUpdate(rectangleEncodings: [7, 7, 1], duration: 0.010, readWait: 0.004, callbackTime: 0.004,
+                          byteCount: 1_000, at: 10.0)
         core.recordPresentedFrame(at: 10.1)
-        core.recordUpdate(rectangleEncodings: [7], duration: 0.004, byteCount: 3_000, at: 10.25)
-        core.recordUpdate(rectangleEncodings: [], duration: 0.012, byteCount: 4, at: 10.5)
+        core.recordUpdate(rectangleEncodings: [7], duration: 0.020, readWait: 0.010, callbackTime: 0.006,
+                          byteCount: 3_000, at: 10.25)
+        core.recordUpdate(rectangleEncodings: [], duration: 0.012, readWait: 0.001, callbackTime: 0.002,
+                          byteCount: 4, at: 10.5)
         core.recordPresentedFrame(at: 10.6)
 
         let snapshot = core.snapshot(at: 10.75)
@@ -36,17 +67,75 @@ final class VNCFrameTelemetryCoreTests: XCTestCase {
         XCTAssertEqual(snapshot.rectanglesPerSecond, 4)
         XCTAssertEqual(snapshot.bytesPerSecond, 4_004)
         XCTAssertEqual(snapshot.presentedPerSecond, 2)
-        XCTAssertEqual(snapshot.decodeMeanMs, 6, accuracy: 1e-9)
-        XCTAssertEqual(snapshot.decodeMaxMs, 12, accuracy: 1e-9)
+        XCTAssertEqual(snapshot.decodeMeanMs, 5, accuracy: 1e-9)
+        XCTAssertEqual(snapshot.decodeMaxMs, 9, accuracy: 1e-9)
+        XCTAssertEqual(snapshot.readWaitMeanMs, 5, accuracy: 1e-9)
+        XCTAssertEqual(snapshot.callbackMeanMs, 4, accuracy: 1e-9)
+        XCTAssertEqual(snapshot.updateMeanMs, 14, accuracy: 1e-9, "the total: decode + read wait + callbacks")
         XCTAssertEqual(snapshot.encodings, [7: 3, 1: 1])
         XCTAssertEqual(snapshot.dominantEncoding, "tight")
     }
 
+    /// The three timings of one 59-byte message that showed the old single
+    /// "decode" number measuring the wrong thing: a fast socket with a no-op
+    /// delegate (0.1 ms), a delegate that spends 30 ms in each of two
+    /// rectangle callbacks (62.3 ms), and a socket that stalls for 50 ms
+    /// mid-message (51.3 ms). Decoding took about the same each time.
+    func testDecodeIsWhatTheSocketWaitAndTheCallbacksLeaveOfAMessage() {
+        func soleUpdate(duration: TimeInterval, readWait: TimeInterval, callbackTime: TimeInterval) -> VNCFrameTelemetry.Snapshot {
+            var core = Core(now: 0)
+            core.recordUpdate(rectangleEncodings: [0, 1], duration: duration, readWait: readWait,
+                              callbackTime: callbackTime, byteCount: 60, at: 0.5)
+            return core.snapshot(at: 0.6)
+        }
+
+        let plain = soleUpdate(duration: 0.0001, readWait: 0, callbackTime: 0)
+        XCTAssertEqual(plain.decodeMeanMs, 0.1, accuracy: 1e-9)
+        XCTAssertEqual(plain.updateMeanMs, 0.1, accuracy: 1e-9)
+
+        let slowDelegate = soleUpdate(duration: 0.0623, readWait: 0, callbackTime: 0.060)
+        XCTAssertEqual(slowDelegate.callbackMeanMs, 60, accuracy: 1e-9, "the delegate's time is callback time")
+        XCTAssertEqual(slowDelegate.decodeMeanMs, 2.3, accuracy: 1e-9, "not decode time")
+        XCTAssertEqual(slowDelegate.decodeMaxMs, 2.3, accuracy: 1e-9)
+        XCTAssertEqual(slowDelegate.readWaitMeanMs, 0)
+        XCTAssertEqual(slowDelegate.updateMeanMs, 62.3, accuracy: 1e-9)
+
+        let stalledSocket = soleUpdate(duration: 0.0513, readWait: 0.050, callbackTime: 0)
+        XCTAssertEqual(stalledSocket.readWaitMeanMs, 50, accuracy: 1e-9, "the stall is socket wait")
+        XCTAssertEqual(stalledSocket.decodeMeanMs, 1.3, accuracy: 1e-9, "not decode time")
+        XCTAssertEqual(stalledSocket.decodeMaxMs, 1.3, accuracy: 1e-9)
+        XCTAssertEqual(stalledSocket.callbackMeanMs, 0)
+        XCTAssertEqual(stalledSocket.updateMeanMs, 51.3, accuracy: 1e-9)
+    }
+
+    /// The parts are timed separately from the total, so they can add up to a
+    /// hair more than it. Decode time then reads zero, never negative, and
+    /// the parts are kept as measured.
+    func testDecodeTimeIsNeverNegative() {
+        var core = Core(now: 0)
+        core.recordUpdate(rectangleEncodings: [7], duration: 0.005, readWait: 0.004, callbackTime: 0.003,
+                          byteCount: 10, at: 0.1)
+        let snapshot = core.snapshot(at: 0.2)
+        XCTAssertEqual(snapshot.decodeMeanMs, 0)
+        XCTAssertEqual(snapshot.decodeMaxMs, 0)
+        XCTAssertEqual(snapshot.readWaitMeanMs, 4, accuracy: 1e-9)
+        XCTAssertEqual(snapshot.callbackMeanMs, 3, accuracy: 1e-9)
+        XCTAssertEqual(snapshot.updateMeanMs, 5, accuracy: 1e-9)
+
+        // A clamped message does not pull the sum of the others down.
+        core.recordUpdate(rectangleEncodings: [7], duration: 0.010, readWait: 0.002, callbackTime: 0.002,
+                          byteCount: 10, at: 0.3)
+        XCTAssertEqual(core.totals(at: 0.4).decodeSeconds, 0.006, accuracy: 1e-9)
+        XCTAssertEqual(core.snapshot(at: 0.4).decodeMeanMs, 3, accuracy: 1e-9)
+    }
+
     func testEventsRollOutOfTheWindowAfterOneSecond() {
         var core = Core(now: 10)
-        core.recordUpdate(rectangleEncodings: [16], duration: 0.010, byteCount: 100, at: 10.0)
+        core.recordUpdate(rectangleEncodings: [16], duration: 0.010, readWait: 0.001, callbackTime: 0.002,
+                          byteCount: 100, at: 10.0)
         core.recordPresentedFrame(at: 10.0)
-        core.recordUpdate(rectangleEncodings: [0], duration: 0.030, byteCount: 300, at: 10.5)
+        core.recordUpdate(rectangleEncodings: [0], duration: 0.050, readWait: 0.015, callbackTime: 0.005,
+                          byteCount: 300, at: 10.5)
         core.recordPresentedFrame(at: 10.5)
 
         XCTAssertEqual(core.snapshot(at: 10.999).updatesPerSecond, 2)
@@ -59,30 +148,72 @@ final class VNCFrameTelemetryCoreTests: XCTestCase {
         XCTAssertEqual(afterFirstExpired.bytesPerSecond, 300)
         XCTAssertEqual(afterFirstExpired.decodeMeanMs, 30, accuracy: 1e-9)
         XCTAssertEqual(afterFirstExpired.decodeMaxMs, 30, accuracy: 1e-9, "the max belongs to the window, not the run")
+        XCTAssertEqual(afterFirstExpired.readWaitMeanMs, 15, accuracy: 1e-9)
+        XCTAssertEqual(afterFirstExpired.callbackMeanMs, 5, accuracy: 1e-9)
+        XCTAssertEqual(afterFirstExpired.updateMeanMs, 50, accuracy: 1e-9)
         XCTAssertEqual(afterFirstExpired.encodings, [0: 1])
         XCTAssertEqual(afterFirstExpired.dominantEncoding, "raw")
 
         XCTAssertEqual(core.snapshot(at: 11.5), VNCFrameTelemetry.Snapshot(), "everything expired")
 
-        // Recording (not only reading) drops expired events too.
-        core.recordUpdate(rectangleEncodings: [5], duration: 0.001, byteCount: 10, at: 20)
+        core.recordUpdate(rectangleEncodings: [5], decode: 0.001, byteCount: 10, at: 20)
         XCTAssertEqual(core.snapshot(at: 20).updatesPerSecond, 1)
 
         let totals = core.totals(at: 20)
         XCTAssertEqual(totals.updates, 3, "totals never roll over")
         XCTAssertEqual(totals.framesPresented, 2)
+        XCTAssertEqual(totals.updateSeconds, 0.061, accuracy: 1e-9)
+    }
+
+    /// With the overlay off nothing ever takes a snapshot, yet the session
+    /// still feeds the collector. So each record call has to trim the window
+    /// itself, or the arrays grow for as long as the Monitor is open. A
+    /// snapshot trims too, which is why this reads the count and not a
+    /// snapshot.
+    func testRecordingDropsExpiredEventsWithoutASnapshot() {
+        func coreHoldingOneOfEach() -> Core {
+            var core = Core(now: 0)
+            core.recordUpdate(rectangleEncodings: [7], decode: 0.001, byteCount: 10, at: 0)
+            core.recordPresentedFrame(at: 0)
+            core.recordPresentWait(seconds: 0.001, at: 0)
+            return core
+        }
+        XCTAssertEqual(coreHoldingOneOfEach().retainedEventCount, 3)
+
+        var core = coreHoldingOneOfEach()
+        core.recordUpdate(rectangleEncodings: [7], decode: 0.001, byteCount: 10, at: 5)
+        XCTAssertEqual(core.retainedEventCount, 1, "recording an update drops everything that expired")
+
+        core = coreHoldingOneOfEach()
+        core.recordPresentedFrame(at: 5)
+        XCTAssertEqual(core.retainedEventCount, 1, "recording a presented frame drops everything that expired")
+
+        core = coreHoldingOneOfEach()
+        core.recordPresentWait(seconds: 0.001, at: 5)
+        XCTAssertEqual(core.retainedEventCount, 1, "recording a present wait drops everything that expired")
+
+        // A long session that is never read holds one window's worth: here
+        // 1024 updates and as many frames a second, for 5 seconds.
+        core = Core(now: 0)
+        for tick in 0..<(5 * 1024) {
+            let now = TimeInterval(tick) / 1024
+            core.recordUpdate(rectangleEncodings: [7], decode: 0.0001, byteCount: 10, at: now)
+            core.recordPresentedFrame(at: now)
+        }
+        XCTAssertEqual(core.retainedEventCount, 2 * 1024)
+        XCTAssertEqual(core.totals(at: 5).updates, 5 * 1024, "the totals still count everything")
     }
 
     func testHistogramAndDominantEncoding() {
         var core = Core(now: 0)
-        core.recordUpdate(rectangleEncodings: [1, 7, 7, 16], duration: 0, byteCount: 0, at: 0.1)
-        core.recordUpdate(rectangleEncodings: [16, 16, 99], duration: 0, byteCount: 0, at: 0.2)
+        core.recordUpdate(rectangleEncodings: [1, 7, 7, 16], decode: 0, byteCount: 0, at: 0.1)
+        core.recordUpdate(rectangleEncodings: [16, 16, 99], decode: 0, byteCount: 0, at: 0.2)
         var snapshot = core.snapshot(at: 0.3)
         XCTAssertEqual(snapshot.encodings, [1: 1, 7: 2, 16: 3, 99: 1])
         XCTAssertEqual(snapshot.dominantEncoding, "zrle")
 
         // A tie goes to the lower encoding number, so the label cannot flap.
-        core.recordUpdate(rectangleEncodings: [7], duration: 0, byteCount: 0, at: 0.3)
+        core.recordUpdate(rectangleEncodings: [7], decode: 0, byteCount: 0, at: 0.3)
         snapshot = core.snapshot(at: 0.4)
         XCTAssertEqual(snapshot.encodings[7], 3)
         XCTAssertEqual(snapshot.dominantEncoding, "tight")
@@ -114,29 +245,47 @@ final class VNCFrameTelemetryCoreTests: XCTestCase {
 
     func testCumulativeTotalsAndReset() {
         var core = Core(now: 50)
-        core.recordUpdate(rectangleEncodings: [7, 1], duration: 0.25, byteCount: 2_000, at: 51)
+        core.recordUpdate(rectangleEncodings: [7, 1], duration: 0.25, readWait: 0.1, callbackTime: 0.05,
+                          byteCount: 2_000, at: 51)
         core.recordPresentedFrame(at: 51)
-        core.recordUpdate(rectangleEncodings: [7], duration: 0.5, byteCount: 500, at: 55)
+        core.recordUpdate(rectangleEncodings: [7], duration: 0.5, readWait: 0.2, callbackTime: 0.1,
+                          byteCount: 500, at: 55)
         core.recordPresentedFrame(at: 55)
         core.recordPresentedFrame(at: 58)
+        // One of each kind a moment before the reset, so they are still in
+        // the window when it comes: only the reset can remove them.
+        core.recordUpdate(rectangleEncodings: [16], duration: 0.125, readWait: 0.0625, callbackTime: 0.03125,
+                          byteCount: 100, at: 59.9)
+        core.recordPresentedFrame(at: 59.9)
+        core.recordPresentWait(seconds: 0.002, at: 59.9)
 
         var totals = core.totals(at: 60)
-        XCTAssertEqual(totals.updates, 2)
-        XCTAssertEqual(totals.rectangles, 3)
-        XCTAssertEqual(totals.framesPresented, 3)
-        XCTAssertEqual(totals.bytes, 2_500)
-        XCTAssertEqual(totals.decodeSeconds, 0.75, accuracy: 1e-9)
+        XCTAssertEqual(totals.updates, 3)
+        XCTAssertEqual(totals.rectangles, 4)
+        XCTAssertEqual(totals.framesPresented, 4)
+        XCTAssertEqual(totals.bytes, 2_600)
+        XCTAssertEqual(totals.updateSeconds, 0.875, accuracy: 1e-9)
+        XCTAssertEqual(totals.readWaitSeconds, 0.3625, accuracy: 1e-9)
+        XCTAssertEqual(totals.callbackSeconds, 0.18125, accuracy: 1e-9)
+        XCTAssertEqual(totals.decodeSeconds, 0.33125, accuracy: 1e-9, "the total less the other two")
         XCTAssertEqual(totals.elapsedSeconds, 10, accuracy: 1e-9)
-        XCTAssertEqual(totals.encodings, [7: 2, 1: 1])
+        XCTAssertEqual(totals.encodings, [7: 2, 1: 1, 16: 1])
+
+        let beforeReset = core.snapshot(at: 60)
+        XCTAssertEqual(beforeReset.updatesPerSecond, 1, "the last update is still in the window")
+        XCTAssertEqual(beforeReset.presentedPerSecond, 1)
+        XCTAssertEqual(beforeReset.presentWaitMaxMs, 2, accuracy: 1e-9)
 
         core.reset(at: 60)
+        XCTAssertEqual(core.retainedEventCount, 0, "a reset empties the window")
         var zero = VNCFrameTelemetry.Totals()
         XCTAssertEqual(core.totals(at: 60), zero)
-        XCTAssertEqual(core.snapshot(at: 60), VNCFrameTelemetry.Snapshot())
+        XCTAssertEqual(core.snapshot(at: 60), VNCFrameTelemetry.Snapshot(),
+                       "nothing recorded before the reset shows after it, however recent")
         zero.elapsedSeconds = 4
         XCTAssertEqual(core.totals(at: 64), zero, "elapsed restarts at the reset")
 
-        core.recordUpdate(rectangleEncodings: [0], duration: 0.1, byteCount: 9, at: 61)
+        core.recordUpdate(rectangleEncodings: [0], decode: 0.1, byteCount: 9, at: 61)
         totals = core.totals(at: 62)
         XCTAssertEqual(totals.updates, 1)
         XCTAssertEqual(totals.bytes, 9)
@@ -146,21 +295,17 @@ final class VNCFrameTelemetryCoreTests: XCTestCase {
 // MARK: - The lock-guarded collector
 
 final class VNCFrameTelemetryTests: XCTestCase {
-    /// A clock the test moves by hand.
-    private final class ManualClock: @unchecked Sendable {
-        var now: TimeInterval = 1_000
-    }
-
     func testCollectorStampsEventsWithItsInjectedClock() {
         let clock = ManualClock()
         let telemetry = VNCFrameTelemetry(clock: { clock.now })
         XCTAssertEqual(telemetry.snapshot(), VNCFrameTelemetry.Snapshot(), "idle")
 
-        telemetry.recordUpdate(rectangleEncodings: [7, 7], duration: 0.003, byteCount: 2_048)
+        telemetry.recordUpdate(rectangleEncodings: [7, 7], duration: 0.010, readWait: 0.004, callbackTime: 0.003,
+                               byteCount: 2_048)
         telemetry.recordPresentedFrame()
         telemetry.recordPresentWait(seconds: 0.0004)
         clock.now += 0.5
-        telemetry.recordUpdate(rectangleEncodings: [1], duration: 0.001, byteCount: 16)
+        telemetry.recordUpdate(rectangleEncodings: [1], decode: 0.001, byteCount: 16)
 
         var snapshot = telemetry.snapshot()
         XCTAssertEqual(snapshot.updatesPerSecond, 2)
@@ -168,6 +313,12 @@ final class VNCFrameTelemetryTests: XCTestCase {
         XCTAssertEqual(snapshot.presentedPerSecond, 1)
         XCTAssertEqual(snapshot.bytesPerSecond, 2_064)
         XCTAssertEqual(snapshot.presentWaitMaxMs, 0.4, accuracy: 1e-9)
+        // Each part of the first message's time arrives as the part it is.
+        XCTAssertEqual(snapshot.readWaitMeanMs, 2, accuracy: 1e-9)
+        XCTAssertEqual(snapshot.callbackMeanMs, 1.5, accuracy: 1e-9)
+        XCTAssertEqual(snapshot.decodeMeanMs, 2, accuracy: 1e-9)
+        XCTAssertEqual(snapshot.decodeMaxMs, 3, accuracy: 1e-9)
+        XCTAssertEqual(snapshot.updateMeanMs, 5.5, accuracy: 1e-9)
 
         clock.now += 0.75
         snapshot = telemetry.snapshot()
@@ -179,26 +330,64 @@ final class VNCFrameTelemetryTests: XCTestCase {
         XCTAssertEqual(totals.updates, 2)
         XCTAssertEqual(totals.framesPresented, 1)
         XCTAssertEqual(totals.bytes, 2_064)
+        XCTAssertEqual(totals.readWaitSeconds, 0.004, accuracy: 1e-9)
+        XCTAssertEqual(totals.callbackSeconds, 0.003, accuracy: 1e-9)
+        XCTAssertEqual(totals.decodeSeconds, 0.004, accuracy: 1e-9)
+        XCTAssertEqual(totals.updateSeconds, 0.011, accuracy: 1e-9)
         XCTAssertEqual(totals.elapsedSeconds, 1.25, accuracy: 1e-9)
     }
 
-    func testResetZeroesTotalsButKeepsTheFramebufferSize() {
+    /// The session resets the collector before every new connection, so the
+    /// overlay must not show the previous connection's rates for the first
+    /// second. The events are recorded right before the reset and read
+    /// without leaving the window: only the reset can have removed them.
+    func testResetEmptiesTheWindowAndZeroesTotalsButKeepsTheFramebufferSize() {
         let clock = ManualClock()
         let telemetry = VNCFrameTelemetry(clock: { clock.now })
         telemetry.recordFramebufferSize(width: 2560, height: 1440)
-        telemetry.recordUpdate(rectangleEncodings: [16], duration: 0.002, byteCount: 100)
+        telemetry.recordUpdate(rectangleEncodings: [16], decode: 0.002, byteCount: 100)
         telemetry.recordPresentedFrame()
-        clock.now += 3
+        telemetry.recordPresentWait(seconds: 0.0004)
+        let live = telemetry.snapshot()
+        XCTAssertEqual(live.updatesPerSecond, 1)
+        XCTAssertEqual(live.presentedPerSecond, 1)
+        XCTAssertEqual(live.presentWaitMaxMs, 0.4, accuracy: 1e-9)
 
         telemetry.reset()
-        clock.now += 2
-        let report = telemetry.report()
-        XCTAssertEqual(report.snapshot, VNCFrameTelemetry.Snapshot())
+        var report = telemetry.report()
+        XCTAssertEqual(report.snapshot, VNCFrameTelemetry.Snapshot(), "the window is empty at once, not a second later")
+        XCTAssertEqual(report.totals, VNCFrameTelemetry.Totals())
+
+        clock.now += 0.5
+        report = telemetry.report()
+        XCTAssertEqual(report.snapshot, VNCFrameTelemetry.Snapshot(), "and stays empty while those events would still be in it")
         XCTAssertEqual(report.totals.updates, 0)
         XCTAssertEqual(report.totals.framesPresented, 0)
-        XCTAssertEqual(report.totals.elapsedSeconds, 2, accuracy: 1e-9)
+        XCTAssertEqual(report.totals.elapsedSeconds, 0.5, accuracy: 1e-9)
         XCTAssertEqual(report.framebufferWidth, 2560)
         XCTAssertEqual(report.framebufferHeight, 1440)
+    }
+
+    func testCallbackTimerAddsUpItsCallbacksAndStartsOverWhenTaken() {
+        let clock = ManualClock()
+        let timer = VNCFrameTelemetry.CallbackTimer(clock: { clock.now })
+        XCTAssertEqual(timer.takeElapsed(), 0)
+
+        var start = timer.begin()
+        clock.now += 0.030
+        timer.end(start)
+        clock.now += 5          // between two callbacks: not callback time
+        start = timer.begin()
+        clock.now += 0.012
+        timer.end(start)
+
+        XCTAssertEqual(timer.takeElapsed(), 0.042, accuracy: 1e-9)
+        XCTAssertEqual(timer.takeElapsed(), 0, "taking it starts the next message from zero")
+
+        start = timer.begin()
+        clock.now += 0.005
+        timer.end(start)
+        XCTAssertEqual(timer.takeElapsed(), 0.005, accuracy: 1e-9)
     }
 
     /// Smoke test for the lock: the receive task and the main thread record
@@ -210,7 +399,7 @@ final class VNCFrameTelemetryTests: XCTestCase {
         DispatchQueue.concurrentPerform(iterations: writers) { writer in
             for index in 0..<perWriter {
                 telemetry.recordUpdate(rectangleEncodings: [Int32(writer % 2 == 0 ? 7 : 16), 1],
-                                       duration: 0.001, byteCount: 10)
+                                       decode: 0.001, byteCount: 10)
                 telemetry.recordPresentedFrame()
                 telemetry.recordPresentWait(seconds: 0.0001)
                 if index % 50 == 0 {
@@ -231,14 +420,21 @@ final class VNCFrameTelemetryTests: XCTestCase {
 // MARK: - What the overlay shows and what a UI test reads
 
 final class VNCFrameTelemetryReportTests: XCTestCase {
+    /// Every number carries more digits than the overlay or the JSON keeps,
+    /// so a value that is passed through unrounded cannot look right.
     private func makeReport() -> VNCFrameTelemetry.Report {
         var report = VNCFrameTelemetry.Report()
-        report.snapshot.updatesPerSecond = 58.2
-        report.snapshot.rectanglesPerSecond = 131
+        report.snapshot.updatesPerSecond = 58.249
+        report.snapshot.rectanglesPerSecond = 131.04
         report.snapshot.decodeMeanMs = 3.14159
-        report.snapshot.decodeMaxMs = 9.8
-        report.snapshot.presentedPerSecond = 14.9
-        report.snapshot.bytesPerSecond = 1_840_000
+        report.snapshot.decodeMaxMs = 9.8049
+        report.snapshot.readWaitMeanMs = 12.004
+        report.snapshot.callbackMeanMs = 6.2468
+        report.snapshot.updateMeanMs = 21.39239
+        report.snapshot.presentedPerSecond = 14.93
+        report.snapshot.bytesPerSecond = 1_840_000.4
+        report.snapshot.presentWaitMeanMs = 0.4219
+        report.snapshot.presentWaitMaxMs = 1.2049
         report.snapshot.encodings = [7: 120, 1: 11]
         report.snapshot.dominantEncoding = "tight"
         report.totals.updates = 1_400
@@ -246,6 +442,9 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
         report.totals.framesPresented = 360
         report.totals.bytes = 44_000_000
         report.totals.decodeSeconds = 4.56789
+        report.totals.readWaitSeconds = 16.80004
+        report.totals.callbackSeconds = 8.74551
+        report.totals.updateSeconds = 30.11344
         report.totals.elapsedSeconds = 24.0004
         report.totals.encodings = [7: 2_900, 1: 200]
         report.framebufferWidth = 1920
@@ -258,20 +457,29 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
         XCTAssertEqual(report.lines, [
             "updates 58.2/s  rects 131/s",
             "decode 3.1 ms (max 9.8)",
+            "wait 12.0 ms  app 6.2 ms",
+            "presented 14.9 fps",
+            "1.84 MB/s  tight",
+            "present wait 0.42 ms (max 1.20)",
+            "1920x1080",
+        ])
+
+        // The present-wait line is only there once the renderer reports a wait.
+        report.snapshot.presentWaitMeanMs = 0
+        report.snapshot.presentWaitMaxMs = 0
+        XCTAssertEqual(report.lines, [
+            "updates 58.2/s  rects 131/s",
+            "decode 3.1 ms (max 9.8)",
+            "wait 12.0 ms  app 6.2 ms",
             "presented 14.9 fps",
             "1.84 MB/s  tight",
             "1920x1080",
         ])
 
-        // The present-wait line appears once the renderer reports a wait.
-        report.snapshot.presentWaitMeanMs = 0.42
-        report.snapshot.presentWaitMaxMs = 1.2
-        XCTAssertEqual(report.lines[4], "present wait 0.42 ms (max 1.20)")
-        XCTAssertEqual(report.lines.count, 6)
-
         XCTAssertEqual(VNCFrameTelemetry.Report().lines, [
             "updates 0.0/s  rects 0/s",
             "decode 0.0 ms (max 0.0)",
+            "wait 0.0 ms  app 0.0 ms",
             "presented 0.0 fps",
             "0 B/s  none",
             "0x0",
@@ -290,34 +498,43 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
         let json = makeReport().json
         XCTAssertFalse(json.contains("\n"), "one line: it is an accessibility value and a log line")
         XCTAssertFalse(json.contains(" "), "compact")
-        // Numbers are rounded for reading, not dumped at full precision.
-        for fragment in [#""updatesPerSec":58.2"#, #""decodeMeanMs":3.14"#, #""decodeMaxMs":9.8"#,
-                         #""bytesPerSec":1840000"#, #""totalDecodeSec":4.5679"#, #""totalElapsedSec":24"#,
-                         #""encodings":{"copyRect":11,"tight":120}"#] {
-            XCTAssertTrue(json.contains(fragment), "\(fragment) not in \(json)")
-        }
+        XCTAssertTrue(json.contains(#""encodings":{"copyRect":11,"tight":120}"#), "keys are sorted: \(json)")
 
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
-        XCTAssertEqual(Set(object.keys), [
-            "updatesPerSec", "rectsPerSec", "decodeMeanMs", "decodeMaxMs", "presentedPerSec", "bytesPerSec",
-            "presentWaitMeanMs", "presentWaitMaxMs", "encoding", "encodings", "fbWidth", "fbHeight",
-            "totalUpdates", "totalRects", "totalFrames", "totalBytes", "totalDecodeSec", "totalElapsedSec",
-            "totalEncodings",
-        ])
-        XCTAssertEqual(object["rectsPerSec"] as? Double, 131)
-        XCTAssertEqual(object["presentedPerSec"] as? Double, 14.9)
+        // Numbers are rounded for reading, not dumped at full precision. They
+        // are compared as parsed values: a substring such as "decodeMeanMs":3.14
+        // would also match an unrounded 3.14159.
+        let numbers: [String: Double] = [
+            "updatesPerSec": 58.2, "rectsPerSec": 131,
+            "decodeMeanMs": 3.14, "decodeMaxMs": 9.8,
+            "readWaitMeanMs": 12, "callbackMeanMs": 6.25, "updateMeanMs": 21.39,
+            "presentedPerSec": 14.9, "bytesPerSec": 1_840_000,
+            "presentWaitMeanMs": 0.42, "presentWaitMaxMs": 1.2,
+            "fbWidth": 1920, "fbHeight": 1080,
+            "totalUpdates": 1_400, "totalRects": 3_100, "totalFrames": 360, "totalBytes": 44_000_000,
+            "totalDecodeSec": 4.5679, "totalReadWaitSec": 16.8, "totalCallbackSec": 8.7455,
+            "totalUpdateSec": 30.1134, "totalElapsedSec": 24,
+        ]
+        for (key, expected) in numbers {
+            let value = try XCTUnwrap((object[key] as? NSNumber)?.doubleValue, "\(key) is missing or not a number")
+            XCTAssertEqual(value, expected, accuracy: 1e-9, key)
+        }
         XCTAssertEqual(object["encoding"] as? String, "tight")
-        XCTAssertEqual(object["fbWidth"] as? Int, 1920)
-        XCTAssertEqual(object["fbHeight"] as? Int, 1080)
-        XCTAssertEqual(object["totalUpdates"] as? Int, 1_400)
-        XCTAssertEqual(object["totalRects"] as? Int, 3_100)
-        XCTAssertEqual(object["totalFrames"] as? Int, 360)
-        XCTAssertEqual(object["totalBytes"] as? Int, 44_000_000)
+        XCTAssertEqual(object["encodings"] as? [String: Int], ["tight": 120, "copyRect": 11])
         XCTAssertEqual(object["totalEncodings"] as? [String: Int], ["tight": 2_900, "copyRect": 200])
+        XCTAssertEqual(Set(object.keys), Set(numbers.keys).union(["encoding", "encodings", "totalEncodings"]),
+                       "every key is accounted for above")
+        // Whole numbers of things are written as integers.
+        for key in ["bytesPerSec", "fbWidth", "fbHeight", "totalUpdates", "totalRects", "totalFrames", "totalBytes"] {
+            XCTAssertNotNil(object[key] as? Int, key)
+        }
+        XCTAssertTrue(json.contains(#""bytesPerSec":1840000,"#), "an integer, not 1840000.0: \(json)")
 
         let idle = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(VNCFrameTelemetry.Report().json.utf8)) as? [String: Any])
-        XCTAssertEqual(idle.count, object.count, "an idle report has the same keys")
-        XCTAssertEqual(idle["updatesPerSec"] as? Double, 0)
+        XCTAssertEqual(Set(idle.keys), Set(object.keys), "an idle report has the same keys")
+        for key in numbers.keys {
+            XCTAssertEqual((idle[key] as? NSNumber)?.doubleValue, 0, key)
+        }
         XCTAssertEqual(idle["encoding"] as? String, "none")
         XCTAssertEqual(idle["encodings"] as? [String: Int], [:])
     }
@@ -367,7 +584,7 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
                       "the collector must be in place before connect()")
 
         // Statistics from the first connection…
-        session.frameTelemetry.recordUpdate(rectangleEncodings: [7], duration: 0.001, byteCount: 64)
+        session.frameTelemetry.recordUpdate(rectangleEncodings: [7], decode: 0.001, byteCount: 64)
         session.frameTelemetry.recordPresentedFrame()
         XCTAssertEqual(session.frameTelemetry.totals().updates, 1)
 
@@ -379,6 +596,149 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         XCTAssertTrue(created[1].telemetryAtConnect === session.frameTelemetry)
         XCTAssertEqual(created[1].totalsAtConnect?.updates, 0)
         XCTAssertEqual(created[1].totalsAtConnect?.framesPresented, 0)
+    }
+
+    /// The adapter's handler for the SDK's per-message hook, with a callback
+    /// timer on a clock the test moves: a delegate that is slow in its
+    /// callbacks shows up as callback time, a socket wait as read wait, and
+    /// decode time is what is left of each message.
+    func testHandlerSplitsEachMessagesTimeIntoReadWaitCallbacksAndDecode() {
+        let clock = ManualClock()
+        let telemetry = VNCFrameTelemetry(clock: { clock.now })
+        let timer = VNCFrameTelemetry.CallbackTimer(clock: { clock.now })
+        let handler = RoyalVNCConnectionAdapter.frameTelemetryHandler(
+            telemetry: telemetry, callbackTimer: timer, connection: VNCFramebufferUpdateFixture.makeConnection()
+        )
+
+        // A message the SDK timed at 62.3 ms, during which the delegate spent
+        // 30 ms in each of its two rectangle callbacks.
+        for _ in 0..<2 {
+            let start = timer.begin()
+            clock.now += 0.030
+            timer.end(start)
+        }
+        handler(.init(rectangleEncodings: [0, 1], duration: 0.0623, readWaitDuration: 0.001, byteCount: 60))
+
+        var totals = telemetry.totals()
+        XCTAssertEqual(totals.updates, 1)
+        XCTAssertEqual(totals.rectangles, 2)
+        XCTAssertEqual(totals.bytes, 60)
+        XCTAssertEqual(totals.updateSeconds, 0.0623, accuracy: 1e-9)
+        XCTAssertEqual(totals.callbackSeconds, 0.060, accuracy: 1e-9, "the slow delegate is callback time")
+        XCTAssertEqual(totals.readWaitSeconds, 0.001, accuracy: 1e-9)
+        XCTAssertEqual(totals.decodeSeconds, 0.0013, accuracy: 1e-9, "decode is what is left")
+
+        // The next message waited 50 ms on the socket and made no callback:
+        // the first one's callback time must not be counted again.
+        handler(.init(rectangleEncodings: [], duration: 0.0513, readWaitDuration: 0.050, byteCount: 4))
+
+        totals = telemetry.totals()
+        XCTAssertEqual(totals.updates, 2)
+        XCTAssertEqual(totals.callbackSeconds, 0.060, accuracy: 1e-9, "callback time is per message")
+        XCTAssertEqual(totals.readWaitSeconds, 0.051, accuracy: 1e-9, "the stall is read wait")
+        XCTAssertEqual(totals.decodeSeconds, 0.0026, accuracy: 1e-9)
+        XCTAssertEqual(totals.updateSeconds, 0.1136, accuracy: 1e-9)
+    }
+
+    /// The adapter as it is in the app, except that it never connects: it is
+    /// made the delegate of an SDK connection the test drives with scripted
+    /// bytes, and its hook is installed there.
+    private func makeAdapter(feeding telemetry: VNCFrameTelemetry) throws
+        -> (adapter: RoyalVNCConnectionAdapter, sdk: VNCConnection, framebuffer: VNCFramebuffer) {
+        let server = Server(name: "studio", host: "example.invalid", username: "", kind: .vncMonitor,
+                            vncAuthMethod: VNCAuthMethod.none)
+        // No frame pacing: every rectangle callback renders, and no trailing
+        // render is left scheduled when the test ends.
+        let adapter = RoyalVNCConnectionAdapter(server: server, minFrameInterval: 0)
+        adapter.frameTelemetry = telemetry
+        let sdk = VNCFramebufferUpdateFixture.makeConnection()
+        // The framebuffer first: creating it notifies the delegate of a
+        // resize, which in the app only ever happens inside a message.
+        let framebuffer = try VNCFramebufferUpdateFixture.makeFramebuffer(for: sdk)
+        sdk.delegate = adapter
+        adapter.installFrameTelemetryHook(on: sdk)
+        return (adapter, sdk, framebuffer)
+    }
+
+    /// The real adapter as the SDK's delegate, and one scripted message
+    /// through the SDK's own receive step on a socket that stalls: the stall
+    /// arrives as read wait, the adapter's own work in the per-rectangle
+    /// callbacks (the frame render) is timed, and neither is counted as
+    /// decoding. Real clocks, so the stall is long and the margins wide.
+    func testAdapterKeepsItsRenderAndASocketStallOutOfDecodeTime() async throws {
+        let stall: TimeInterval = 0.2
+        let telemetry = VNCFrameTelemetry()
+        let (adapter, sdk, framebuffer) = try makeAdapter(feeding: telemetry)
+        XCTAssertTrue(sdk.measuresFramebufferUpdateReads, "the adapter asks the SDK to measure the reads")
+
+        // Two frame rectangles and nothing else, so the only callbacks of
+        // this message are the two that render.
+        let reader = ScriptedVNCReader(VNCFramebufferUpdateFixture.messageBody(pointerPos: false),
+                                       stall: (read: 3, seconds: stall))
+        try await sdk.receiveFramebufferUpdate(from: reader, framebuffer: framebuffer)
+        // The SDK holds its delegate weakly: keep the adapter to here.
+        withExtendedLifetime(adapter) {}
+
+        let report = telemetry.report()
+        let totals = report.totals
+        XCTAssertEqual(totals.updates, 1)
+        XCTAssertEqual(totals.rectangles, 2)
+        XCTAssertEqual(totals.bytes, 48, "the 47-byte body plus the message-type byte")
+        XCTAssertEqual(report.framebufferWidth, 4)
+        XCTAssertEqual(report.framebufferHeight, 4)
+        XCTAssertGreaterThanOrEqual(totals.readWaitSeconds, stall * 0.9, "the stall is read wait")
+        XCTAssertGreaterThan(totals.callbackSeconds, 0, "the adapter's work in the rectangle callbacks is timed")
+        XCTAssertLessThan(totals.callbackSeconds, totals.updateSeconds)
+        XCTAssertLessThan(totals.decodeSeconds, stall / 2, "neither the stall nor the callbacks count as decoding")
+        XCTAssertEqual(totals.decodeSeconds + totals.readWaitSeconds + totals.callbackSeconds, totals.updateSeconds,
+                       accuracy: 1e-6, "the three parts make up the message's total")
+    }
+
+    /// Every delegate callback the SDK can make while it processes a message
+    /// is timed, whatever it does there. The callback is made directly, and
+    /// an empty message then has the hook report what the timer holds.
+    func testAdapterTimesEveryCallbackAMessageCanCause() async throws {
+        func callbackSeconds(after callback: (RoyalVNCConnectionAdapter, VNCConnection, VNCFramebuffer) -> Void) async throws -> TimeInterval {
+            let telemetry = VNCFrameTelemetry()
+            let (adapter, sdk, framebuffer) = try makeAdapter(feeding: telemetry)
+            callback(adapter, sdk, framebuffer)
+            try await sdk.receiveFramebufferUpdate(from: ScriptedVNCReader(VNCFramebufferUpdateFixture.emptyMessageBody),
+                                                   framebuffer: framebuffer)
+            withExtendedLifetime(adapter) {}
+            let totals = telemetry.totals()
+            XCTAssertEqual(totals.updates, 1)
+            return totals.callbackSeconds
+        }
+
+        let none = try await callbackSeconds { _, _, _ in }
+        XCTAssertEqual(none, 0, "a message that causes no callback has no callback time")
+
+        let rectangle = try await callbackSeconds { adapter, sdk, framebuffer in
+            adapter.connection(sdk, didUpdateFramebuffer: framebuffer, x: 0, y: 0, width: 2, height: 2)
+        }
+        XCTAssertGreaterThan(rectangle, 0, "a rectangle update")
+
+        let resize = try await callbackSeconds { adapter, sdk, framebuffer in
+            adapter.connection(sdk, didResizeFramebuffer: framebuffer)
+        }
+        XCTAssertGreaterThan(resize, 0, "a resize (DesktopSize pseudo-rectangle)")
+
+        let cursor = try await callbackSeconds { adapter, sdk, _ in
+            adapter.connection(sdk, didUpdateCursor: .empty)
+        }
+        XCTAssertGreaterThan(cursor, 0, "a cursor shape (Cursor pseudo-rectangle)")
+
+        let pointer = try await callbackSeconds { adapter, sdk, _ in
+            adapter.connection(sdk, didMovePointerToX: 1, y: 1)
+        }
+        XCTAssertGreaterThan(pointer, 0, "a pointer position (PointerPos pseudo-rectangle)")
+
+        // The framebuffer's creation is reported by the handshake, before the
+        // first message: it must not be charged to that message.
+        let creation = try await callbackSeconds { adapter, sdk, framebuffer in
+            adapter.connection(sdk, didCreateFramebuffer: framebuffer)
+        }
+        XCTAssertEqual(creation, 0, "framebuffer creation is not part of any message")
     }
 
     func testCanvasCountsEachNewImageOnce() {

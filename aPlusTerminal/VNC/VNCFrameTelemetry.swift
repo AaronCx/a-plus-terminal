@@ -13,6 +13,16 @@ import Foundation
 /// lock guards everything; the arithmetic lives in `Core`, which takes its
 /// timestamps as arguments so tests never sleep.
 ///
+/// The time a message takes is kept in three parts, because the SDK's total
+/// (`FramebufferUpdateInfo.duration`) covers all of them and only one is
+/// decoding:
+///   - read wait: waiting on the socket for the message's bytes, measured by
+///     the SDK (`FramebufferUpdateInfo.readWaitDuration`);
+///   - callbacks: the app's own work in the SDK delegate callbacks the message
+///     causes, measured by the adapter with a `CallbackTimer`. With the
+///     CoreImage renderer that is the full-frame render;
+///   - decode: what is left, total − read wait − callbacks.
+///
 /// Local only: nothing is written to disk and nothing leaves the phone.
 final class VNCFrameTelemetry: @unchecked Sendable {
     /// Rates over the last `Core.window` seconds.
@@ -21,10 +31,19 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         var updatesPerSecond = 0.0
         /// Frame rectangles per second (one message carries one or more).
         var rectanglesPerSecond = 0.0
-        /// Receive-plus-decode time per message: wall clock around reading and
-        /// decoding it, so it includes waiting on the socket.
+        /// Decode time per message: its total time less the socket wait and
+        /// the app's callbacks (never below zero). Wall clock, not CPU time.
         var decodeMeanMs = 0.0
         var decodeMaxMs = 0.0
+        /// Time per message spent waiting on the socket for its bytes: inside
+        /// the SDK's reads, so the wait for data to arrive plus the cost of
+        /// the read calls themselves.
+        var readWaitMeanMs = 0.0
+        /// Time per message spent in the app's own SDK delegate callbacks
+        /// (the frame render), which run on the receive task.
+        var callbackMeanMs = 0.0
+        /// Total time per message: decode + read wait + callbacks.
+        var updateMeanMs = 0.0
         /// Frames put on screen per second.
         var presentedPerSecond = 0.0
         var bytesPerSecond = 0.0
@@ -46,7 +65,11 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         var rectangles = 0
         var framesPresented = 0
         var bytes = 0
+        /// The four per-message times of `Snapshot`, summed over every message.
         var decodeSeconds = 0.0
+        var readWaitSeconds = 0.0
+        var callbackSeconds = 0.0
+        var updateSeconds = 0.0
         var elapsedSeconds = 0.0
         var encodings: [Int32: Int] = [:]
     }
@@ -58,7 +81,11 @@ final class VNCFrameTelemetry: @unchecked Sendable {
 
         private struct Update {
             var time: TimeInterval
+            /// The whole message, and the three parts it is split into.
             var duration: TimeInterval
+            var readWait: TimeInterval
+            var callbackTime: TimeInterval
+            var decode: TimeInterval
             var byteCount: Int
             var rectangleEncodings: [Int32]
         }
@@ -78,14 +105,32 @@ final class VNCFrameTelemetry: @unchecked Sendable {
             startedAt = now
         }
 
-        mutating func recordUpdate(rectangleEncodings: [Int32], duration: TimeInterval, byteCount: Int, at now: TimeInterval) {
+        /// How many events the window holds. For tests: recording has to drop
+        /// expired events itself, because with the overlay off nothing ever
+        /// takes a snapshot, and that is not visible through `snapshot`.
+        var retainedEventCount: Int {
+            updates.count + presentedFrames.count + presentWaits.count
+        }
+
+        /// `duration` is the message's total time; `readWait` and
+        /// `callbackTime` are the parts of it spent waiting on the socket and
+        /// in the app's own callbacks. Decode time is the rest.
+        mutating func recordUpdate(rectangleEncodings: [Int32], duration: TimeInterval, readWait: TimeInterval,
+                                   callbackTime: TimeInterval, byteCount: Int, at now: TimeInterval) {
             dropExpired(at: now)
-            updates.append(Update(time: now, duration: duration, byteCount: byteCount,
-                                  rectangleEncodings: rectangleEncodings))
+            // The parts are timed separately from the total (the callbacks on
+            // the app's clock), so the remainder is clamped, not trusted to
+            // stay positive.
+            let decode = max(0, duration - readWait - callbackTime)
+            updates.append(Update(time: now, duration: duration, readWait: readWait, callbackTime: callbackTime,
+                                  decode: decode, byteCount: byteCount, rectangleEncodings: rectangleEncodings))
             sums.updates += 1
             sums.rectangles += rectangleEncodings.count
             sums.bytes += byteCount
-            sums.decodeSeconds += duration
+            sums.decodeSeconds += decode
+            sums.readWaitSeconds += readWait
+            sums.callbackSeconds += callbackTime
+            sums.updateSeconds += duration
             for encoding in rectangleEncodings {
                 sums.encodings[encoding, default: 0] += 1
             }
@@ -107,11 +152,17 @@ final class VNCFrameTelemetry: @unchecked Sendable {
             var result = Snapshot()
             var decodeSum = 0.0
             var decodeMax = 0.0
+            var readWaitSum = 0.0
+            var callbackSum = 0.0
+            var durationSum = 0.0
             var rectangles = 0
             var bytes = 0
             for update in updates {
-                decodeSum += update.duration
-                decodeMax = max(decodeMax, update.duration)
+                decodeSum += update.decode
+                decodeMax = max(decodeMax, update.decode)
+                readWaitSum += update.readWait
+                callbackSum += update.callbackTime
+                durationSum += update.duration
                 rectangles += update.rectangleEncodings.count
                 bytes += update.byteCount
                 for encoding in update.rectangleEncodings {
@@ -123,8 +174,12 @@ final class VNCFrameTelemetry: @unchecked Sendable {
             result.bytesPerSecond = Double(bytes) / Self.window
             result.presentedPerSecond = Double(presentedFrames.count) / Self.window
             if !updates.isEmpty {
-                result.decodeMeanMs = decodeSum / Double(updates.count) * 1000
+                let count = Double(updates.count)
+                result.decodeMeanMs = decodeSum / count * 1000
                 result.decodeMaxMs = decodeMax * 1000
+                result.readWaitMeanMs = readWaitSum / count * 1000
+                result.callbackMeanMs = callbackSum / count * 1000
+                result.updateMeanMs = durationSum / count * 1000
             }
             if !presentWaits.isEmpty {
                 result.presentWaitMeanMs = presentWaits.reduce(0) { $0 + $1.seconds } / Double(presentWaits.count) * 1000
@@ -175,12 +230,16 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         self.core = Core(now: clock())
     }
 
-    /// One decoded FramebufferUpdate message (called on the SDK's receive task).
-    func recordUpdate(rectangleEncodings: [Int32], duration: TimeInterval, byteCount: Int) {
+    /// One decoded FramebufferUpdate message (called on the SDK's receive
+    /// task). `duration` is the message's total time; `readWait` is the part
+    /// of it spent waiting on the socket and `callbackTime` the part spent in
+    /// the app's own SDK delegate callbacks. Decode time is what is left.
+    func recordUpdate(rectangleEncodings: [Int32], duration: TimeInterval, readWait: TimeInterval,
+                      callbackTime: TimeInterval, byteCount: Int) {
         lock.lock()
         defer { lock.unlock() }
-        core.recordUpdate(rectangleEncodings: rectangleEncodings, duration: duration,
-                          byteCount: byteCount, at: clock())
+        core.recordUpdate(rectangleEncodings: rectangleEncodings, duration: duration, readWait: readWait,
+                          callbackTime: callbackTime, byteCount: byteCount, at: clock())
     }
 
     /// One new frame put on screen.
@@ -233,6 +292,52 @@ final class VNCFrameTelemetry: @unchecked Sendable {
     }
 }
 
+// MARK: - Callback time
+
+extension VNCFrameTelemetry {
+    /// Adds up the time the app spends in its own SDK delegate callbacks while
+    /// one FramebufferUpdate message is processed.
+    ///
+    /// The SDK makes those callbacks synchronously on its receive task, so
+    /// their time is inside the total the SDK reports for the message and has
+    /// to be taken out to leave decode time. The SDK's per-message handler
+    /// runs on the same task after the last of them: it takes the sum with
+    /// `takeElapsed()`, which starts the next message from zero. Lock-guarded,
+    /// so it does not depend on that ordering to be safe.
+    final class CallbackTimer: @unchecked Sendable {
+        private let lock = NSLock()
+        private let clock: () -> TimeInterval
+        private var elapsed: TimeInterval = 0
+
+        /// The default clock is system uptime (monotonic), as the collector's.
+        init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+            self.clock = clock
+        }
+
+        /// Call on entering a callback; hand the result to `end(_:)` on the
+        /// way out.
+        func begin() -> TimeInterval {
+            clock()
+        }
+
+        func end(_ start: TimeInterval) {
+            let spent = clock() - start
+            lock.lock()
+            defer { lock.unlock() }
+            elapsed += spent
+        }
+
+        /// The time measured since the last call, which it resets to zero.
+        func takeElapsed() -> TimeInterval {
+            lock.lock()
+            defer { lock.unlock() }
+            let taken = elapsed
+            elapsed = 0
+            return taken
+        }
+    }
+}
+
 // MARK: - Encoding names
 
 extension VNCFrameTelemetry {
@@ -276,6 +381,9 @@ extension VNCFrameTelemetry.Report {
         var lines = [
             String(format: "updates %.1f/s  rects %.0f/s", snapshot.updatesPerSecond, snapshot.rectanglesPerSecond),
             String(format: "decode %.1f ms (max %.1f)", snapshot.decodeMeanMs, snapshot.decodeMaxMs),
+            // The rest of a message's time: socket wait, and the app's own
+            // callbacks (the frame render).
+            String(format: "wait %.1f ms  app %.1f ms", snapshot.readWaitMeanMs, snapshot.callbackMeanMs),
             String(format: "presented %.1f fps", snapshot.presentedPerSecond),
             "\(Self.formatRate(bytesPerSecond: snapshot.bytesPerSecond))  \(snapshot.dominantEncoding)",
         ]
@@ -308,6 +416,9 @@ extension VNCFrameTelemetry.Report {
         let rectsPerSec: Double
         let decodeMeanMs: Double
         let decodeMaxMs: Double
+        let readWaitMeanMs: Double
+        let callbackMeanMs: Double
+        let updateMeanMs: Double
         let presentedPerSec: Double
         let bytesPerSec: Int
         let presentWaitMeanMs: Double
@@ -321,6 +432,9 @@ extension VNCFrameTelemetry.Report {
         let totalFrames: Int
         let totalBytes: Int
         let totalDecodeSec: Double
+        let totalReadWaitSec: Double
+        let totalCallbackSec: Double
+        let totalUpdateSec: Double
         let totalElapsedSec: Double
         let totalEncodings: [String: Int]
 
@@ -334,6 +448,9 @@ extension VNCFrameTelemetry.Report {
             rectsPerSec = rounded(snapshot.rectanglesPerSecond, places: 10)
             decodeMeanMs = rounded(snapshot.decodeMeanMs, places: 100)
             decodeMaxMs = rounded(snapshot.decodeMaxMs, places: 100)
+            readWaitMeanMs = rounded(snapshot.readWaitMeanMs, places: 100)
+            callbackMeanMs = rounded(snapshot.callbackMeanMs, places: 100)
+            updateMeanMs = rounded(snapshot.updateMeanMs, places: 100)
             presentedPerSec = rounded(snapshot.presentedPerSecond, places: 10)
             bytesPerSec = Int(snapshot.bytesPerSecond.rounded())
             presentWaitMeanMs = rounded(snapshot.presentWaitMeanMs, places: 100)
@@ -347,6 +464,9 @@ extension VNCFrameTelemetry.Report {
             totalFrames = totals.framesPresented
             totalBytes = totals.bytes
             totalDecodeSec = rounded(totals.decodeSeconds, places: 10_000)
+            totalReadWaitSec = rounded(totals.readWaitSeconds, places: 10_000)
+            totalCallbackSec = rounded(totals.callbackSeconds, places: 10_000)
+            totalUpdateSec = rounded(totals.updateSeconds, places: 10_000)
             totalElapsedSec = rounded(totals.elapsedSeconds, places: 1_000)
             totalEncodings = VNCFrameTelemetry.namedHistogram(totals.encodings)
         }

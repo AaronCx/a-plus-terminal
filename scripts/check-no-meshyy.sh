@@ -95,12 +95,15 @@ copy_needles+=("Monitor telemetry overlay" "frame statistics on the Monitor scre
 # the trace exists to debug meshyy and is compiled out with it.
 icase_needles=("scroll trace" "aplus-scroll-trace" "scrolltrace" "scrollgesturetracer"
                "buildchannel" "diagnosticuploadrace")
-# Monitor telemetry: the collector and overlay types (VNCFrameTelemetry*,
-# VNCTelemetryOverlay), the setting and its key (vncTelemetryOverlay,
-# settings.vncTelemetry) and the DEBUG launch seam (…_TEST_VNC_TELEMETRY).
+# Monitor telemetry: the collector and overlay types (VNCFrameTelemetry* and
+# what is nested in it, such as its CallbackTimer; VNCTelemetryOverlay), the
+# setting and its key (vncTelemetryOverlay, settings.vncTelemetry) and the
+# DEBUG launch seam (…_TEST_VNC_TELEMETRY).
 # The vendored SDK's per-message hook that feeds it (framebufferUpdateHandler,
-# FramebufferUpdateInfo) is NOT a needle: RoyalVNCKit is compiled once for both
-# targets, and the hook is a general end-of-message signal, not telemetry.
+# FramebufferUpdateInfo with its duration, readWaitDuration and byteCount, the
+# opt-in measuresFramebufferUpdateReads) is NOT a needle: RoyalVNCKit is
+# compiled once for both targets, and the hook is a general end-of-message
+# signal with timings any client could use, not telemetry.
 icase_needles+=("vncframetelemetry" "vnctelemetry" "vnc_telemetry")
 quic_symbols='NWProtocolQUIC|NWParametersC4quic|_nw_quic_|nw_protocol_copy_quic|nw_protocol_options_is_quic'
 

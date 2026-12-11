@@ -37,17 +37,23 @@
 //     mistyped on the host.
 //   * Per-message framebuffer update hook: VNCConnection.framebufferUpdateHandler
 //     with VNCConnection.FramebufferUpdateInfo (the frame rectangles' encoding
-//     types, receive-plus-decode wall time, byte count) and the opt-in
-//     VNCConnection.countsFramebufferUpdateBytes. It is called on the receive
-//     task after a whole FramebufferUpdate message is decoded and before the
-//     next FramebufferUpdateRequest is sent. Upstream's delegate fires once
-//     per rectangle with no message boundary, so this is the SDK's only
+//     types and the message's total wall time: socket wait, decoding and the
+//     delegate callbacks made during it) and the opt-in
+//     VNCConnection.measuresFramebufferUpdateReads, which measures the
+//     message's socket reads and so fills in the info's other two fields: the
+//     time spent waiting on the socket (readWaitDuration) and the byte count.
+//     The handler is called on the receive task after a whole
+//     FramebufferUpdate message is decoded and before the next
+//     FramebufferUpdateRequest is sent. Upstream's delegate fires once per
+//     rectangle with no message boundary, so this is the SDK's only
 //     end-of-message signal, and the only place the encodings a server
-//     actually uses, the decode time and the bytes received are exposed. New
+//     actually uses, the time a message takes, how much of that was socket
+//     wait and the bytes received are exposed. New
 //     VNCConnection+FramebufferUpdateHook.swift (the info type, the receive
-//     wrapper, the counting reader); two properties in VNCConnection.swift;
+//     wrapper, the measuring reader); two properties in VNCConnection.swift;
 //     the call site in VNCConnection+Receive.swift. With no handler set the
-//     receive path is upstream's plus one nil check.
+//     receive path is upstream's plus one nil check; with a handler and
+//     measuring off it adds two clock reads per message and no reader wrapper.
 // Non-manifest trims: Design/, Bindings/, android scripts (no code targets).
 
 import PackageDescription
