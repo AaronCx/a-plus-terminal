@@ -1,52 +1,78 @@
 import CoreGraphics
-import CoreImage
 import Foundation
 import RoyalVNCKit
 
-/// Thread-safe frame pacing with a trailing edge: frames inside the window
-/// are suppressed, but the FIRST suppression asks the caller to schedule one
-/// trailing re-emit so a burst never leaves a stale frame on screen (the
-/// build-31 "very laggy" review finding: leading-edge-only dropping).
+/// Thread-safe frame pacing with a trailing edge, on an injectable clock:
+/// at most one emit per `minInterval`, and a frame suppressed inside the
+/// window is never lost. The FIRST suppression asks the caller to schedule
+/// one trailing pass for when the window ends, so a burst never leaves a
+/// stale frame behind (the build-31 "very laggy" review finding:
+/// leading-edge-only dropping). Paces the Monitor's PiP snapshots.
 final class VNCFrameThrottle: @unchecked Sendable {
     enum Decision: Equatable {
         case emit
-        case suppressed(scheduleTrailing: Bool)
+        /// Not now. `scheduleTrailingAfter`: call `trailingGate()` this many
+        /// seconds from now; nil when a trailing pass is already scheduled.
+        case suppressed(scheduleTrailingAfter: TimeInterval?)
+    }
+
+    enum TrailingDecision: Equatable {
+        case emit
+        /// Nothing was suppressed since the last emit.
+        case skip
+        /// A frame is owed but the window (moved by a later emit) has not
+        /// passed: call `trailingGate()` again after this many seconds.
+        case retry(after: TimeInterval)
     }
 
     private let lock = NSLock()
-    private var last = Date.distantPast
+    private let clock: () -> TimeInterval
+    private var last = -TimeInterval.infinity
     private var trailingScheduled = false
+    /// A frame was suppressed after the last emit.
+    private var owed = false
     let minInterval: TimeInterval
 
-    init(minInterval: TimeInterval) {
+    /// `clock`: seconds on any monotonic clock (default system uptime).
+    init(minInterval: TimeInterval, clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.minInterval = minInterval
+        self.clock = clock
     }
 
+    /// `force`: emit regardless of the window (it still counts as an emit).
     func decide(force: Bool) -> Decision {
         lock.lock()
         defer { lock.unlock() }
-        let now = Date()
-        if force || now.timeIntervalSince(last) >= minInterval {
+        let now = clock()
+        if force || now - last >= minInterval {
             last = now
+            owed = false
             return .emit
         }
+        owed = true
         if trailingScheduled {
-            return .suppressed(scheduleTrailing: false)
+            return .suppressed(scheduleTrailingAfter: nil)
         }
         trailingScheduled = true
-        return .suppressed(scheduleTrailing: true)
+        return .suppressed(scheduleTrailingAfter: last + minInterval - now)
     }
 
-    /// The scheduled trailing emit fired: true = go ahead and emit now
-    /// (an intervening regular emit makes the trailing pass redundant).
-    func trailingGate() -> Bool {
+    /// The scheduled trailing pass fired.
+    func trailingGate() -> TrailingDecision {
         lock.lock()
         defer { lock.unlock() }
         trailingScheduled = false
-        let now = Date()
-        guard now.timeIntervalSince(last) >= minInterval else { return false }
+        // An emit since the suppression already showed everything.
+        guard owed else { return .skip }
+        let now = clock()
+        let wait = last + minInterval - now
+        guard wait <= 0 else {
+            trailingScheduled = true
+            return .retry(after: wait)
+        }
         last = now
-        return true
+        owed = false
+        return .emit
     }
 }
 
@@ -82,62 +108,59 @@ final class VNCLatestFrameBox: @unchecked Sendable {
     }
 }
 
-/// Weak, lock-guarded reference usable from the SDK's background queues.
-private final class WeakFramebufferBox: @unchecked Sendable {
+/// Lock-guarded strong reference, readable from the SDK's background
+/// callbacks while the main actor owns the property it backs.
+private final class LockedRendererBox: @unchecked Sendable {
     private let lock = NSLock()
-    private weak var framebuffer: VNCFramebuffer?
+    private var renderer: VNCFramebufferRenderer?
 
-    func set(_ framebuffer: VNCFramebuffer?) {
+    func set(_ renderer: VNCFramebufferRenderer?) {
         lock.lock()
         defer { lock.unlock() }
-        self.framebuffer = framebuffer
+        self.renderer = renderer
     }
 
-    func get() -> VNCFramebuffer? {
+    func get() -> VNCFramebufferRenderer? {
         lock.lock()
         defer { lock.unlock() }
-        return framebuffer
+        return renderer
     }
 }
 
 /// Real RoyalVNCKit-backed implementation of `VNCConnecting`. Bridges the
-/// SDK's background-queue delegate callbacks onto the main actor, converts
-/// credential types, and materializes DOWNSCALED frame snapshots off-main:
-/// a 5K desktop is rendered once per emitted frame at ≤`maxImageEdge` via a
-/// cached CIContext under the framebuffer's read lock — no deferred
-/// CoreImage render on the main thread, no tearing against the live
-/// IOSurface, ~75% less per-frame memory than full-resolution (the build-31
-/// lag package). Protocol-level update-request pacing is still not public
-/// in RoyalVNCKit 1.1.0, so decode cost tracks the server's update rate —
-/// known limitation.
+/// SDK's background-queue delegate callbacks onto the main actor (state,
+/// credentials, cursor, framebuffer size), converts credential types, and
+/// feeds the session's `VNCFramebufferRenderer` directly from the SDK's
+/// threads: the framebuffer and its dirty rectangles from the delegate
+/// callbacks, and the copy into the presentation texture from the SDK's
+/// per-message handler (vendor patch), the one point where the surface is
+/// consistent. Frames never hop to the main actor or through SwiftUI.
 @MainActor
-final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting {
+final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting, VNCFramebufferRendererFeeding {
     weak var delegate: VNCConnectingDelegate?
 
     private let connection: VNCConnection
-    private let throttle: VNCFrameThrottle
-    private let deliveryBox = VNCLatestFrameBox()
-    private let framebufferBox = WeakFramebufferBox()
-    /// Cached (CIContext is expensive to create and thread-safe to use).
-    private let ciContext = CIContext()
-    /// Longest edge of the images handed to the UI. ~2× iPhone points:
-    /// enough for fit-to-screen and moderate zoom; a 5120×2880 desktop drops
-    /// from 59 MB to ~15 MB per frame. Deep zoom trades sharpness — noted
-    /// in the PR as a beta limitation.
-    private let maxImageEdge: CGFloat
+    private let rendererBox = LockedRendererBox()
+
+    /// The session's renderer, handed over before `connect()`, which installs
+    /// the SDK's per-message handler that drives it.
+    var framebufferRenderer: VNCFramebufferRenderer? {
+        get { rendererBox.get() }
+        set { rendererBox.set(newValue) }
+    }
 
     #if MESHYY
     /// Beta-only: the session's frame-statistics collector, handed over
-    /// before `connect()`. Nil = the SDK's per-message hook is never
-    /// installed and the SDK measures no reads.
+    /// before `connect()`. Nil = the SDK measures no reads and nothing is
+    /// recorded.
     var frameTelemetry: VNCFrameTelemetry?
     /// Beta-only: times this adapter's own work in the SDK delegate callbacks
-    /// that a FramebufferUpdate message causes (the frame render), so the
-    /// collector can tell it apart from decoding. See the callbacks below.
+    /// that a FramebufferUpdate message causes, so the collector can tell it
+    /// apart from decoding. See the callbacks below.
     private let frameTelemetryCallbackTimer = VNCFrameTelemetry.CallbackTimer()
     #endif
 
-    init(server: Server, minFrameInterval: TimeInterval = 1.0 / 15.0, maxImageEdge: CGFloat = 2560) {
+    init(server: Server) {
         let settings = VNCConnection.Settings(
             isDebugLoggingEnabled: false,
             hostname: server.host,
@@ -158,21 +181,62 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting {
             frameEncodings: .default
         )
         self.connection = VNCConnection(settings: settings)
-        self.throttle = VNCFrameThrottle(minInterval: minFrameInterval)
-        self.maxImageEdge = maxImageEdge
         super.init()
         connection.delegate = self
     }
 
     func connect() {
-        #if MESHYY
-        installFrameTelemetryHook(on: connection)
-        #endif
+        installFramebufferUpdateHandler(on: connection)
         connection.connect()
     }
 
     func disconnect() {
+        framebufferRenderer?.detach(source: self)
         connection.disconnect()
+    }
+
+    /// Makes this connection the renderer's source and installs the SDK's
+    /// per-message handler: it drives the renderer and, in beta builds, the
+    /// frame telemetry. Called on the main actor before the connection
+    /// starts: the SDK reads the handler from its receive task without a
+    /// lock, so it is set once here and never changed.
+    ///
+    /// `connection` is always this adapter's own. It is a parameter so that a
+    /// test can install the handler on an SDK connection it drives with
+    /// scripted bytes, without opening a socket.
+    func installFramebufferUpdateHandler(on connection: VNCConnection) {
+        let renderer = framebufferRenderer
+        renderer?.attach(source: self)
+        #if MESHYY
+        if frameTelemetry != nil {
+            // Byte counts, and the socket wait that has to come out of the
+            // message's total time before it can be called decode time.
+            connection.measuresFramebufferUpdateReads = true
+        }
+        let observer = frameTelemetry.map {
+            Self.frameTelemetryHandler(telemetry: $0, callbackTimer: frameTelemetryCallbackTimer, connection: connection)
+        }
+        #else
+        let observer: ((VNCConnection.FramebufferUpdateInfo) -> Void)? = nil
+        #endif
+        guard renderer != nil || observer != nil else { return }
+        connection.framebufferUpdateHandler = Self.framebufferUpdateHandler(
+            renderer: renderer, source: self, observer: observer
+        )
+    }
+
+    /// Built in a nonisolated context on purpose: the SDK calls the handler
+    /// on its receive task, so it must not inherit this class's main-actor
+    /// isolation. `observer` (beta telemetry) runs first; the renderer's copy
+    /// runs after the SDK has stopped the message's clock.
+    nonisolated static func framebufferUpdateHandler(
+        renderer: VNCFramebufferRenderer?, source: AnyObject,
+        observer: ((VNCConnection.FramebufferUpdateInfo) -> Void)?
+    ) -> (VNCConnection.FramebufferUpdateInfo) -> Void {
+        { [weak source] info in
+            observer?(info)
+            if let source { renderer?.framebufferUpdateDidEnd(source: source) }
+        }
     }
 
     func sendPointer(_ action: VNCPointerAction, x: UInt16, y: UInt16) {
@@ -210,7 +274,8 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting {
 }
 
 // RoyalVNCKit delivers these on its own background queues; every body hops
-// to the main actor before touching the session.
+// to the main actor before touching the session. The framebuffer callbacks
+// feed the renderer in place, on the SDK's thread (it is lock-guarded).
 //
 // Beta-only (`MESHYY`) timing: the SDK makes the framebuffer, cursor and
 // pointer callbacks below synchronously on its receive task while it processes
@@ -259,8 +324,7 @@ extension RoyalVNCConnectionAdapter: VNCConnectionDelegate {
     }
 
     nonisolated func connection(_ connection: VNCConnection, didCreateFramebuffer framebuffer: VNCFramebuffer) {
-        framebufferBox.set(framebuffer)
-        publishFrame(framebuffer, force: true)
+        framebufferChanged(framebuffer)
     }
 
     nonisolated func connection(_ connection: VNCConnection, didResizeFramebuffer framebuffer: VNCFramebuffer) {
@@ -268,8 +332,7 @@ extension RoyalVNCConnectionAdapter: VNCConnectionDelegate {
         let callbackStart = frameTelemetryCallbackTimer.begin()
         defer { frameTelemetryCallbackTimer.end(callbackStart) }
         #endif
-        framebufferBox.set(framebuffer)
-        publishFrame(framebuffer, force: true)
+        framebufferChanged(framebuffer)
     }
 
     nonisolated func connection(_ connection: VNCConnection, didUpdateFramebuffer framebuffer: VNCFramebuffer, x: UInt16, y: UInt16, width: UInt16, height: UInt16) {
@@ -277,9 +340,10 @@ extension RoyalVNCConnectionAdapter: VNCConnectionDelegate {
         let callbackStart = frameTelemetryCallbackTimer.begin()
         defer { frameTelemetryCallbackTimer.end(callbackStart) }
         #endif
-        // Dirty rects are ignored: the monitor redraws the whole image at a
-        // capped rate (the vendor's iOS demo does the same).
-        publishFrame(framebuffer, force: false)
+        // Only collected here: the copy happens once per message, in the
+        // per-message handler, after the last of these.
+        rendererBox.get()?.framebufferDidUpdate(framebuffer, x: Int(x), y: Int(y), width: Int(width),
+                                                height: Int(height), source: self)
     }
 
     nonisolated func connection(_ connection: VNCConnection, didUpdateCursor cursor: VNCCursor) {
@@ -309,73 +373,25 @@ extension RoyalVNCConnectionAdapter: VNCConnectionDelegate {
         }
     }
 
-    private nonisolated func publishFrame(_ framebuffer: VNCFramebuffer, force: Bool) {
-        switch throttle.decide(force: force) {
-        case .emit:
-            renderAndDeliver(framebuffer)
-        case .suppressed(let scheduleTrailing):
-            guard scheduleTrailing else { return }
-            // One trailing pass per window: after the interval, re-extract
-            // whatever the framebuffer holds THEN, so the last burst frame
-            // always lands on screen.
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + throttle.minInterval) { [weak self] in
-                guard let self, self.throttle.trailingGate(),
-                      let framebuffer = self.framebufferBox.get() else { return }
-                self.renderAndDeliver(framebuffer)
-            }
-        }
-    }
-
-    private nonisolated func renderAndDeliver(_ framebuffer: VNCFramebuffer) {
-        // Materialize the snapshot here, on the SDK's queue, under the
-        // surface read lock: the main thread receives a finished CGImage.
-        guard let ciImage = framebuffer.ciImage else { return }
-        let fullSize = framebuffer.cgSize
-        let scale = min(1, maxImageEdge / max(fullSize.width, max(fullSize.height, 1)))
-        let scaled = scale < 1
-            ? ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            : ciImage
-        framebuffer.allocator.lockReadOnly()
-        let image = ciContext.createCGImage(scaled, from: scaled.extent)
-        framebuffer.allocator.unlockReadOnly()
-        guard let image else { return }
-        deliver(image, size: fullSize)
-    }
-
-    private nonisolated func deliver(_ image: CGImage, size: CGSize) {
-        guard deliveryBox.submit(image, size: size) else { return }
+    /// A new framebuffer (and IOSurface) from the handshake or a resize: the
+    /// renderer rebuilds on it, and the session learns its size (one main-
+    /// actor hop per framebuffer, not per frame).
+    private nonisolated func framebufferChanged(_ framebuffer: VNCFramebuffer) {
+        rendererBox.get()?.framebufferDidChange(framebuffer, source: self)
+        let size = framebuffer.cgSize
         Task { @MainActor [weak self] in
             guard let self else { return }
-            while let frame = self.deliveryBox.take() {
-                self.delegate?.vncConnection(self, didUpdateFrame: frame.image, size: frame.size)
-            }
+            self.delegate?.vncConnection(self, didChangeFramebufferSize: size)
         }
     }
 }
 
 #if MESHYY
 extension RoyalVNCConnectionAdapter: VNCFrameTelemetryFeeding {
-    /// Routes the SDK's per-message framebuffer update hook (vendor patch)
-    /// into the collector. Called on the main actor before the connection
-    /// starts: the SDK reads both properties from its receive task without a
-    /// lock, so they are set once here and never changed.
-    ///
-    /// `connection` is always this adapter's own. It is a parameter so that a
-    /// test can install the hook on an SDK connection it drives with scripted
-    /// bytes, without opening a socket.
-    func installFrameTelemetryHook(on connection: VNCConnection) {
-        guard let frameTelemetry else { return }
-        // Byte counts, and the socket wait that has to come out of the
-        // message's total time before it can be called decode time.
-        connection.measuresFramebufferUpdateReads = true
-        connection.framebufferUpdateHandler = Self.frameTelemetryHandler(
-            telemetry: frameTelemetry, callbackTimer: frameTelemetryCallbackTimer, connection: connection
-        )
-    }
-
-    /// Built in a nonisolated context on purpose: the SDK calls the handler
-    /// on its receive task, so it must not inherit this class's main-actor
-    /// isolation.
+    /// The telemetry half of the SDK's per-message handler (see
+    /// `installFramebufferUpdateHandler`). Built in a nonisolated context on
+    /// purpose: the SDK calls it on its receive task, so it must not inherit
+    /// this class's main-actor isolation.
     ///
     /// The handler runs after every delegate callback of its message, so what
     /// `callbackTimer` holds at that point is this message's callback time.

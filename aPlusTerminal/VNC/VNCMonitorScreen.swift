@@ -1,3 +1,5 @@
+import Metal
+import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -238,9 +240,14 @@ private struct VNCKeyboardSheet: View {
     }
 }
 
-/// UIScrollView-hosted canvas showing the latest remote frame, with the
+/// UIScrollView-hosted canvas showing the remote screen, with the
 /// client-rendered cursor overlay and (in Control mode) tap/drag/long-press
 /// forwarding. View-only unless the session's Control mode is enabled.
+///
+/// Frames do not come through SwiftUI: the canvas registers with the
+/// session's renderer here and presents from its own display link.
+/// `updateUIView` only carries the framebuffer size, the cursor and Control
+/// mode.
 struct VNCFramebufferCanvas: UIViewRepresentable {
     let session: VNCMonitorSession
 
@@ -252,15 +259,12 @@ struct VNCFramebufferCanvas: UIViewRepresentable {
         view.onTap = { [weak session] point in
             session?.sendTap(at: point)
         }
-        #if MESHYY
-        view.frameTelemetry = session.frameTelemetry
-        #endif
+        view.attach(renderer: session.framebufferRenderer)
         return view
     }
 
     func updateUIView(_ view: VNCCanvasScrollView, context: Context) {
         view.display(
-            frame: session.lastFrame,
             size: session.framebufferSize,
             cursor: VNCCanvasScrollView.CursorState(
                 shape: session.cursorShape,
@@ -283,21 +287,35 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     var onPointer: ((VNCPointerAction, CGPoint) -> Void)?
     var onTap: ((CGPoint) -> Void)?
 
-    private let imageView = UIView()
+    /// The zooming container: its bounds are the coordinate space of
+    /// `VNCPointMapping`, the cursor layer and the Metal view, whatever the
+    /// zoom. Holds the fallback image as layer contents when there is no
+    /// Metal.
+    let imageView = UIView()
+    /// The remote screen, at `VNCPointMapping.fittedRect` inside `imageView`,
+    /// with a drawable of the framebuffer's full pixel size: zooming in
+    /// samples full resolution.
+    let metalView = VNCMetalLayerView()
     private let cursorLayer = CALayer()
     private var contentSizeSet = false
     private var framebufferSize: CGSize = .zero
+    /// Pixel size of what the Metal layer shows (the presentation texture),
+    /// which lags `framebufferSize` across a resize until the new
+    /// framebuffer has content.
+    private(set) var presentedContentSize: CGSize = .zero
     private var cursor = CursorState(shape: nil, hotspot: .zero, position: nil)
     private var controlEnabled = false
     /// True between our leftDown and leftUp — the release must fire exactly
     /// once even across off-content exits and gesture cancellation.
     private var dragButtonHeld = false
 
-    #if MESHYY
-    /// Beta-only: counts the frames this view puts on screen (see `display`).
-    var frameTelemetry: VNCFrameTelemetry?
-    private var lastPresentedFrame: CGImage?
-    #endif
+    private var renderer: VNCFramebufferRenderer?
+    private var displayLink: CADisplayLink?
+    private var isInBackground = false
+    /// Last tick that had (or was waiting for) a frame; the link pauses
+    /// after `idleInterval` without one, and the renderer wakes it.
+    private var lastActiveTick: CFTimeInterval = 0
+    private static let idleInterval: CFTimeInterval = 0.5
 
     private lazy var tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap))
     private lazy var longPressRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress))
@@ -349,9 +367,17 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         imageView.layer.minificationFilter = .linear
         imageView.layer.magnificationFilter = .linear
         addSubview(imageView)
+        // Touches belong to imageView's recognizers.
+        metalView.isUserInteractionEnabled = false
+        imageView.addSubview(metalView)
         cursorLayer.isHidden = true
+        // Above the Metal view's layer (zPosition 0).
         cursorLayer.zPosition = 10
         imageView.layer.addSublayer(cursorLayer)
+        NotificationCenter.default.addObserver(self, selector: #selector(appDidEnterBackground),
+                                               name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appWillEnterForeground),
+                                               name: UIApplication.willEnterForegroundNotification, object: nil)
 
         tapRecognizer.delegate = self
         longPressRecognizer.delegate = self
@@ -375,22 +401,20 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
             contentSize = bounds.size
             contentSizeSet = true
         }
+        layoutMetalView()
         // Rotation/size changes arrive without a new frame — the overlay
         // must re-map or it drifts (review finding).
         layoutCursor()
     }
 
-    func display(frame: CGImage?, size: CGSize, cursor: CursorState, controlEnabled: Bool) {
-        #if MESHYY
-        // A frame counts as presented when it is a different image from the
-        // last one: cursor and Control-mode changes also come through here,
-        // with the same CGImage again.
-        if let frame, frame !== lastPresentedFrame {
-            frameTelemetry?.recordPresentedFrame()
-        }
-        lastPresentedFrame = frame
-        #endif
-        imageView.layer.contents = frame
+    /// In `imageView`'s own (unzoomed) coordinates, like the cursor layer,
+    /// so the zoom transform scales both together.
+    private func layoutMetalView() {
+        let fitted = VNCPointMapping.fittedRect(content: presentedContentSize, in: imageView.bounds.size)
+        if metalView.frame != fitted { metalView.frame = fitted }
+    }
+
+    func display(size: CGSize, cursor: CursorState, controlEnabled: Bool) {
         framebufferSize = size
         self.cursor = cursor
         if self.controlEnabled != controlEnabled {
@@ -402,6 +426,101 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
         imageView
+    }
+
+    // MARK: - Presentation (display link)
+
+    /// Called once, from `makeUIView`.
+    func attach(renderer: VNCFramebufferRenderer) {
+        self.renderer = renderer
+        metalView.configure(device: renderer.metal?.device)
+        renderer.setFrameReadyHandler(Self.wakeHandler(for: self))
+        // A still remote screen sends nothing: show the frame already copied.
+        renderer.requestRedisplay()
+    }
+
+    /// A frame became ready while the link idled: wake it (one hop per wake,
+    /// not per frame). Built nonisolated: the renderer calls it on the SDK's
+    /// receive task.
+    private nonisolated static func wakeHandler(for canvas: VNCCanvasScrollView) -> () -> Void {
+        { [weak canvas] in
+            Task { @MainActor in canvas?.resumeDisplayLink() }
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            isInBackground = UIApplication.shared.applicationState == .background
+            resumeDisplayLink()
+        } else {
+            // Off screen (the Monitor was dismissed): no ticks, and the run
+            // loop's reference to the link goes.
+            displayLink?.invalidate()
+            displayLink = nil
+        }
+    }
+
+    @objc private func appDidEnterBackground() {
+        isInBackground = true
+        displayLink?.isPaused = true
+    }
+
+    @objc private func appWillEnterForeground() {
+        isInBackground = false
+        resumeDisplayLink()
+    }
+
+    /// Runs the link if the Monitor is on screen and the app in front.
+    private func resumeDisplayLink() {
+        guard window != nil, !isInBackground, renderer != nil else { return }
+        if displayLink == nil {
+            // The proxy holds this view weakly: the run loop retains the link
+            // and the link its target, which must not keep the view alive.
+            let link = CADisplayLink(target: VNCDisplayLinkProxy(self), selector: #selector(VNCDisplayLinkProxy.tick(_:)))
+            // VNC servers rarely exceed 60 updates a second; 120 Hz would
+            // only burn battery.
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            // Common modes: keep presenting while a pinch or pan tracks.
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+        lastActiveTick = CACurrentMediaTime()
+        displayLink?.isPaused = false
+    }
+
+    /// Whether the display link exists and is ticking (tests).
+    var isDisplayLinkRunning: Bool {
+        displayLink.map { !$0.isPaused } ?? false
+    }
+
+    /// One display-link tick (`timestamp`: the link's, in media time).
+    func presentFrame(at timestamp: CFTimeInterval) {
+        guard let renderer else { return }
+        switch renderer.present(in: metalView.metalLayer) {
+        case .presented(let size):
+            lastActiveTick = timestamp
+            if metalView.isHidden || imageView.layer.contents != nil {
+                imageView.layer.contents = nil
+                metalView.isHidden = false
+            }
+            if size != presentedContentSize {
+                presentedContentSize = size
+                layoutMetalView()
+            }
+        case .image(let image):
+            lastActiveTick = timestamp
+            metalView.isHidden = true
+            imageView.layer.contents = image
+        case .busy:
+            lastActiveTick = timestamp
+        case .nothingNew:
+            // Nothing for a while (a still remote screen): stop ticking until
+            // the renderer has a frame again.
+            if timestamp - lastActiveTick > Self.idleInterval, renderer.consumerWillIdle() {
+                displayLink?.isPaused = true
+            }
+        }
     }
 
     // MARK: - Control gestures
@@ -528,5 +647,52 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         )
         cursorLayer.isHidden = false
         CATransaction.commit()
+    }
+}
+
+/// A view backed by a `CAMetalLayer`, into which the renderer blits each
+/// frame. Core Animation scales it to the view's frame; the drawable is the
+/// framebuffer's full pixel size.
+final class VNCMetalLayerView: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+
+    // swiftlint:disable:next force_cast
+    var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+
+    func configure(device: MTLDevice?) {
+        let layer = metalLayer
+        layer.device = device
+        layer.pixelFormat = .bgra8Unorm
+        // The drawable is a blit destination, not only a render target.
+        layer.framebufferOnly = false
+        layer.maximumDrawableCount = 2
+        layer.presentsWithTransaction = false
+        // The framebuffer is untagged DeviceRGB, which iOS treats as sRGB
+        // (as the old CGImage layer contents were): colour-match it.
+        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        // Linear, not trilinear: trilinear would need a mip chain of every
+        // (large) frame.
+        layer.minificationFilter = .linear
+        layer.magnificationFilter = .linear
+    }
+}
+
+/// `CADisplayLink` target that holds the canvas weakly (the link retains its
+/// target, and the run loop the link). Invalidates the link if the canvas is
+/// gone without having done it.
+@MainActor
+private final class VNCDisplayLinkProxy: NSObject {
+    private weak var canvas: VNCCanvasScrollView?
+
+    init(_ canvas: VNCCanvasScrollView) {
+        self.canvas = canvas
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard let canvas else {
+            link.invalidate()
+            return
+        }
+        canvas.presentFrame(at: link.timestamp)
     }
 }

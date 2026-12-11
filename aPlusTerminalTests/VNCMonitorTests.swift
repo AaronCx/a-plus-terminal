@@ -39,8 +39,8 @@ private final class MockVNCConnection: VNCConnecting {
         delegate?.vncConnection(self, credentialFor: type, completion: completion)
     }
 
-    func emitFrame(_ image: CGImage, size: CGSize) {
-        delegate?.vncConnection(self, didUpdateFrame: image, size: size)
+    func emitFramebufferSize(_ size: CGSize) {
+        delegate?.vncConnection(self, didChangeFramebufferSize: size)
     }
 
     func emitCursorShape(_ shape: CGImage?, hotspot: CGPoint) {
@@ -193,16 +193,60 @@ final class VNCMonitorSessionTests: XCTestCase {
         XCTAssertEqual(session.state, .closed, "events after close never resurrect the session")
     }
 
-    func testFrameUpdatesStoreImageAndFirePipInvalidate() throws {
-        let session = try makeSession()
+    /// The new contract (Metal presentation): frames go to the renderer, not
+    /// through the session. The session learns the framebuffer's size from
+    /// the connection, and `lastFrame` (PiP's) is refreshed only while PiP is
+    /// bound: at once when it binds, then by the renderer at most every
+    /// 0.2 s, each refresh firing `pipInvalidate` once.
+    func testFrameUpdatesStoreImageAndFirePipInvalidate() async throws {
+        let clock = RendererTestClock()
+        var trailingPasses: [() -> Void] = []
+        let renderer = VNCFramebufferRenderer(clock: { clock.now }, scheduleAfter: { _, work in trailingPasses.append(work) })
+        let session = VNCMonitorSession(server: try makeSession().server, passwords: passwords,
+                                        makeConnection: factory.make, framebufferRenderer: renderer)
         session.connect()
         factory.latest.emit(.connected)
+        factory.latest.emitFramebufferSize(CGSize(width: 4, height: 4))
+        XCTAssertEqual(session.framebufferSize, CGSize(width: 4, height: 4))
+
+        // The connection feeds the renderer (as the adapter does).
+        let feed = VNCRendererFeed(renderer: renderer, width: 4, height: 4)
+        feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
+        feed.endMessage()
+        try await Task.sleep(nanoseconds: 5_000_000)
+        XCTAssertNil(session.lastFrame, "no PiP: no snapshot is rendered at all")
+
         var invalidations = 0
         session.pipInvalidate = { invalidations += 1 }
-        factory.latest.emitFrame(testImage(), size: CGSize(width: 4, height: 4))
-        XCTAssertNotNil(session.lastFrame)
-        XCTAssertEqual(session.framebufferSize, CGSize(width: 4, height: 4))
+        let bound = try XCTUnwrap(session.lastFrame, "binding PiP renders the current frame at once")
+        XCTAssertEqual(bound.width, 4)
+        XCTAssertEqual(invalidations, 0, "the pop-out renders right after binding; no extra invalidation")
+
+        clock.now += 0.1
+        feed.write(feed.full, pattern: rendererTestPattern(seed: 2))
+        feed.endMessage()
+        try await Task.sleep(nanoseconds: 5_000_000)
+        XCTAssertTrue(session.lastFrame === bound, "inside 0.2 s of the last snapshot: not yet")
+        XCTAssertEqual(trailingPasses.count, 1, "but owed, by a trailing pass")
+
+        clock.now += 0.15
+        trailingPasses.removeFirst()()
+        try await Task.sleep(nanoseconds: 5_000_000)
+        XCTAssertFalse(session.lastFrame === bound, "the trailing pass refreshed it")
         XCTAssertEqual(invalidations, 1)
+
+        clock.now += 0.25
+        feed.write(feed.full, pattern: rendererTestPattern(seed: 3))
+        feed.endMessage()
+        try await Task.sleep(nanoseconds: 5_000_000)
+        XCTAssertEqual(invalidations, 2, "past the window an update refreshes it directly")
+
+        session.pipInvalidate = nil
+        clock.now += 1
+        feed.write(feed.full, pattern: rendererTestPattern(seed: 4))
+        feed.endMessage()
+        try await Task.sleep(nanoseconds: 5_000_000)
+        XCTAssertEqual(invalidations, 2, "unbound: no more snapshots")
     }
 }
 
@@ -564,7 +608,7 @@ final class VNCControlModeTests: XCTestCase {
         let session = VNCMonitorSession(server: server, passwords: passwords, makeConnection: factory.make)
         session.connect()
         factory.latest.emit(.connected)
-        factory.latest.emitFrame(testImage(), size: CGSize(width: 1920, height: 1080))
+        factory.latest.emitFramebufferSize(CGSize(width: 1920, height: 1080))
         return session
     }
 
@@ -624,37 +668,65 @@ final class VNCControlModeTests: XCTestCase {
     }
 }
 
-/// Frame pacing with a trailing edge (build-31 lag fix): bursts suppress to
-/// one emit per window plus ONE trailing re-emit, so the last frame of a
-/// burst always lands.
+/// Frame pacing with a trailing edge (build-31 lag fix), now pacing the
+/// Monitor's PiP snapshots: bursts suppress to one emit per window plus ONE
+/// trailing pass, so the last frame of a burst always lands. On an injected
+/// clock, so nothing sleeps.
 final class VNCFrameThrottleTests: XCTestCase {
     func testBurstEmitsLeadingThenSchedulesExactlyOneTrailing() {
-        let throttle = VNCFrameThrottle(minInterval: 10)
+        var now: TimeInterval = 50
+        let throttle = VNCFrameThrottle(minInterval: 10, clock: { now })
         XCTAssertEqual(throttle.decide(force: false), .emit, "first frame emits immediately")
-        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailing: true),
-                       "first suppression schedules the trailing re-emit")
-        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailing: false),
+        now += 4
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: 6),
+                       "first suppression schedules the trailing pass for the end of the window")
+        now += 1
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: nil),
                        "later suppressions in the same window schedule nothing")
     }
 
-    func testTrailingGateEmitsAfterWindowAndIsRedundantAfterFreshEmit() async throws {
-        let throttle = VNCFrameThrottle(minInterval: 0.05)
+    func testTrailingGateEmitsAfterWindowAndIsRedundantAfterFreshEmit() {
+        var now: TimeInterval = 50
+        let throttle = VNCFrameThrottle(minInterval: 0.25, clock: { now })
         XCTAssertEqual(throttle.decide(force: false), .emit)
-        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailing: true))
-        try await Task.sleep(for: .milliseconds(80))
-        XCTAssertTrue(throttle.trailingGate(), "past the window, the trailing pass emits")
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: 0.25))
+        now += 0.25
+        XCTAssertEqual(throttle.trailingGate(), .emit, "past the window, the trailing pass emits")
 
-        // A regular emit right before the trailing fire makes it redundant.
-        try await Task.sleep(for: .milliseconds(80))
+        // A regular emit after the suppression makes the trailing pass redundant.
+        now += 0.5
         XCTAssertEqual(throttle.decide(force: false), .emit)
-        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailing: true))
-        XCTAssertFalse(throttle.trailingGate(), "inside the window after an emit, trailing skips")
+        now += 0.125
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: 0.125))
+        now += 0.25
+        XCTAssertEqual(throttle.decide(force: false), .emit)
+        XCTAssertEqual(throttle.trailingGate(), .skip, "nothing was suppressed since the last emit")
+
+        // But a frame suppressed AFTER that emit is owed: the pass, scheduled
+        // for the old window, retries instead of dropping it (the old
+        // throttle lost that frame until the next one came).
+        now += 0.5
+        XCTAssertEqual(throttle.decide(force: false), .emit)
+        now += 0.125
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: 0.125))
+        now += 0.125
+        XCTAssertEqual(throttle.decide(force: false), .emit)
+        now += 0.0625
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: nil))
+        XCTAssertEqual(throttle.trailingGate(), .retry(after: 0.1875))
+        now += 0.1875
+        XCTAssertEqual(throttle.trailingGate(), .emit)
     }
 
     func testForceBypassesTheWindow() {
-        let throttle = VNCFrameThrottle(minInterval: 10)
+        var now: TimeInterval = 50
+        let throttle = VNCFrameThrottle(minInterval: 10, clock: { now })
         XCTAssertEqual(throttle.decide(force: false), .emit)
-        XCTAssertEqual(throttle.decide(force: true), .emit, "framebuffer create/resize always emits")
+        now += 1
+        XCTAssertEqual(throttle.decide(force: true), .emit, "an explicit request (PiP just bound) always emits")
+        now += 9.5
+        XCTAssertEqual(throttle.decide(force: false), .suppressed(scheduleTrailingAfter: 0.5),
+                       "and counts as an emit for the window")
     }
 }
 
@@ -826,7 +898,7 @@ final class VNCCursorBridgeTests: XCTestCase {
         session.cursorBridge = bridge
         session.connect()
         factory.latest.emit(.connected)
-        factory.latest.emitFrame(testImage(), size: CGSize(width: 1920, height: 1080))
+        factory.latest.emitFramebufferSize(CGSize(width: 1920, height: 1080))
         try await Task.sleep(for: .milliseconds(100))
 
         feed.yield("100,200,1920,1080")
@@ -843,7 +915,7 @@ final class VNCCursorBridgeTests: XCTestCase {
         let session = VNCMonitorSession(server: server, passwords: passwords, makeConnection: factory.make)
         session.connect()
         factory.latest.emit(.connected)
-        factory.latest.emitFrame(testImage(), size: CGSize(width: 1920, height: 1080))
+        factory.latest.emitFramebufferSize(CGSize(width: 1920, height: 1080))
 
         session.setControlEnabled(true)
         session.sendTap(at: CGPoint(x: 500, y: 500))

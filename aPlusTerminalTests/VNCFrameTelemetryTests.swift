@@ -642,29 +642,37 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
 
     /// The adapter as it is in the app, except that it never connects: it is
     /// made the delegate of an SDK connection the test drives with scripted
-    /// bytes, and its hook is installed there.
+    /// bytes, and its per-message handler is installed there. It has the
+    /// session's two hand-overs: the collector and a renderer that reports to
+    /// it.
     private func makeAdapter(feeding telemetry: VNCFrameTelemetry) throws
         -> (adapter: RoyalVNCConnectionAdapter, sdk: VNCConnection, framebuffer: VNCFramebuffer) {
         let server = Server(name: "studio", host: "example.invalid", username: "", kind: .vncMonitor,
                             vncAuthMethod: VNCAuthMethod.none)
-        // No frame pacing: every rectangle callback renders, and no trailing
-        // render is left scheduled when the test ends.
-        let adapter = RoyalVNCConnectionAdapter(server: server, minFrameInterval: 0)
+        let adapter = RoyalVNCConnectionAdapter(server: server)
         adapter.frameTelemetry = telemetry
+        let renderer = VNCFramebufferRenderer()
+        renderer.frameTelemetry = telemetry
+        adapter.framebufferRenderer = renderer
         let sdk = VNCFramebufferUpdateFixture.makeConnection()
         // The framebuffer first: creating it notifies the delegate of a
         // resize, which in the app only ever happens inside a message.
         let framebuffer = try VNCFramebufferUpdateFixture.makeFramebuffer(for: sdk)
         sdk.delegate = adapter
-        adapter.installFrameTelemetryHook(on: sdk)
+        adapter.installFramebufferUpdateHandler(on: sdk)
+        // As the handshake does (and untimed, like it): the renderer learns
+        // the framebuffer, so the rectangle callbacks do their real work.
+        adapter.connection(sdk, didCreateFramebuffer: framebuffer)
         return (adapter, sdk, framebuffer)
     }
 
     /// The real adapter as the SDK's delegate, and one scripted message
     /// through the SDK's own receive step on a socket that stalls: the stall
     /// arrives as read wait, the adapter's own work in the per-rectangle
-    /// callbacks (the frame render) is timed, and neither is counted as
-    /// decoding. Real clocks, so the stall is long and the margins wide.
+    /// callbacks (collecting dirty rectangles for the renderer) is timed, and
+    /// neither is counted as decoding. The renderer's copy, which runs after
+    /// the SDK stopped the message's clock, is recorded as present wait. Real
+    /// clocks, so the stall is long and the margins wide.
     func testAdapterKeepsItsRenderAndASocketStallOutOfDecodeTime() async throws {
         let stall: TimeInterval = 0.2
         let telemetry = VNCFrameTelemetry()
@@ -692,6 +700,10 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         XCTAssertLessThan(totals.decodeSeconds, stall / 2, "neither the stall nor the callbacks count as decoding")
         XCTAssertEqual(totals.decodeSeconds + totals.readWaitSeconds + totals.callbackSeconds, totals.updateSeconds,
                        accuracy: 1e-6, "the three parts make up the message's total")
+        if VNCMetalContext.shared != nil {
+            XCTAssertGreaterThan(report.snapshot.presentWaitMaxMs, 0,
+                                 "the copy into the presentation texture is recorded as present wait")
+        }
     }
 
     /// Every delegate callback the SDK can make while it processes a message
@@ -713,8 +725,13 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         let none = try await callbackSeconds { _, _, _ in }
         XCTAssertEqual(none, 0, "a message that causes no callback has no callback time")
 
+        // A rectangle callback only adds to the renderer's dirty region now,
+        // well under a microsecond: a hundred of them, so their sum is
+        // clearly above the clock's resolution.
         let rectangle = try await callbackSeconds { adapter, sdk, framebuffer in
-            adapter.connection(sdk, didUpdateFramebuffer: framebuffer, x: 0, y: 0, width: 2, height: 2)
+            for _ in 0..<100 {
+                adapter.connection(sdk, didUpdateFramebuffer: framebuffer, x: 0, y: 0, width: 2, height: 2)
+            }
         }
         XCTAssertGreaterThan(rectangle, 0, "a rectangle update")
 
@@ -741,35 +758,43 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         XCTAssertEqual(creation, 0, "framebuffer creation is not part of any message")
     }
 
-    func testCanvasCountsEachNewImageOnce() {
-        func image() -> CGImage {
-            let context = CGContext(
-                data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
-            )!
-            return context.makeImage()!
+    /// A frame counts as presented when a display-link tick puts a newly
+    /// copied frame on the layer: ticks without a new frame, and the SwiftUI
+    /// updates that carry only the cursor and Control mode, do not count.
+    func testCanvasCountsEachNewImageOnce() throws {
+        guard let metal = VNCMetalContext.shared else {
+            throw XCTSkip("no Metal device in this simulator: MTLCreateSystemDefaultDevice() returned nil")
         }
         let telemetry = VNCFrameTelemetry()
-        let canvas = VNCCanvasScrollView()
-        canvas.frameTelemetry = telemetry
-        let size = CGSize(width: 2, height: 2)
+        let renderer = VNCFramebufferRenderer(metal: metal)
+        renderer.frameTelemetry = telemetry
+        let feed = VNCRendererFeed(renderer: renderer, width: 8, height: 8)
+        let canvas = VNCCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 200))
+        canvas.attach(renderer: renderer)
+        let size = CGSize(width: 8, height: 8)
         let noCursor = VNCCanvasScrollView.CursorState(shape: nil, hotspot: .zero, position: nil)
         let movedCursor = VNCCanvasScrollView.CursorState(shape: nil, hotspot: .zero, position: CGPoint(x: 1, y: 1))
 
-        canvas.display(frame: nil, size: .zero, cursor: noCursor, controlEnabled: false)
-        XCTAssertEqual(telemetry.totals().framesPresented, 0, "no image, no frame")
+        canvas.display(size: .zero, cursor: noCursor, controlEnabled: false)
+        canvas.presentFrame(at: 1)
+        XCTAssertEqual(telemetry.totals().framesPresented, 0, "nothing copied, no frame")
 
-        let first = image()
-        canvas.display(frame: first, size: size, cursor: noCursor, controlEnabled: false)
+        feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
+        feed.endMessage()
+        canvas.display(size: size, cursor: noCursor, controlEnabled: false)
+        canvas.presentFrame(at: 2)
         XCTAssertEqual(telemetry.totals().framesPresented, 1)
 
-        // SwiftUI calls display again for cursor and Control-mode changes,
-        // with the image it already has: not a new frame.
-        canvas.display(frame: first, size: size, cursor: movedCursor, controlEnabled: true)
+        // SwiftUI updates for the cursor and Control mode, and more ticks
+        // with no new frame: not a new frame.
+        canvas.display(size: size, cursor: movedCursor, controlEnabled: true)
+        canvas.presentFrame(at: 2.016)
+        canvas.presentFrame(at: 2.033)
         XCTAssertEqual(telemetry.totals().framesPresented, 1)
 
-        canvas.display(frame: image(), size: size, cursor: movedCursor, controlEnabled: true)
+        feed.write(VNCPixelRect(x: 0, y: 0, width: 2, height: 2), pattern: rendererTestPattern(seed: 2))
+        feed.endMessage()
+        canvas.presentFrame(at: 2.05)
         XCTAssertEqual(telemetry.totals().framesPresented, 2)
     }
 }
