@@ -363,6 +363,9 @@ final class VNCMonitorSession: Identifiable, Hashable {
         // Handed over before connect(): that is when the adapter installs the
         // SDK hook, which cannot be changed once the connection is running.
         frameTelemetry.reset()
+        // The preset this connection was built with, so a perf log says
+        // which one ran.
+        frameTelemetry.recordQuality(server.effectiveVNCQuality)
         (fresh as? VNCFrameTelemetryFeeding)?.frameTelemetry = frameTelemetry
         #endif
         connection = fresh

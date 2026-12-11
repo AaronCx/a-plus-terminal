@@ -215,6 +215,8 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         var totals = Totals()
         var framebufferWidth = 0
         var framebufferHeight = 0
+        /// The Quality preset the session's current connection was built with.
+        var quality = VNCQuality.balanced
     }
 
     private let lock = NSLock()
@@ -222,6 +224,7 @@ final class VNCFrameTelemetry: @unchecked Sendable {
     private var core: Core
     private var framebufferWidth = 0
     private var framebufferHeight = 0
+    private var quality = VNCQuality.balanced
 
     /// `clock` is read under the collector's lock, so it must not call back
     /// into the collector. The default is system uptime (monotonic).
@@ -264,6 +267,14 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         framebufferHeight = height
     }
 
+    /// The Quality preset of the connection being measured. Not cleared by
+    /// `reset()`: the session records it after each reset.
+    func recordQuality(_ quality: VNCQuality) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.quality = quality
+    }
+
     func snapshot() -> Snapshot {
         lock.lock()
         defer { lock.unlock() }
@@ -281,7 +292,8 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         defer { lock.unlock() }
         let now = clock()
         return Report(snapshot: core.snapshot(at: now), totals: core.totals(at: now),
-                      framebufferWidth: framebufferWidth, framebufferHeight: framebufferHeight)
+                      framebufferWidth: framebufferWidth, framebufferHeight: framebufferHeight,
+                      quality: quality)
     }
 
     /// Empties the window and zeroes the totals; elapsed time restarts.
@@ -390,7 +402,7 @@ extension VNCFrameTelemetry.Report {
         if snapshot.presentWaitMaxMs > 0 {
             lines.append(String(format: "present wait %.2f ms (max %.2f)", snapshot.presentWaitMeanMs, snapshot.presentWaitMaxMs))
         }
-        lines.append("\(framebufferWidth)x\(framebufferHeight)")
+        lines.append("\(framebufferWidth)x\(framebufferHeight)  \(quality.rawValue)")
         return lines
     }
 
@@ -427,6 +439,7 @@ extension VNCFrameTelemetry.Report {
         let encodings: [String: Int]
         let fbWidth: Int
         let fbHeight: Int
+        let quality: String
         let totalUpdates: Int
         let totalRects: Int
         let totalFrames: Int
@@ -459,6 +472,7 @@ extension VNCFrameTelemetry.Report {
             encodings = VNCFrameTelemetry.namedHistogram(snapshot.encodings)
             fbWidth = report.framebufferWidth
             fbHeight = report.framebufferHeight
+            quality = report.quality.rawValue
             totalUpdates = totals.updates
             totalRects = totals.rectangles
             totalFrames = totals.framesPresented

@@ -42,6 +42,9 @@ import XCTest
 ///     -destination 'platform=iOS Simulator,id=<udid>' \
 ///     APLUSTERMINAL_LIVE_QA=1 APLUSTERMINAL_VNC_PERF_SECONDS=24 \
 ///     APLUSTERMINAL_TEST_VNC_SERVER='{"name":"perf","host":"127.0.0.1","port":5901,"username":""}'
+/// Add `"quality":"sharp"` (or `"balanced"`, `"fast"`) to the seed to run the
+/// monitor at that Quality preset; omitted, it runs Balanced. Each sample's
+/// `quality` key says which preset ran.
 /// Every sample is printed as a `VNCPERF: {…}` line: grep the xcodebuild log
 /// for it. The whole series is also attached as `vnc-perf` (JSON), with one
 /// screenshot.

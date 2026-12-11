@@ -345,6 +345,7 @@ final class VNCFrameTelemetryTests: XCTestCase {
         let clock = ManualClock()
         let telemetry = VNCFrameTelemetry(clock: { clock.now })
         telemetry.recordFramebufferSize(width: 2560, height: 1440)
+        telemetry.recordQuality(.sharp)
         telemetry.recordUpdate(rectangleEncodings: [16], decode: 0.002, byteCount: 100)
         telemetry.recordPresentedFrame()
         telemetry.recordPresentWait(seconds: 0.0004)
@@ -366,6 +367,7 @@ final class VNCFrameTelemetryTests: XCTestCase {
         XCTAssertEqual(report.totals.elapsedSeconds, 0.5, accuracy: 1e-9)
         XCTAssertEqual(report.framebufferWidth, 2560)
         XCTAssertEqual(report.framebufferHeight, 1440)
+        XCTAssertEqual(report.quality, .sharp, "the quality is the connection's, not the window's")
     }
 
     func testCallbackTimerAddsUpItsCallbacksAndStartsOverWhenTaken() {
@@ -449,6 +451,7 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
         report.totals.encodings = [7: 2_900, 1: 200]
         report.framebufferWidth = 1920
         report.framebufferHeight = 1080
+        report.quality = .fast
         return report
     }
 
@@ -461,7 +464,7 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
             "presented 14.9 fps",
             "1.84 MB/s  tight",
             "present wait 0.42 ms (max 1.20)",
-            "1920x1080",
+            "1920x1080  fast",
         ])
 
         // The present-wait line is only there once the renderer reports a wait.
@@ -473,7 +476,7 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
             "wait 12.0 ms  app 6.2 ms",
             "presented 14.9 fps",
             "1.84 MB/s  tight",
-            "1920x1080",
+            "1920x1080  fast",
         ])
 
         XCTAssertEqual(VNCFrameTelemetry.Report().lines, [
@@ -482,7 +485,7 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
             "wait 0.0 ms  app 0.0 ms",
             "presented 0.0 fps",
             "0 B/s  none",
-            "0x0",
+            "0x0  balanced",
         ])
     }
 
@@ -520,9 +523,10 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
             XCTAssertEqual(value, expected, accuracy: 1e-9, key)
         }
         XCTAssertEqual(object["encoding"] as? String, "tight")
+        XCTAssertEqual(object["quality"] as? String, "fast", "the preset that ran")
         XCTAssertEqual(object["encodings"] as? [String: Int], ["tight": 120, "copyRect": 11])
         XCTAssertEqual(object["totalEncodings"] as? [String: Int], ["tight": 2_900, "copyRect": 200])
-        XCTAssertEqual(Set(object.keys), Set(numbers.keys).union(["encoding", "encodings", "totalEncodings"]),
+        XCTAssertEqual(Set(object.keys), Set(numbers.keys).union(["encoding", "encodings", "totalEncodings", "quality"]),
                        "every key is accounted for above")
         // Whole numbers of things are written as integers.
         for key in ["bytesPerSec", "fbWidth", "fbHeight", "totalUpdates", "totalRects", "totalFrames", "totalBytes"] {
@@ -536,6 +540,7 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
             XCTAssertEqual((idle[key] as? NSNumber)?.doubleValue, 0, key)
         }
         XCTAssertEqual(idle["encoding"] as? String, "none")
+        XCTAssertEqual(idle["quality"] as? String, "balanced")
         XCTAssertEqual(idle["encodings"] as? [String: Int], [:])
     }
 }
@@ -596,6 +601,32 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         XCTAssertTrue(created[1].telemetryAtConnect === session.frameTelemetry)
         XCTAssertEqual(created[1].totalsAtConnect?.updates, 0)
         XCTAssertEqual(created[1].totalsAtConnect?.framesPresented, 0)
+    }
+
+    /// The overlay's `quality` is the preset of the connection that is
+    /// running: recorded for every connection the session opens, including
+    /// the one a Quality change opens.
+    func testSessionRecordsEachConnectionsQuality() {
+        var server = Server(name: "studio", host: "h", username: "", kind: .vncMonitor,
+                            vncAuthMethod: VNCAuthMethod.none, vncQuality: .sharp)
+        var created: [TelemetryFeedingConnection] = []
+        let session = VNCMonitorSession(
+            server: server,
+            passwords: PasswordStore(secrets: InMemorySecretStore()),
+            makeConnection: { _ in
+                let connection = TelemetryFeedingConnection()
+                created.append(connection)
+                return connection
+            }
+        )
+        session.connect()
+        XCTAssertEqual(session.frameTelemetry.report().quality, .sharp)
+
+        created[0].delegate?.vncConnection(created[0], didChangeState: .connected)
+        server.vncQuality = .fast
+        session.reconnect(applying: server)
+        XCTAssertEqual(created.count, 2)
+        XCTAssertEqual(session.frameTelemetry.report().quality, .fast)
     }
 
     /// The adapter's handler for the SDK's per-message hook, with a callback
