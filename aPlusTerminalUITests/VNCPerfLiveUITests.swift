@@ -8,6 +8,29 @@ import XCTest
 /// numbers come from the overlay's accessibility value, which is one line of
 /// JSON, not from its display text.
 ///
+/// That launch variable changes a setting that persists: after this test the
+/// overlay stays switched on in this simulator's copy of the app, for manual
+/// launches too, until it is switched off in Settings or a launch passes
+/// `APLUSTERMINAL_TEST_VNC_TELEMETRY=0`. `VNCScreenshotUITests` passes exactly
+/// that, so a Monitor screenshot taken after a perf run does not show the
+/// overlay.
+///
+/// What the time keys in each sample mean, per FramebufferUpdate message
+/// (`…MeanMs` and `decodeMaxMs` cover the last second, `total…Sec` the whole
+/// connection, so two samples' totals give an average over a run):
+///   - `updateMeanMs`, `totalUpdateSec`: the whole message as the SDK times
+///     it, from starting to read it to the end of its last delegate callback.
+///     It is the sum of the three below.
+///   - `readWaitMeanMs`, `totalReadWaitSec`: waiting on the socket for the
+///     message's bytes. It is the time inside the SDK's reads: the wait for
+///     data to arrive plus the cost of the read calls themselves.
+///   - `callbackMeanMs`, `totalCallbackSec`: the app's own work in the SDK's
+///     delegate callbacks, which run on the receive task. With the CoreImage
+///     renderer this is the full-frame render.
+///   - `decodeMeanMs`, `decodeMaxMs`, `totalDecodeSec`: what is left, which is
+///     the SDK decoding the rectangles. This is the "decode time per update"
+///     of the perf table.
+///
 /// This test only samples. Whatever should be on screen while it does (a
 /// scrolling page, a window being dragged) has to be driven on the VNC host by
 /// the caller, for the whole sampling window.

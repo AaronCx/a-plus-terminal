@@ -199,9 +199,16 @@ enum TestSeed {
         // VNC perf live QA (VNCPerfLiveUITests): the Monitor telemetry
         // overlay is a beta-only Diagnostics toggle; the harness reads its
         // numbers from the overlay, so it has to be on from launch.
-        if env["APLUSTERMINAL_TEST_VNC_TELEMETRY"] == "1", let settings {
-            settings.vncTelemetryOverlay = true
-            print("TESTSEED: monitor telemetry overlay enabled")
+        //
+        // Two-way on purpose: the setting persists, and the simulator's app
+        // container outlives a test run. "1" switches the overlay on, any
+        // other value switches it off, so a launch that must not show it
+        // (VNCScreenshotUITests, the App Store capture of the Monitor) passes
+        // "0" and is not at the mercy of an earlier perf run. A launch that
+        // does not set the variable leaves the user's setting alone.
+        if let flag = env["APLUSTERMINAL_TEST_VNC_TELEMETRY"], let settings {
+            settings.vncTelemetryOverlay = (flag == "1")
+            print("TESTSEED: monitor telemetry overlay \(flag == "1" ? "enabled" : "disabled")")
         }
         #endif
         guard let json = env["APLUSTERMINAL_TEST_SERVER"],
