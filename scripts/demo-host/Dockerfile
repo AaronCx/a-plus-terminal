@@ -27,10 +27,13 @@ COPY <<'EOF' /etc/ssh/sshd_config.d/00-demo-host.conf
 Port 2222
 AllowUsers demo
 PermitRootLogin no
-# The Release app logs in with a password; a key would need importing on the phone.
+# The Release app on the phone logs in with a password. The simulator capture
+# logs in with a key, which exists only when serve.sh --authorized-key put it
+# there; with no key installed, key login has nothing to match.
 PasswordAuthentication yes
 PermitEmptyPasswords no
-PubkeyAuthentication no
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
 KbdInteractiveAuthentication no
 UsePAM no
 MaxAuthTries 4

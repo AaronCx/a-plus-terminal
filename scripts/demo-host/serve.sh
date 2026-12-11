@@ -3,11 +3,15 @@
 # on this Mac. README.md next to this file has the why.
 #
 #   scripts/demo-host/serve.sh start --bind <ip> [--port 2222] [--name aplus-demo-host]
+#                                    [--authorized-key <file.pub>]
 #   scripts/demo-host/serve.sh stop | status | logs
 #
 # start publishes the container's sshd on ONE address of this Mac, never on
 # every interface, makes a password for user `demo`, and keeps it only in a
-# chmod-600 file outside the repo. A later start keeps the container that is
+# chmod-600 file outside the repo. --authorized-key also lets `demo` log in
+# with that public key (the simulator capture's test seed logs in with a key);
+# a start without it removes any key an earlier start put there, so the
+# container always matches the last start. A later start keeps the container that is
 # there when nothing about it changed (starting it again if it had stopped);
 # otherwise it replaces it, and says so, because the password and host key
 # change. stop removes the container and the password file.
@@ -29,6 +33,7 @@ die() {
 usage() {
   cat >&2 <<'EOF'
 usage: serve.sh start --bind <ip> [--port 2222] [--name aplus-demo-host]
+                      [--authorized-key <file.pub>]
        serve.sh stop | status | logs
 EOF
   exit 2
@@ -132,6 +137,28 @@ set_password() { # $1 = container
   printf 'demo:%s\n' "$password" | docker exec -i "$1" chpasswd
 }
 
+# Checks that $1 holds exactly one OpenSSH public key line and nothing else,
+# so a private key or a stray file can never be copied into the container.
+check_public_key() {
+  local lines
+  [ -f "$1" ] && [ -r "$1" ] || die "--authorized-key: cannot read $1"
+  ! grep -q 'PRIVATE KEY' "$1" || die "--authorized-key: $1 is a private key; pass the .pub file"
+  lines="$(grep -c . "$1" || true)"
+  [ "$lines" -eq 1 ] || die "--authorized-key: $1 must hold exactly one public key line"
+  grep -Eq '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+=*( [^[:cntrl:]]*)?$' "$1" ||
+    die "--authorized-key: $1 is not an OpenSSH public key line"
+}
+
+# Makes `demo`'s authorized keys exactly the key in $2, or none when $2 is
+# empty. The key goes in on stdin, as `demo`, with owner-only permissions.
+set_authorized_key() { # $1 = container, $2 = public key file or ""
+  if [ -n "$2" ]; then
+    docker exec -i -u demo "$1" sh -c 'umask 077 && mkdir -p "$HOME/.ssh" && cat >"$HOME/.ssh/authorized_keys"' <"$2"
+  else
+    docker exec -u demo "$1" rm -f /home/demo/.ssh/authorized_keys
+  fi
+}
+
 # True when an SSH server greets us on $1:$2. A bare connect is not enough:
 # Docker's port proxy accepts before sshd is up.
 banner() (
@@ -141,16 +168,17 @@ banner() (
 ) 2>/dev/null
 
 cmd_start() {
-  local bind="" port=2222 name="aplus-demo-host" id image_id tries
-  local keep="" others="" stopped="" renamed="" put_back how note
+  local bind="" port=2222 name="aplus-demo-host" key="" id image_id tries
+  local keep="" others="" stopped="" renamed="" put_back how note key_note
   while [ $# -gt 0 ]; do
     case $1 in
-      --bind | --port | --name)
+      --bind | --port | --name | --authorized-key)
         [ $# -ge 2 ] || usage
         case $1 in
           --bind) bind=$2 ;;
           --port) port=$2 ;;
           --name) name=$2 ;;
+          --authorized-key) key=$2 ;;
         esac
         shift 2
         ;;
@@ -165,6 +193,7 @@ cmd_start() {
     die "--port takes a number from 1 to 65535"
   port=$((10#$port))
   [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "--name takes letters, digits, '_', '.' and '-'"
+  [ -z "$key" ] || check_public_key "$key"
 
   need_docker
   if docker container inspect "$name" >/dev/null 2>&1 &&
@@ -253,6 +282,14 @@ On the phone, enter the new password and accept the changed host key."
   # A rebuild leaves the previous image untagged; drop those (ours only).
   docker image prune -f --filter "label=$label.context" >/dev/null || true
 
+  set_authorized_key "$name" "$key" ||
+    die "could not set the authorized key in the container; see: serve.sh logs"
+  if [ -n "$key" ]; then
+    key_note="Key login: $key is the one key authorized for demo."
+  else
+    key_note="Key login: off (no --authorized-key)."
+  fi
+
   tries=0
   until banner "$bind" "$port"; do
     tries=$((tries + 1))
@@ -270,6 +307,7 @@ On the phone, add a server:
   Port      $port
   Username  demo
   Method    Password: the one line in $password_file
+$key_note
 
 Each login lands in tmux: window 1 is the agent, window 2 the build log.
 When the sitting is over: scripts/demo-host/serve.sh stop

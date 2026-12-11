@@ -61,6 +61,22 @@ Mac), `start` puts the previous container back as it was and says so.
 `stop` removes the container and deletes the password file. Run it when the
 sitting is over.
 
+### For the simulator capture: key login
+
+The simulator capture's test seed logs in with a key, not a password. Give
+`start` the public half of that key:
+
+```sh
+scripts/demo-host/serve.sh start --bind 127.0.0.1 --authorized-key <file.pub>
+```
+
+The simulator shares the Mac's network, so `127.0.0.1` reaches the host and
+nothing is published beyond this Mac. `start` checks that the file holds
+exactly one OpenSSH public key line, and refuses a private key. The key becomes
+the only one `demo` accepts. A `start` without `--authorized-key` removes it,
+so the host always matches the last `start`. Password login stays on either
+way.
+
 ## What the phone sees
 
 Every SSH login attaches to the same tmux session. Its status line reads
@@ -121,8 +137,10 @@ Two things to keep out of the shots:
 - **One unprivileged user.** `demo` is the only account that can log in. Root
   login is off, there is no sudo in the image, and the container runs with a
   short capability list and `no-new-privileges`, so `demo` cannot become root.
-- **Password only, for one sitting.** The Release app logs in with a password,
-  which saves importing a key on the phone. The password is made by `start`
+- **A password for one sitting, and a key only when asked for.** The Release
+  app logs in with a password, which saves importing a key on the phone. Key
+  login matches only a key given to `start --authorized-key`; without one there
+  is no key to match. The password is made by `start`
   from the kernel's random source, lives in the running container and in
   `~/.aplus-demo-host/password` (mode 600, directory 700, outside the repo),
   and is gone after `stop`. It is never in the image, the repo, a command line
