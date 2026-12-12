@@ -12,6 +12,10 @@ enum TestSeed {
         let host: String
         let port: Int
         let username: String
+        /// VNC seeds only: the monitor's Quality ("sharp", "balanced" or
+        /// "fast"), so a perf run can pick a preset. Omitted = Balanced, also
+        /// for a monitor an earlier run seeded with another one.
+        let quality: VNCQuality?
     }
 
     /// VNC live QA: seed a monitor server (credentials via env, Keychain-
@@ -27,6 +31,7 @@ enum TestSeed {
         var server = servers.servers.first(where: { $0.name == seed.name && $0.kind == .vncMonitor })
             ?? Server(name: seed.name, host: seed.host, port: seed.port, username: seed.username,
                       kind: .vncMonitor, vncAuthMethod: .ard)
+        server.vncQuality = seed.quality
         // The credential is read from a file inside this app's own container,
         // not from the environment. `xcodebuild` echoes every build setting it
         // is given into the build log — command-line AND xcconfig alike
@@ -52,7 +57,7 @@ enum TestSeed {
         } else {
             servers.update(server)
         }
-        print("TESTSEED: vnc monitor seeded")
+        print("TESTSEED: vnc monitor seeded, quality \(server.effectiveVNCQuality.rawValue)")
         guard let openMS = env["APLUSTERMINAL_TEST_VNC_AUTOOPEN_MS"].flatMap(UInt64.init) else { return }
         let seededServer = server
         Task { @MainActor in

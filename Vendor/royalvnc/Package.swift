@@ -59,6 +59,18 @@
 //     the surface as an MTLTexture to copy each decoded message into its own
 //     texture on the GPU, mirroring upstream's macOS-only
 //     VNCCAFramebufferView. Access-level change only, no behavior change.
+//   * Per-connection JPEG quality and compression level:
+//     VNCConnection.Settings.jpegQualityLevel and .compressionLevel (RFB
+//     levels 0...9, clamped), appended to the designated init with defaults
+//     6 and 5, the levels upstream hard-coded ("TODO: Make configurable"), so
+//     every existing call site compiles unchanged and sends the same bytes.
+//     VNCConnection sends them as the JPEGQualityLevel (-32 + level) and
+//     CompressionLevel (-256 + level) pseudo-encodings, in the SetEncodings
+//     list and in the encodings table, where upstream used the fixed
+//     jpegQualityLevel6 and compressionLevel6 (which is RFB level 5:
+//     upstream's compressionLevelN case is RFB level N - 1). The app's
+//     per-monitor Quality setting picks them (SDK/Connection/Settings.swift,
+//     SDK/Connection/VNCConnection.swift).
 // Non-manifest trims: Design/, Bindings/, android scripts (no code targets).
 
 import PackageDescription

@@ -161,7 +161,16 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting, VNCFramebufferRe
     #endif
 
     init(server: Server) {
-        let settings = VNCConnection.Settings(
+        self.connection = VNCConnection(settings: Self.connectionSettings(for: server))
+        super.init()
+        connection.delegate = self
+    }
+
+    /// The SDK settings for a monitor: its address and its Quality preset
+    /// (`VNCQualityPreset`), which the SDK sends once, at the handshake.
+    nonisolated static func connectionSettings(for server: Server) -> VNCConnection.Settings {
+        let preset = server.effectiveVNCQuality.preset
+        return VNCConnection.Settings(
             isDebugLoggingEnabled: false,
             hostname: server.host,
             port: UInt16(clamping: server.port),
@@ -177,12 +186,11 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting, VNCFramebufferRe
             // VNCMonitorSession (default off — view-only stays true).
             inputMode: .forwardKeyboardShortcutsIfNotInUseLocally,
             isClipboardRedirectionEnabled: false,
-            colorDepth: .depth24Bit,
-            frameEncodings: .default
+            colorDepth: preset.colorDepth,
+            frameEncodings: preset.frameEncodings,
+            jpegQualityLevel: preset.jpegQualityLevel,
+            compressionLevel: preset.compressionLevel
         )
-        self.connection = VNCConnection(settings: settings)
-        super.init()
-        connection.delegate = self
     }
 
     func connect() {

@@ -63,6 +63,32 @@ public extension VNCConnection {
 			frameEncodings.map({ $0.rawValue.rawValue })
 		}
 
+		// a+Terminal VENDOR PATCH (see Package.swift header): per-connection
+		// JPEG quality and compression level, in RFB levels 0...9 (larger
+		// values are clamped to 9). Upstream hard-coded both ("TODO: Make
+		// configurable").
+		/// The Tight JPEG quality level, 0 (smallest) to 9 (best), sent as the
+		/// JPEGQualityLevel pseudo-encoding (-32 + level). Only sent when Tight
+		/// is in the encoding list the connection sends.
+		public let jpegQualityLevel: UInt8
+		/// The compression level, 0 (fastest) to 9 (smallest), sent as the
+		/// CompressionLevel pseudo-encoding (-256 + level).
+		public let compressionLevel: UInt8
+
+		// a+Terminal VENDOR PATCH (see Package.swift header): the two levels
+		// as the pseudo-encodings they are sent as.
+		var jpegQualityLevelEncodingType: VNCEncodingType {
+			VNCEncodingType(Int32(-32) + Int32(jpegQualityLevel))
+		}
+
+		var compressionLevelEncodingType: VNCEncodingType {
+			VNCEncodingType(Int32(-256) + Int32(compressionLevel))
+		}
+
+		// a+Terminal VENDOR PATCH (see Package.swift header): jpegQualityLevel
+		// and compressionLevel appended, defaulting to the levels upstream
+		// hard-coded (JPEG 6, compression 5), so existing call sites compile
+		// unchanged and send the same bytes.
 		public init(isDebugLoggingEnabled: Bool,
 					hostname: String,
 					port: UInt16,
@@ -72,7 +98,9 @@ public extension VNCConnection {
 					inputMode: InputMode,
 					isClipboardRedirectionEnabled: Bool,
 					colorDepth: ColorDepth,
-					frameEncodings: [VNCFrameEncodingType]) {
+					frameEncodings: [VNCFrameEncodingType],
+					jpegQualityLevel: UInt8 = 6,
+					compressionLevel: UInt8 = 5) {
 			self.isDebugLoggingEnabled = isDebugLoggingEnabled
 
 			self.hostname = hostname
@@ -89,6 +117,10 @@ public extension VNCConnection {
 
 			self.colorDepth = colorDepth
 			self.frameEncodings = frameEncodings
+
+			// a+Terminal VENDOR PATCH (see Package.swift header).
+			self.jpegQualityLevel = min(jpegQualityLevel, 9)
+			self.compressionLevel = min(compressionLevel, 9)
 		}
 
 #if canImport(ObjectiveC)

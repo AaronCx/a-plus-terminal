@@ -121,10 +121,13 @@ public final class VNCConnection: NSObjectOrAnyObject {
 		let rawEncoding = VNCProtocol.RawEncoding()
 		let hextileEncoding = VNCProtocol.HextileEncoding(rawEncoding: rawEncoding)
 
-		let compressionLevelEncodingType = VNCPseudoEncodingType.compressionLevel6.rawValue
+		// a+Terminal VENDOR PATCH (see Package.swift header): the levels come
+		// from Settings (upstream: compressionLevel6 and jpegQualityLevel6).
+		let compressionLevelEncodingType = settings.compressionLevelEncodingType
 		let compressionLevelEncoding = VNCProtocol.CompressionLevelEncoding(encodingType: compressionLevelEncodingType)
 
-		let jpegQualityLevelEncodingType = VNCPseudoEncodingType.jpegQualityLevel6.rawValue
+		// a+Terminal VENDOR PATCH (see Package.swift header).
+		let jpegQualityLevelEncodingType = settings.jpegQualityLevelEncodingType
 		let jpegQualityLevelEncoding = VNCProtocol.JPEGQualityLevelEncoding(encodingType: jpegQualityLevelEncodingType)
 
 		let encs: Encodings = [
@@ -212,13 +215,15 @@ public final class VNCConnection: NSObjectOrAnyObject {
 			// TODO: Implement
 //			VNCPseudoEncodingType.extendedClipboard.rawValue,
 
-            // TODO: Make configurable
-			VNCPseudoEncodingType.compressionLevel6.rawValue
+			// a+Terminal VENDOR PATCH (see Package.swift header): from
+			// Settings (upstream: a hard-coded compressionLevel6).
+			settings.compressionLevelEncodingType
 		])
 
 		if usesTightEncoding {
-            // TODO: Make configurable
-			encs.append(VNCPseudoEncodingType.jpegQualityLevel6.rawValue)
+			// a+Terminal VENDOR PATCH (see Package.swift header): from
+			// Settings (upstream: a hard-coded jpegQualityLevel6).
+			encs.append(settings.jpegQualityLevelEncodingType)
 		}
 
 		let uniqueEncs = encs.uniqued()
