@@ -67,12 +67,14 @@ private extension VNCConnection {
 
 		logger.logDebug("Receiving Framebuffer Update")
 
-		let framebufferUpdate = try await VNCProtocol.FramebufferUpdate.receive(connection: connection,
-																				framebuffer: framebuffer,
-																				encodings: encodings,
-																				logger: logger)
-
-		logger.logDebug("Received Framebuffer Update: \(framebufferUpdate)")
+		// a+Terminal VENDOR PATCH (see Package.swift header): per-message
+		// framebuffer update hook. The receive call and its debug log moved
+		// into receiveFramebufferUpdate(from:framebuffer:)
+		// (VNCConnection+FramebufferUpdateHook.swift), which also calls
+		// `framebufferUpdateHandler`: after the message is fully decoded and
+		// before the next request below.
+		try await receiveFramebufferUpdate(from: connection,
+										   framebuffer: framebuffer)
 
 		/*
 		// Write out the framebuffer for testing purposes

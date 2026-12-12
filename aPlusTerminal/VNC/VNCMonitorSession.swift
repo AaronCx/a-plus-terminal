@@ -21,8 +21,12 @@ enum VNCMonitorSessionState: Equatable {
     }
 
     /// A connection (or attempt) that would be interrupted by suspension.
+    /// Includes `.reconnecting`: the quiet retry or a Quality save has a new
+    /// handshake in flight, which would otherwise finish in the background
+    /// and be left open when iOS freezes the app.
     var isActiveConnection: Bool {
         self == .connecting || self == .authenticating || self == .connected
+            || self == .reconnecting
     }
 }
 
@@ -80,7 +84,9 @@ protocol VNCConnectingDelegate: AnyObject {
         credentialFor authenticationType: VNCAuthenticationType,
         completion: @escaping (VNCSuppliedCredential?) -> Void
     )
-    func vncConnection(_ connection: VNCConnecting, didUpdateFrame image: CGImage, size: CGSize)
+    /// A new framebuffer (at the handshake or on a resize), in pixels. The
+    /// pixels themselves go to the session's renderer, never through here.
+    func vncConnection(_ connection: VNCConnecting, didChangeFramebufferSize size: CGSize)
     /// The server sent a new cursor shape (nil = the empty cursor).
     func vncConnection(_ connection: VNCConnecting, didUpdateCursorShape shape: CGImage?, hotspot: CGPoint)
     /// The server reported the remote pointer's position (PointerPos —
@@ -108,7 +114,7 @@ enum VNCErrorMapper {
 }
 
 /// One VNC monitor of a remote screen. Owns the connection (via the
-/// `VNCConnecting` seam), the latest framebuffer image, the client-rendered
+/// `VNCConnecting` seam), the renderer that draws its frames, the client-rendered
 /// cursor state, and the state machine. Opens view-only: every input path
 /// is gated on the per-session Control mode, which defaults off.
 @MainActor
@@ -145,6 +151,10 @@ final class VNCMonitorSession: Identifiable, Hashable {
             }
         }
     }
+    /// The saved SSH server `cursorBridge` was built from, as it was then
+    /// (set with the bridge by the manager), so a later save can tell whether
+    /// a fresh session would get a different bridge.
+    @ObservationIgnored var cursorBridgeSource: Server?
     /// Freshly injected input outranks bridge samples briefly — a pre-tap
     /// sample arriving late must not yank the overlay backwards.
     @ObservationIgnored private var inputPriorityUntil = Date.distantPast
@@ -154,10 +164,27 @@ final class VNCMonitorSession: Identifiable, Hashable {
               Date() >= inputPriorityUntil else { return }
         cursorPosition = VNCCursorBridge.framebufferPoint(for: sample, framebuffer: framebufferSize)
     }
-    /// Latest decoded remote frame (whole-screen; dirty rects are not
-    /// tracked — the monitor redraws the full image at a capped rate).
+    /// Draws the remote screen: fed straight from the SDK's threads by every
+    /// connection this session opens, presented by the Monitor's canvas with
+    /// Metal. One for the session's whole life, so a reconnect keeps showing
+    /// the last frame until the new connection has one.
+    let framebufferRenderer: VNCFramebufferRenderer
+
+    /// A downscaled snapshot of the remote screen, for the PiP pop-out only
+    /// (the Monitor itself presents through `framebufferRenderer`). Refreshed
+    /// by the renderer at most 5 times a second, and only while PiP wants
+    /// frames (`pipInvalidate` is set); rendered on the spot when PiP binds,
+    /// so the pop-out's first frame is the remote screen.
     private(set) var lastFrame: CGImage?
     private(set) var framebufferSize: CGSize = .zero
+
+    #if MESHYY
+    /// Beta-only frame statistics (Settings → Diagnostics → Monitor telemetry
+    /// overlay). One collector for the session's whole life: every connection
+    /// the session opens feeds it, and each new connection starts it from
+    /// zero. It is not observed: the overlay polls it on its own clock.
+    let frameTelemetry = VNCFrameTelemetry()
+    #endif
 
     // MARK: Control mode (touch + keyboard input; off = classic view-only)
 
@@ -207,8 +234,19 @@ final class VNCMonitorSession: Identifiable, Hashable {
         connection?.sendSpecialKey(key)
     }
 
-    /// Single pop-out slot, mirroring `TerminalSession.pipInvalidate`.
-    @ObservationIgnored var pipInvalidate: (() -> Void)?
+    /// Single pop-out slot, mirroring `TerminalSession.pipInvalidate`. Set =
+    /// PiP is bound and reads `lastFrame` (with auto pop-out on, from the
+    /// moment the Monitor appears; a manual pop-out reads it synchronously
+    /// right after binding), so it switches the renderer's snapshots on.
+    @ObservationIgnored var pipInvalidate: (() -> Void)? {
+        didSet {
+            let wanted = pipInvalidate != nil
+            framebufferRenderer.setSnapshotsWanted(wanted)
+            if wanted, oldValue == nil, let image = framebufferRenderer.snapshotNow() {
+                lastFrame = image
+            }
+        }
+    }
     @ObservationIgnored var onStateChange: (() -> Void)?
 
     private let passwords: PasswordStore
@@ -230,11 +268,21 @@ final class VNCMonitorSession: Identifiable, Hashable {
     init(
         server: Server,
         passwords: PasswordStore,
-        makeConnection: @escaping (Server) -> VNCConnecting
+        makeConnection: @escaping (Server) -> VNCConnecting,
+        framebufferRenderer: VNCFramebufferRenderer = VNCFramebufferRenderer()
     ) {
         self.server = server
         self.passwords = passwords
         self.makeConnection = makeConnection
+        self.framebufferRenderer = framebufferRenderer
+        framebufferRenderer.onSnapshot = { [weak self] image, _ in
+            guard let self else { return }
+            self.lastFrame = image
+            self.pipInvalidate?()
+        }
+        #if MESHYY
+        framebufferRenderer.frameTelemetry = frameTelemetry
+        #endif
     }
 
     func connect() {
@@ -253,11 +301,34 @@ final class VNCMonitorSession: Identifiable, Hashable {
         openConnection(as: .connecting)
     }
 
+    /// The saved monitor was edited in a way that only takes effect at the
+    /// handshake (its Quality): take the saved entry as this session's, and if
+    /// a connection is up or on its way, close it and open a new one with it.
+    /// The session itself stays (its renderer, pop-out and Control mode; the
+    /// manager swaps the cursor bridge if the entry changed which SSH server
+    /// drives it), so an open Monitor shows "Reconnecting…" and comes back
+    /// with the new settings. A suspended or failed monitor only takes the
+    /// entry: its Reconnect or Retry connects with it.
+    func reconnect(applying server: Server) {
+        guard server.id == self.server.id, state != .closed else { return }
+        self.server = server
+        switch state {
+        case .connecting, .authenticating, .connected, .reconnecting:
+            // A deliberate reconnect earns a fresh quiet-retry budget, as
+            // connect() and retry() do.
+            reconnectAttempted = false
+            openConnection(as: .reconnecting)
+        case .idle, .suspended, .failed, .closed:
+            break
+        }
+    }
+
     /// Backgrounded without a pop-out keeping the process alive: tear the
     /// socket down cleanly. The user reconnects on return (no auto path,
     /// matching the SSH contract).
     func suspend() {
-        guard state == .connected || state == .connecting || state == .authenticating else { return }
+        // The same set the manager's background path checks for.
+        guard state.isActiveConnection else { return }
         suspending = true
         connection?.disconnect()
         state = .suspended
@@ -267,9 +338,13 @@ final class VNCMonitorSession: Identifiable, Hashable {
         state = .closed
         cursorBridge?.stop()
         cursorBridge = nil
+        cursorBridgeSource = nil
         connection?.delegate = nil
         connection?.disconnect()
         connection = nil
+        // Terminal: the textures go now, even if something (SwiftUI's last
+        // full-screen cover item) keeps this object a while longer.
+        framebufferRenderer.releaseResources()
     }
 
     private var isFailed: Bool {
@@ -281,6 +356,18 @@ final class VNCMonitorSession: Identifiable, Hashable {
         connection?.delegate = nil
         connection?.disconnect()
         let fresh = makeConnection(server)
+        // Before connect(): that is when the adapter makes itself the
+        // renderer's source and installs the SDK's per-message handler.
+        (fresh as? VNCFramebufferRendererFeeding)?.framebufferRenderer = framebufferRenderer
+        #if MESHYY
+        // Handed over before connect(): that is when the adapter installs the
+        // SDK hook, which cannot be changed once the connection is running.
+        frameTelemetry.reset()
+        // The preset this connection was built with, so a perf log says
+        // which one ran.
+        frameTelemetry.recordQuality(server.effectiveVNCQuality)
+        (fresh as? VNCFrameTelemetryFeeding)?.frameTelemetry = frameTelemetry
+        #endif
         connection = fresh
         fresh.delegate = self
         state = newState
@@ -340,11 +427,9 @@ extension VNCMonitorSession: VNCConnectingDelegate {
         completion(credential(for: authenticationType))
     }
 
-    func vncConnection(_ connection: VNCConnecting, didUpdateFrame image: CGImage, size: CGSize) {
+    func vncConnection(_ connection: VNCConnecting, didChangeFramebufferSize size: CGSize) {
         guard connection === self.connection else { return }
-        lastFrame = image
         framebufferSize = size
-        pipInvalidate?()
     }
 
     func vncConnection(_ connection: VNCConnecting, didUpdateCursorShape shape: CGImage?, hotspot: CGPoint) {

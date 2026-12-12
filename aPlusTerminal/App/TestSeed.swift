@@ -12,6 +12,10 @@ enum TestSeed {
         let host: String
         let port: Int
         let username: String
+        /// VNC seeds only: the monitor's Quality ("sharp", "balanced" or
+        /// "fast"), so a perf run can pick a preset. Omitted = Balanced, also
+        /// for a monitor an earlier run seeded with another one.
+        let quality: VNCQuality?
     }
 
     /// VNC live QA: seed a monitor server (credentials via env, Keychain-
@@ -27,6 +31,7 @@ enum TestSeed {
         var server = servers.servers.first(where: { $0.name == seed.name && $0.kind == .vncMonitor })
             ?? Server(name: seed.name, host: seed.host, port: seed.port, username: seed.username,
                       kind: .vncMonitor, vncAuthMethod: .ard)
+        server.vncQuality = seed.quality
         // The credential is read from a file inside this app's own container,
         // not from the environment. `xcodebuild` echoes every build setting it
         // is given into the build log — command-line AND xcconfig alike
@@ -52,7 +57,7 @@ enum TestSeed {
         } else {
             servers.update(server)
         }
-        print("TESTSEED: vnc monitor seeded")
+        print("TESTSEED: vnc monitor seeded, quality \(server.effectiveVNCQuality.rawValue)")
         guard let openMS = env["APLUSTERMINAL_TEST_VNC_AUTOOPEN_MS"].flatMap(UInt64.init) else { return }
         let seededServer = server
         Task { @MainActor in
@@ -195,6 +200,22 @@ enum TestSeed {
             settings.previewConsoleCapture = true
             print("TESTSEED: preview console capture enabled")
         }
+        #if MESHYY
+        // VNC perf live QA (VNCPerfLiveUITests): the Monitor telemetry
+        // overlay is a beta-only Diagnostics toggle; the harness reads its
+        // numbers from the overlay, so it has to be on from launch.
+        //
+        // Two-way on purpose: the setting persists, and the simulator's app
+        // container outlives a test run. "1" switches the overlay on, any
+        // other value switches it off, so a launch that must not show it
+        // (VNCScreenshotUITests, the App Store capture of the Monitor) passes
+        // "0" and is not at the mercy of an earlier perf run. A launch that
+        // does not set the variable leaves the user's setting alone.
+        if let flag = env["APLUSTERMINAL_TEST_VNC_TELEMETRY"], let settings {
+            settings.vncTelemetryOverlay = (flag == "1")
+            print("TESTSEED: monitor telemetry overlay \(flag == "1" ? "enabled" : "disabled")")
+        }
+        #endif
         guard let json = env["APLUSTERMINAL_TEST_SERVER"],
               let pemBase64 = env["APLUSTERMINAL_TEST_PRIVATE_KEY"],
               let pemData = Data(base64Encoded: pemBase64),

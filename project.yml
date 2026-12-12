@@ -295,6 +295,9 @@ schemes:
         APLUSTERMINAL_SHOT_PORT: $(APLUSTERMINAL_SHOT_PORT)
         APLUSTERMINAL_TEST_VNC_SERVER: $(APLUSTERMINAL_TEST_VNC_SERVER)
         APLUSTERMINAL_TEST_VNC_PASSWORD: $(APLUSTERMINAL_TEST_VNC_PASSWORD)
+        # VNCPerfLiveUITests: how many one-second telemetry samples to take
+        # (unset = the test's default).
+        APLUSTERMINAL_VNC_PERF_SECONDS: $(APLUSTERMINAL_VNC_PERF_SECONDS)
         # Agent-notification live tests: the DEBUG alert probe and a floor
         # override (seconds) so repeated posts are counted, not rate-limited.
         APLUSTERMINAL_TEST_ALERT_PROBE: $(APLUSTERMINAL_TEST_ALERT_PROBE)

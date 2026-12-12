@@ -41,6 +41,11 @@ final class VNCScreenshotUITests: XCTestCase {
             env["APLUSTERMINAL_TEST_VNC_PASSWORD_FILE"] ?? "vncqa-pass"
         // Open the monitor by itself once the app has settled.
         app.launchEnvironment["APLUSTERMINAL_TEST_VNC_AUTOOPEN_MS"] = "2500"
+        // The beta-only Monitor telemetry overlay must not be in the picture.
+        // Its setting persists in the simulator's app container, and
+        // VNCPerfLiveUITests switches it on, so switch it off for this launch
+        // (TestSeed: any value but "1" is off).
+        app.launchEnvironment["APLUSTERMINAL_TEST_VNC_TELEMETRY"] = "0"
         app.launch()
     }
 
