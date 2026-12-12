@@ -5,8 +5,8 @@ unreleased work accumulates at the top.
 
 ## Unreleased
 
-These are compiled out of the 1.0.4 App Store build; TestFlight builds from
-`develop` carry them.
+These are compiled out of the 1.0.4 and 1.0.5 App Store builds; TestFlight
+builds from `develop` carry them.
 
 - **Scroll trace (diagnostics):** Settings → Diagnostics → Scroll trace
   records, on this iPhone only, how each recent swipe was routed and what it
@@ -36,6 +36,27 @@ These are compiled out of the 1.0.4 App Store build; TestFlight builds from
   session, since you are already watching it. Claude Code's "finished"
   ring comes about a minute after a turn, so it usually arrives only while
   a pop-out keeps the app running. (#139, #143, #149, #160, #161)
+
+## 1.0.5 (build 79) — in TestFlight, not yet submitted
+
+- **Smoother Monitor:** the remote screen is drawn with Metal straight from
+  the received picture, at your display's rate, so it keeps up with
+  scrolling and dragging on the remote machine instead of lagging behind,
+  and a frame never shows half of one update and half of the next. Zooming
+  in stays sharp, up to full resolution on a 5K screen. (#168)
+- **Quality per monitor:** each monitor has a Quality setting (Sharp,
+  Balanced or Fast) in its edit screen. Sharp uses more data for a crisper
+  picture; Fast suits slow connections. Changing it on an open monitor
+  reconnects it with the new setting. (#168)
+- **iPhone Duo laptop mode:** set an iPhone Duo on a table half-folded and
+  a+Terminal turns into a laptop. In a terminal, the session sits above the
+  fold and the keyboard below; with a hardware keyboard, a key palette (esc,
+  tab, ctrl, C-b, Dictate and the arrows) replaces the software keyboard.
+  In the Monitor, the remote screen sits above the fold and a trackpad
+  below: drag to move the pointer, tap to click, two-finger tap to
+  right-click, two-finger drag to scroll, and tap then drag to drag.
+  Settings → Display → "Laptop layout when half-folded" turns it off.
+  (#170, which includes the trackpad despite its title)
 
 ## 1.0.4 (build 78) — 2026-10-25
 
