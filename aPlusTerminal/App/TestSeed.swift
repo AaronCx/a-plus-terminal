@@ -183,6 +183,47 @@ enum TestSeed {
         return try? Data(contentsOf: documents.appendingPathComponent(name))
     }
 
+    // MARK: - iPhone Duo laptop mode
+
+    /// `APLUSTERMINAL_TEST_DUO_FOLD=laptop|book|flat`: the fold observer
+    /// reports that posture, with a fabricated 40 pt band across the middle
+    /// of the window (horizontal for laptop, vertical for book), so the
+    /// laptop layout can be driven and screenshotted on any simulator: iOS 26,
+    /// a non-Duo iPhone, a build without DUO_SDK. nil (no override) when the
+    /// variable is unset, empty or unknown.
+    static func duoFold(in window: CGRect, contentTop: CGFloat) -> DuoFold? {
+        guard let posture = duoFoldOverride else { return nil }
+        // Through the same classification a real reading takes.
+        return DuoFold.reading(regions: fabricatedBand(for: posture, in: window).map { [$0] } ?? [],
+                               localOrigin: .zero, window: window, contentTop: contentTop)
+    }
+
+    /// The seam's division for `posture`, in the window's coordinates.
+    static func fabricatedBand(for posture: DuoPosture, in window: CGRect) -> CGRect? {
+        let thickness = fabricatedBandThickness
+        switch posture {
+        case .flat:
+            return nil
+        case .laptop:
+            return CGRect(x: window.minX, y: window.midY - thickness / 2, width: window.width, height: thickness)
+        case .book:
+            return CGRect(x: window.midX - thickness / 2, y: window.minY, width: thickness, height: window.height)
+        }
+    }
+
+    /// The band the seam fabricates. Apple documents no division thickness;
+    /// the iPhone Duo simulator (iOS 27.2) reports 40 pt across the middle
+    /// of the inner panel in the laptop pose, 20 pt of margin each side.
+    static let fabricatedBandThickness: CGFloat = 40
+
+    private static let duoFoldOverride: DuoPosture? =
+        ProcessInfo.processInfo.environment["APLUSTERMINAL_TEST_DUO_FOLD"].flatMap(DuoPosture.init(rawValue:))
+
+    /// `APLUSTERMINAL_TEST_HARDWARE_KEYBOARD=1`: report a hardware keyboard
+    /// as connected, so laptop mode's key palette shows on a simulator.
+    static let forcesHardwareKeyboard =
+        ProcessInfo.processInfo.environment["APLUSTERMINAL_TEST_HARDWARE_KEYBOARD"] == "1"
+
     @MainActor
     static func applyIfRequested(servers: ServerStore, keys: KeyStore, router: DeepLinkRouter, settings: AppSettings? = nil) {
         let env = ProcessInfo.processInfo.environment

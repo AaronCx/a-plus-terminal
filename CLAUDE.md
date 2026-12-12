@@ -15,6 +15,40 @@ Privacy-first iOS SSH terminal. Spec: `~/Documents/github/relay-ios-terminal-spe
 - Every meshyy entry point is wrapped in `#if MESHYY`. New meshyy code (and the scroll-trace diagnostics that exist to debug it) must be gated too, or the App Store build breaks or ships it. Never set `MESHYY` at project level (it would drop Debug's `DEBUG`) and never on the widget.
 - Check the candidate with `make build-appstore test-appstore check-appstore` (CI runs all three); `scripts/check-no-meshyy.sh <app>` is the binary proof.
 
+## iPhone Duo laptop mode is SDK-gated (`DUO_SDK` compilation condition)
+
+- The fold APIs laptop mode reads (`reservedRegions`, iOS 27.1) exist only in
+  the iOS 27.1+ SDK. This Mac has had Xcode 27.2 (iOS 27.2 SDK) since
+  2026-12-10, so it can compile them, but `ci.yml` still builds with Xcode 26
+  and the iOS 26 SDK, where they don't exist. So every 27.1 call sits inside
+  `#if DUO_SDK` and `if #available(iOS 27.1, *)`; outside it the fold reads
+  as flat.
+- `DUO_SDK_CONDITION` stays empty in `project.yml`, always.
+  `duo.yml` and `duo-archive.yml` pass `DUO_SDK_CONDITION=DUO_SDK` to
+  `xcodebuild`, which adds `DUO_SDK` to both app targets and the three test
+  targets, never the widget. Never set `SWIFT_ACTIVE_COMPILATION_CONDITIONS`
+  on the command line instead: it replaces `DEBUG`, `MESHYY` and
+  `AGENT_NOTIFY`.
+- `make build`/`make test` (like `ci.yml`) and `scripts/ship-testflight.sh`
+  don't pass it, so their builds have no laptop mode. Build the gated path
+  locally with
+  `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal -destination 'platform=iOS Simulator,name=iPhone Duo' DUO_SDK_CONDITION=DUO_SDK build`
+  (and `-scheme aPlusTerminalAppStore`).
+- No local build catches a 27.1 call left outside `#if DUO_SDK`. Xcode 27.2
+  is the only Xcode here and its SDK has the fold APIs with or without
+  `DUO_SDK`, so `make build` compiles such a call; only `ci.yml` (Xcode 26)
+  fails on it. Before pushing, run
+  `grep -rnE --include='*.swift' 'reservedRegions|ReservedRegion|onHingeChange|DeviceHinge|UIHinge' aPlusTerminal*`
+  and check that every hit sits inside a `#if DUO_SDK` block. `make build`
+  proves only the other half: the code outside `#if DUO_SDK` compiles
+  without it.
+- The Duo simulator folds from Device Hub's hinge slider (hold Option). On
+  any simulator, the DEBUG seam `APLUSTERMINAL_TEST_DUO_FOLD=laptop|book|flat`
+  fabricates a fold band (`TestSeed`). The device checklist is
+  `docs/qa/duo-laptop-mode.md`.
+- `scripts/ship-ci-archive.sh` refuses an archive whose binary doesn't import
+  the fold API, so a Duo candidate can't ship without laptop mode.
+
 ## Branch & release policy (2026-08-19)
 
 - **`develop` is the integration branch.** Feature branches base on `develop`;
@@ -27,9 +61,9 @@ Privacy-first iOS SSH terminal. Spec: `~/Documents/github/relay-ios-terminal-spe
 - `/ship N` (scripts/ship-testflight.sh) builds TestFlight uploads from
   `develop`. App Store candidates: `scripts/ship-testflight.sh N --app-store`
   (archives `aPlusTerminalAppStore`, meshyy compiled out).
-- Exception: the iPhone Duo candidate needs Xcode 27.1, which this Mac
-  doesn't have. CI archives it (`duo-archive.yml`, `[duo-archive]` in the head
-  commit of a `test/**` push), and
+- Exception: the iPhone Duo candidate is archived on CI with the pinned
+  Xcode 27.1 release and laptop mode compiled in (`duo-archive.yml`,
+  `[duo-archive]` in the head commit of a `test/**` push), and
   `scripts/ship-ci-archive.sh N <zip> <sha> --app-store` signs and uploads it.
   See `RELEASING.md`.
 - On approval: tag `vX.Y.Z` at the commit the approved build was archived

@@ -50,6 +50,20 @@ enum VNCPointerAction: Equatable {
     case leftDown
     case leftUp
     case rightClick
+    /// One wheel step. The session follows it with a `.move` to the same
+    /// point, which is what releases the wheel button on the host (see
+    /// `VNCMonitorSession.sendPointer`).
+    case scroll(VNCScrollDirection)
+}
+
+/// Which way a wheel step turns, as the host's wheel buttons name it: `.up`
+/// (X button 4) shows what is above, `.down` (5) what is below, `.left` (6)
+/// what is to the left and `.right` (7) what is to the right.
+enum VNCScrollDirection: Equatable {
+    case up
+    case down
+    case left
+    case right
 }
 
 /// Seam between the session state machine and RoyalVNCKit, so the state
@@ -122,10 +136,14 @@ enum VNCErrorMapper {
 final class VNCMonitorSession: Identifiable, Hashable {
     nonisolated let id = UUID()
     let startedAt = Date()
+    /// When the current connection came up (each reconnect starts it again);
+    /// nil while not connected.
+    private(set) var connectedAt: Date?
     private(set) var server: Server
     private(set) var state: VNCMonitorSessionState = .idle {
         didSet {
             guard state != oldValue else { return }
+            connectedAt = state == .connected ? Date() : nil
             onStateChange?()
             pipInvalidate?()
             // The cursor bridge lives exactly as long as the monitor is
@@ -198,8 +216,18 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// injected position, or server-reported when the host sends PointerPos.
     /// Nil until either source produces one (overlay hidden).
     private(set) var cursorPosition: CGPoint?
+    /// Whether this connection's host has the left button down: a drag (the
+    /// canvas's or the trackpad's) is under way.
+    @ObservationIgnored private var leftButtonHeld = false
 
     func setControlEnabled(_ enabled: Bool) {
+        if !enabled && leftButtonHeld {
+            // Off in the middle of a drag: the drag's own release would be
+            // dropped by the gate below, leaving the host's button down for
+            // every later move. Release it now, where the pointer is.
+            sendPointer(.leftUp, at: cursorPosition ?? .zero)
+            leftButtonHeld = false
+        }
         controlEnabled = enabled
     }
 
@@ -214,7 +242,18 @@ final class VNCMonitorSession: Identifiable, Hashable {
         )
         cursorPosition = clamped
         inputPriorityUntil = Date().addingTimeInterval(0.5)
-        connection.sendPointer(action, x: UInt16(clamped.x), y: UInt16(clamped.y))
+        let x = UInt16(clamped.x), y = UInt16(clamped.y)
+        connection.sendPointer(action, x: x, y: y)
+        if action == .leftDown { leftButtonHeld = true }
+        if action == .leftUp { leftButtonHeld = false }
+        if case .scroll = action {
+            // RoyalVNC's mouseWheel sends the wheel button pressed and clears
+            // it only in its own state: the release goes out with the next
+            // pointer event, whenever that is. A move to the same point is
+            // that event, now. It carries the buttons still held, so a drag
+            // in progress keeps its left button.
+            connection.sendPointer(.move, x: x, y: y)
+        }
     }
 
     /// A full tap: move there, press, release.
@@ -369,6 +408,8 @@ final class VNCMonitorSession: Identifiable, Hashable {
         (fresh as? VNCFrameTelemetryFeeding)?.frameTelemetry = frameTelemetry
         #endif
         connection = fresh
+        // A new connection starts with no buttons down on the host.
+        leftButtonHeld = false
         fresh.delegate = self
         state = newState
         fresh.connect()

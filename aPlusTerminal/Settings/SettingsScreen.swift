@@ -165,6 +165,17 @@ struct SettingsScreen: View {
                 }
                 #endif
 
+                // Below every row a UI test swipes to (Agents, Pop-Out,
+                // Manage Keys, Scroll trace), so no swipe budget moves.
+                Section {
+                    Toggle("Laptop layout when half-folded", isOn: $settings.laptopLayoutWhenHalfFolded)
+                        .accessibilityIdentifier("settings.laptopLayout")
+                } header: {
+                    Text("Display")
+                } footer: {
+                    Text("Applies on iPhone Duo: half-folded like a laptop, the terminal sits above the fold and the keys below it.")
+                }
+
                 Section {
                     Link(destination: supportURL) {
                         Label("Report an Issue", systemImage: "questionmark.circle")

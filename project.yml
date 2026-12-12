@@ -31,6 +31,15 @@ settings:
     # target). The agent-status heuristic (badge, Live Activity, Dynamic
     # Island) and custom agents are NOT behind it.
     AGENT_NOTIFY_CONDITION: AGENT_NOTIFY
+    # iPhone Duo fold APIs (reserved regions, iOS 27.1) exist only in the iOS
+    # 27.1+ SDK, and ci.yml still builds with Xcode 26's iOS 26 SDK. ALWAYS
+    # empty here: duo.yml and duo-archive.yml pass DUO_SDK_CONDITION=DUO_SDK on
+    # the xcodebuild command line (locally too, with Xcode 27.1+), which turns
+    # `#if DUO_SDK` on in both app targets and the three test targets, never
+    # the widget. Never set SWIFT_ACTIVE_COMPILATION_CONDITIONS on the command
+    # line instead: it replaces DEBUG, MESHYY and AGENT_NOTIFY.
+    # scripts/ship-ci-archive.sh asserts this line is empty.
+    DUO_SDK_CONDITION: ""
 packages:
   # Pinned for reproducible builds of a security-sensitive SSH client: `from:`
   # floats to the latest matching tag, so CI and each developer could silently
@@ -144,13 +153,13 @@ targets:
         # project's Debug `DEBUG`, which a project-level base value would drop.
         # AGENT_NOTIFY_CONDITION: AGENT_NOTIFY on develop (agent notifications
         # compiled in); empty compiles them out — see the project settings.
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MESHYY $(AGENT_NOTIFY_CONDITION)"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MESHYY $(AGENT_NOTIFY_CONDITION) $(DUO_SDK_CONDITION)"
   aPlusTerminalAppStore:
     templates: [aPlusTerminalApp]
     settings:
       base:
         # No MESHYY, ever. AGENT_NOTIFY follows the project-level switch.
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(AGENT_NOTIFY_CONDITION)"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(AGENT_NOTIFY_CONDITION) $(DUO_SDK_CONDITION)"
       configs:
         # Release (what Archive uses) is named exactly like the beta app, so
         # the archived .app, its binary and the Swift module are aPlusTerminal
@@ -211,7 +220,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         # Hosted by the beta app, so the meshyy suites compile and run here.
         # The notification suites follow the app's AGENT_NOTIFY switch.
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MESHYY $(AGENT_NOTIFY_CONDITION)"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MESHYY $(AGENT_NOTIFY_CONDITION) $(DUO_SDK_CONDITION)"
     sources:
       - aPlusTerminalTests
     dependencies:
@@ -244,7 +253,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: "$(APLUSTERMINAL_UITESTS_BUNDLE_ID)"
         PROVISIONING_PROFILE_SPECIFIER: "$(APLUSTERMINAL_PROFILE_UITESTS)"
         # The notification UI suites follow the app's AGENT_NOTIFY switch.
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(AGENT_NOTIFY_CONDITION)"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(AGENT_NOTIFY_CONDITION) $(DUO_SDK_CONDITION)"
     sources:
       - aPlusTerminalUITests
       # The form walker shared with the App Store UI test (BetaBuildSettingsUITests
@@ -262,7 +271,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.aaroncx.aPlusTerminalAppStoreUITests
         # Follows the app's AGENT_NOTIFY switch (the no-notifications check).
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(AGENT_NOTIFY_CONDITION)"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(AGENT_NOTIFY_CONDITION) $(DUO_SDK_CONDITION)"
     sources:
       - aPlusTerminalAppStoreUITests
     dependencies:

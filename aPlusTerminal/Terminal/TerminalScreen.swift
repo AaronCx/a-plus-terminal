@@ -8,10 +8,18 @@ struct TerminalScreen: View {
     @Environment(ThemeStore.self) private var theme
     @Environment(SessionManager.self) private var sessionManager
     @Environment(PiPCoordinator.self) private var pip
+    @Environment(AppSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
     let session: TerminalSession
+
+    // iPhone Duo laptop mode (see `laptopDock`).
+    @State private var fold = DuoFold.flat
+    /// The software keyboard's top edge in global coordinates; nil while
+    /// it is hidden.
+    @State private var keyboardTop: CGFloat?
+    private var hardwareKeyboard: HardwareKeyboardMonitor { .shared }
 
     @State private var showDictation = false
     @State private var showPhotoPicker = false
@@ -145,43 +153,18 @@ struct TerminalScreen: View {
                 uploadingIndicator
             }
         }
+        // Only the bottom inset changes in laptop mode. The ZStack above, and
+        // TerminalHostView's place in it, stay exactly as they are, so a fold
+        // is a pure relayout: the session, its first responder and its
+        // scrollback survive it. In laptop mode the inset stays in every
+        // session state, so the terminal and the status cards stay above
+        // the fold and the grid keeps its size across a reconnect.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if session.state == .connected {
-                #if MESHYY
-                // The agent is waiting and the daemon has one-tap answers for
-                // it. Above the accessory bar — thumb height, where the
-                // answer keys would otherwise have to be hunted on the
-                // keyboard. Labels come from the agent profile via the
-                // daemon; the app draws them and adds nothing.
-                if !session.offeredQuickActions.isEmpty {
-                    QuickActionPaletteBar(
-                        actions: session.offeredQuickActions,
-                        onTap: { id in
-                            Task {
-                                if await session.performQuickAction(id: id) {
-                                    // Blind one-tap action: the tap has no
-                                    // visible echo until the agent reacts, so
-                                    // the confirmation is felt, not seen.
-                                    await UINotificationFeedbackGenerator()
-                                        .notificationOccurred(.success)
-                                }
-                                // Refusal is deliberately silent: the prompt
-                                // moved on, the palette withdraws, nothing
-                                // was sent. An error dialog would interrupt
-                                // the very flow the palette exists to speed.
-                            }
-                        }
-                    )
-                }
-                #endif
-                KeyAccessoryBar(
-                    bridge: session.bridge,
-                    onMic: { showDictation = true },
-                    onAttachPhoto: { showPhotoPicker = true },
-                    onAttachFile: { showFileImporter = true }
-                )
+            if session.state == .connected || laptopDock != nil {
+                inputDock
             }
         }
+        .modifier(DuoLaptopProbes(fold: $fold, keyboardTop: $keyboardTop, laptop: laptopDock != nil))
         .sheet(isPresented: $showDictation) {
             DictationSheet { text, appendReturn in
                 // CARRIAGE RETURN, not newline. Every other Enter in the app sends
@@ -297,6 +280,130 @@ struct TerminalScreen: View {
         .onDisappear {
             pip.sessionScreenDisappeared(session)
         }
+    }
+
+    /// iPhone Duo laptop mode: half-folded with the fold across the screen
+    /// (the device stands like a laptop), the setting on, and room above and
+    /// below the fold. nil means the normal layout, which is also what every
+    /// other pose gets.
+    private var laptopSplit: DuoLaptopSplit? {
+        fold.laptopSplit(enabled: settings.laptopLayoutWhenHalfFolded)
+    }
+
+    /// Laptop mode and where its key bar goes (`DuoLaptopSplit.dock`). nil
+    /// means the normal layout: not in laptop mode, or a software keyboard
+    /// that reaches above the fold, where the bar riding on it is above the
+    /// fold too.
+    private var laptopDock: (split: DuoLaptopSplit, dock: DuoLaptopSplit.Dock)? {
+        guard let split = laptopSplit, let dock = split.dock(keyboardTop: keyboardTop) else { return nil }
+        return (split, dock)
+    }
+
+    /// Laptop mode with a hardware keyboard and no software keyboard up: the
+    /// expanded key palette takes the software keyboard's place, if it fits
+    /// under the bar. (The simulator reports the Mac's keyboard to
+    /// GameController, so this also needs the software keyboard down.)
+    private func showsKeyPalette(_ split: DuoLaptopSplit) -> Bool {
+        let softwareKeyboardUp = keyboardTop.map { $0 < fold.window.maxY } ?? false
+        return hardwareKeyboard.isConnected && !softwareKeyboardUp
+            && split.input.height - DuoLaptopSplit.minimumInputHeight >= HardwareKeyPalette.minimumHeight
+    }
+
+    /// The bottom inset: the key bar (and meshyy's answer palette above it).
+    ///
+    /// In laptop mode the screen ignores the keyboard and the bottom safe
+    /// area (`DuoLaptopProbes`), so this inset alone decides where the
+    /// screen's content ends, from the fold reading alone; nothing on it
+    /// sits on the fold:
+    /// - `.belowBand`: the inset runs from the fold's top edge to the bottom
+    ///   of the window, so the terminal ends at the fold, the band stays
+    ///   empty, and the bars dock at the top of the lower half. The rest of
+    ///   that half is left for a software keyboard that starts below the
+    ///   bar, or holds the expanded key palette with a hardware keyboard.
+    /// - `.aboveBand`: the software keyboard covers the bar's place below
+    ///   the fold. The Duo's own keyboard does in that pose: on the iOS 27.2
+    ///   Duo simulator its frame runs from the band's top edge to the bottom
+    ///   (0, 455.5, 669 x 495.5 pt). The bars then end at the band's top
+    ///   edge, over an empty strip from there to the bottom of the window
+    ///   that the keyboard comes up over.
+    ///
+    /// Only the bars and the palette need a live session. The band and the
+    /// lower deck stay while connecting, reconnecting or paused, so status
+    /// cards stay above the fold and the grid keeps its size.
+    @ViewBuilder
+    private var inputDock: some View {
+        let laptop = laptopDock
+        let connected = session.state == .connected
+        VStack(spacing: 0) {
+            if let laptop, laptop.dock == .belowBand {
+                // The fold. Nothing to read or touch sits on it.
+                Color.clear
+                    .frame(height: laptop.split.band.height)
+                    .accessibilityHidden(true)
+            }
+            if connected {
+                keyBars
+            }
+            if let laptop {
+                switch laptop.dock {
+                case .belowBand:
+                    Group {
+                        if connected && showsKeyPalette(laptop.split) {
+                            HardwareKeyPalette(bridge: session.bridge, onMic: { showDictation = true })
+                        } else {
+                            // Where the software keyboard comes up.
+                            Color.clear
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.bar)
+                case .aboveBand:
+                    // The fold and the keyboard below it.
+                    Color.clear
+                        .frame(height: laptop.split.band.height + laptop.split.input.height)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .frame(height: laptop.flatMap { $0.dock == .belowBand ? $0.split.band.height + $0.split.input.height : nil })
+    }
+
+    /// meshyy's answer palette (when the agent offers one) over the
+    /// accessory key bar.
+    @ViewBuilder
+    private var keyBars: some View {
+        #if MESHYY
+        // The agent is waiting and the daemon has one-tap answers for it.
+        // Above the accessory bar — thumb height, where the answer keys would
+        // otherwise have to be hunted on the keyboard. Labels come from the
+        // agent profile via the daemon; the app draws them and adds nothing.
+        if !session.offeredQuickActions.isEmpty {
+            QuickActionPaletteBar(
+                actions: session.offeredQuickActions,
+                onTap: { id in
+                    Task {
+                        if await session.performQuickAction(id: id) {
+                            // Blind one-tap action: the tap has no visible
+                            // echo until the agent reacts, so the
+                            // confirmation is felt, not seen.
+                            await UINotificationFeedbackGenerator()
+                                .notificationOccurred(.success)
+                        }
+                        // Refusal is deliberately silent: the prompt moved
+                        // on, the palette withdraws, nothing was sent. An
+                        // error dialog would interrupt the very flow the
+                        // palette exists to speed.
+                    }
+                }
+            )
+        }
+        #endif
+        KeyAccessoryBar(
+            bridge: session.bridge,
+            onMic: { showDictation = true },
+            onAttachPhoto: { showPhotoPicker = true },
+            onAttachFile: { showFileImporter = true }
+        )
     }
 
     /// Extracted from the `.toolbar` call site deliberately: with the Preview

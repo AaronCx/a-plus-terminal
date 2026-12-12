@@ -335,6 +335,39 @@ final class SessionManagerTests: XCTestCase {
         }
     }
 
+    func testLayoutResizesReachThePtyDebouncedAndTheLatestWins() async throws {
+        // A fold walks the view through intermediate sizes in one burst. The
+        // real chain (frame → SwiftTerm grid → SessionIO.sizeChanged →
+        // requestLayoutResize → outbox) must send the pty only the size it
+        // settles on, and must send it.
+        let session = manager.open(server: makeServer())
+        // Nothing but layout resizes the pty here.
+        session.firstKeepaliveDelay = 3600
+        session.keepaliveInterval = 3600
+        try await waitFor("session to connect") { session.state == .connected }
+
+        let view = session.terminalView
+        func grid() -> (cols: Int, rows: Int) { (view.getTerminal().cols, view.getTerminal().rows) }
+        var passed: [(cols: Int, rows: Int)] = []
+        for height in [700.0, 560, 480] {
+            view.frame = CGRect(x: 0, y: 0, width: 390, height: height)
+            view.layoutIfNeeded()
+            passed.append(grid())
+        }
+        let settled = grid()
+        passed.removeLast()
+        XCTAssertEqual(Set(passed.map(\.rows)).count, 2, "the burst did not change the grid at each step")
+
+        try await waitFor("the settled size to reach the pty") {
+            self.shell.windowSizes.last.map { $0 == settled } ?? false
+        }
+        let sent = shell.windowSizes
+        for size in passed {
+            XCTAssertFalse(sent.contains { $0 == size },
+                           "an intermediate size \(size) reached the pty: \(sent)")
+        }
+    }
+
     func testForegroundDoesNotAutoReconnectSuspendedSession() async throws {
         // New contract: a session paused in the background is NOT auto-revived
         // on foreground — the user is offered a reattach-vs-fresh choice (the

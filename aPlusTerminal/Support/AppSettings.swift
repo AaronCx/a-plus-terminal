@@ -124,6 +124,14 @@ final class AppSettings {
     }
     #endif
 
+    /// iPhone Duo laptop mode (Settings → Display): half-folded with the fold
+    /// across the screen, the terminal sits above the fold and the key bar
+    /// and keyboard below it. ON by default; off keeps the normal layout in
+    /// every pose.
+    var laptopLayoutWhenHalfFolded: Bool {
+        didSet { defaults.set(laptopLayoutWhenHalfFolded, forKey: Keys.laptopLayoutWhenHalfFolded) }
+    }
+
     #if MESHYY
     /// Monitor telemetry overlay (Settings → Diagnostics): shows frame
     /// statistics over the VNC Monitor. OFF by default; a measuring tool for
@@ -182,6 +190,7 @@ final class AppSettings {
         #endif
         self.vncTelemetryOverlay = defaults.bool(forKey: Keys.vncTelemetryOverlay)
         #endif
+        self.laptopLayoutWhenHalfFolded = defaults.object(forKey: Keys.laptopLayoutWhenHalfFolded) as? Bool ?? true
         self.notificationSetupCardShown = defaults.bool(forKey: Keys.notificationSetupCardShown)
     }
 
@@ -204,6 +213,7 @@ final class AppSettings {
         static let vncTelemetryOverlay = "vncTelemetryOverlay"
         #endif
         static let notificationSetupCardShown = "notificationSetupCardShown"
+        static let laptopLayoutWhenHalfFolded = "laptopLayoutWhenHalfFolded"
         // Legacy keys, read-only for migration.
         static let legacyAutoReattachTmux = "autoReattachTmux"
         static let legacyTmuxMouseHintShown = "tmuxMouseHintShown"

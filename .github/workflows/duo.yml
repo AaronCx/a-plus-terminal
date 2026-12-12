@@ -11,6 +11,9 @@ name: Duo (iOS 27.1 SDK)
 # scriptable fold control (`simctl io screenConfig --display=N power off`)
 # crashed SpringBoard in CI, so the inner panel and the fold itself are
 # exercised on a device, not here.
+# Every xcodebuild that compiles passes DUO_SDK_CONDITION=DUO_SDK, which turns
+# on `#if DUO_SDK` (laptop mode's iOS 27.1 fold reads; project.yml keeps it
+# empty for ci.yml's iOS 26 SDK). test-without-building compiles nothing.
 
 on:
   workflow_dispatch:
@@ -40,7 +43,8 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminalAppStore \
-            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath DD build 2>&1 \
+            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath DD \
+            DUO_SDK_CONDITION=DUO_SDK build 2>&1 \
             | tee "$OUT/build-appstore.log" | grep -E 'error:|BUILD (SUCCEEDED|FAILED)'
 
       - name: Build beta app and tests for Duo
@@ -48,7 +52,8 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal \
-            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath DD build-for-testing 2>&1 \
+            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath DD \
+            DUO_SDK_CONDITION=DUO_SDK build-for-testing 2>&1 \
             | tee "$OUT/build-beta.log" | grep -E 'error:|TEST BUILD (SUCCEEDED|FAILED)'
 
       # A fresh iOS 27.1 Duo simulator's first boot holds this VM at load
@@ -139,7 +144,7 @@ jobs:
           set -o pipefail
           xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath DD \
-            APLUSTERMINAL_DUO=1 build-for-testing 2>&1 \
+            APLUSTERMINAL_DUO=1 DUO_SDK_CONDITION=DUO_SDK build-for-testing 2>&1 \
             | tee "$OUT/build-ui.log" | grep -E 'error:|TEST BUILD (SUCCEEDED|FAILED)'
 
       # The Duo's panel sizes come from its device profile, not `simctl io`;

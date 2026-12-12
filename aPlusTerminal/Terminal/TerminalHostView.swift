@@ -49,6 +49,42 @@ final class TerminalEmulatorView: TerminalView {
         super.send(source: source, data: data)
     }
 
+    /// Height at the end of the last layout pass. By the time
+    /// `layoutSubviews` runs, `bounds` already has the new size, so the
+    /// viewport as the user last saw it has to be measured against this.
+    private var laidOutHeight: CGFloat = 0
+
+    /// Keeps the user's place in the scrollback when the grid changes size:
+    /// a fold into laptop mode, the keyboard, a rotation. SwiftTerm's resize
+    /// (`processSizeChange` → `updateScroller`) pins the view to the newest
+    /// line every time, which threw away a scrolled-up position on each
+    /// keyboard toggle already.
+    ///
+    /// On iOS the scrollback is native UIScrollView scrolling: `contentOffset`
+    /// moves, SwiftTerm's `yDisp` does not, so its `scrollPosition` /
+    /// `scroll(toPosition:)` pair cannot carry the place across. The anchor is
+    /// the scrollback BELOW the viewport, in points: a shrink pushes rows into
+    /// the scrollback at the top, which a top anchor would miscount, and
+    /// trimming the oldest lines never moves the bottom. A view at the newest
+    /// line (within a line) is left exactly as SwiftTerm puts it, and the
+    /// alternate screen (tmux, vim, agent TUIs) has no scrollback, so it is
+    /// never touched. Output arriving later still jumps to the newest line,
+    /// as it always has.
+    override func layoutSubviews() {
+        let terminal = getTerminal()
+        let gridBefore = (cols: terminal.cols, rows: terminal.rows)
+        let belowViewport = laidOutHeight > 0 && canScroll
+            ? contentSize.height - (contentOffset.y + laidOutHeight) : 0
+        super.layoutSubviews()
+        laidOutHeight = bounds.height
+        guard belowViewport >= font.lineHeight, canScroll,
+              terminal.cols != gridBefore.cols || terminal.rows != gridBefore.rows else { return }
+        // updateScroller just pinned the newest line to the bottom: never
+        // below that, never above the top.
+        let newest = contentOffset.y
+        contentOffset.y = min(newest, max(0, contentSize.height - bounds.height - belowViewport))
+    }
+
     override func addGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer) {
         super.addGestureRecognizer(gestureRecognizer)
         if let priorityPan, gestureRecognizer !== priorityPan,
