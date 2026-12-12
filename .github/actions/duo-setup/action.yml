@@ -59,7 +59,21 @@ runs:
     - name: Create iPhone Duo simulator
       shell: bash
       run: |
-        rt=$(xcrun simctl list runtimes -j | python3 -I -c 'import json,sys; rs=[r for r in json.load(sys.stdin)["runtimes"] if r["platform"]=="iOS" and r["isAvailable"]]; rs.sort(key=lambda r: [int(x) for x in r["version"].split(".")]); print(rs[-1]["identifier"])')
+        # Only a runtime that lists the iPhone Duo will create one: the image's
+        # generic iOS 27.2 runtime doesn't (a separate iPhone19,4 27.2 runtime
+        # does), and taking the newest iOS runtime failed with "Incompatible
+        # device". Prefer 27.1, the pinned Xcode's own iOS version.
+        rt=$(xcrun simctl list runtimes -j | python3 -I -c '
+        import json, sys
+        duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+        version = lambda r: [int(x) for x in r["version"].split(".")]
+        rs = [r for r in json.load(sys.stdin)["runtimes"]
+              if r["platform"] == "iOS" and r["isAvailable"]
+              and any(d.get("identifier") == duo for d in r.get("supportedDeviceTypes", []))]
+        rs = [r for r in rs if version(r)[:2] == [27, 1]] or rs
+        if not rs:
+            sys.exit("no available iOS runtime supports the iPhone Duo")
+        print(max(rs, key=version)["identifier"])')
         udid=$(xcrun simctl create "Duo CI" com.apple.CoreSimulator.SimDeviceType.iPhone-Duo "$rt")
         echo "UDID=$udid" >> "$GITHUB_ENV"
         echo "created $udid on $rt"
