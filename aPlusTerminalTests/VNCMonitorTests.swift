@@ -156,6 +156,23 @@ final class VNCMonitorSessionTests: XCTestCase {
         }
     }
 
+    /// The laptop-mode info panel's "Connected since": set when a connection
+    /// comes up, gone while there is none, started again by a reconnect.
+    func testConnectedSinceFollowsTheConnection() throws {
+        let session = try makeSession()
+        session.connect()
+        XCTAssertNil(session.connectedAt, "connecting is not connected")
+        let before = Date()
+        factory.latest.emit(.connected)
+        let first = try XCTUnwrap(session.connectedAt)
+        XCTAssertGreaterThanOrEqual(first, before)
+        session.suspend()
+        XCTAssertNil(session.connectedAt)
+        session.retry()
+        factory.latest.emit(.connected)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(session.connectedAt), first)
+    }
+
     func testHostClosingTheConnectionSurfacesAsFailure() throws {
         let session = try makeSession()
         session.connect()
@@ -665,6 +682,154 @@ final class VNCControlModeTests: XCTestCase {
         XCTAssertTrue(session.cursorShape === shape)
         XCTAssertEqual(session.cursorHotspot, CGPoint(x: 2, y: 3))
         XCTAssertEqual(session.cursorPosition, CGPoint(x: 640, y: 360))
+    }
+
+    /// Each wheel step goes out as the wheel, then a move to the same point:
+    /// RoyalVNC never sends the wheel's release itself, the move does.
+    func testScrollSendsOneWheelStepThenAMoveToTheSamePoint() {
+        let session = makeConnectedSession()
+        session.setControlEnabled(true)
+        session.sendPointer(.scroll(.down), at: CGPoint(x: 100, y: 200))
+        session.sendPointer(.scroll(.left), at: CGPoint(x: 5000, y: 300))
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.action), [.scroll(.down), .move, .scroll(.left), .move])
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.x), [100, 100, 1919, 1919], "clamped like any pointer event")
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.y), [200, 200, 300, 300])
+        XCTAssertEqual(session.cursorPosition, CGPoint(x: 1919, y: 300))
+    }
+
+    /// Control off in the middle of a drag (the trackpad's or the canvas's):
+    /// the drag's own release would be dropped by the Control gate, so the
+    /// session releases the button itself, where the pointer is. Otherwise
+    /// the host keeps it down and every later move drags.
+    func testTurningControlOffMidDragReleasesTheButton() {
+        let session = makeConnectedSession()
+        session.setControlEnabled(true)
+        session.sendPointer(.leftDown, at: CGPoint(x: 100, y: 200))
+        session.sendPointer(.move, at: CGPoint(x: 300, y: 250))
+        session.setControlEnabled(false)
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.action), [.leftDown, .move, .leftUp])
+        XCTAssertEqual(factory.latest.pointerEvents.last?.x, 300, "released where the pointer is")
+        XCTAssertEqual(factory.latest.pointerEvents.last?.y, 250)
+
+        // The gesture's own release, arriving after, is dropped: one release.
+        session.sendPointer(.leftUp, at: CGPoint(x: 300, y: 250))
+        session.setControlEnabled(true)
+        session.setControlEnabled(false)
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.action), [.leftDown, .move, .leftUp])
+    }
+
+    /// Nothing is sent when no button is down: a finished drag, a click, or
+    /// a button pressed on a connection that has since been replaced.
+    func testTurningControlOffWithNoButtonDownSendsNothing() {
+        let session = makeConnectedSession()
+        session.setControlEnabled(true)
+        session.sendPointer(.leftDown, at: CGPoint(x: 100, y: 200))
+        session.sendPointer(.leftUp, at: CGPoint(x: 100, y: 200))
+        session.sendTap(at: CGPoint(x: 10, y: 10))
+        session.sendPointer(.rightClick, at: CGPoint(x: 10, y: 10))
+        session.setControlEnabled(false)
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.action), [.leftDown, .leftUp, .move, .leftDown, .leftUp, .rightClick])
+
+        session.setControlEnabled(true)
+        session.sendPointer(.leftDown, at: CGPoint(x: 100, y: 200))
+        // A transport blip: the quiet reconnect is a new connection, with no
+        // button down on the host.
+        factory.latest.emit(.disconnected(VNCError.connection(.failed(nil))))
+        XCTAssertEqual(factory.created.count, 2)
+        factory.latest.emit(.connected)
+        factory.latest.emitFramebufferSize(CGSize(width: 1920, height: 1080))
+        XCTAssertTrue(session.controlEnabled, "a reconnect keeps Control on")
+        session.setControlEnabled(false)
+        XCTAssertTrue(factory.latest.pointerEvents.isEmpty, "nothing to release on the new connection")
+    }
+
+    func testScrollIsDroppedInViewOnlyModeAndAfterDisconnect() {
+        let session = makeConnectedSession()
+        session.sendPointer(.scroll(.up), at: CGPoint(x: 10, y: 10))
+        XCTAssertTrue(factory.latest.pointerEvents.isEmpty, "view-only: nothing forwarded")
+        XCTAssertNil(session.cursorPosition, "and the cursor overlay does not move")
+        session.setControlEnabled(true)
+        session.suspend()
+        session.sendPointer(.scroll(.up), at: CGPoint(x: 10, y: 10))
+        XCTAssertTrue(factory.latest.pointerEvents.isEmpty, "nothing on a dead connection")
+    }
+
+    /// The trackpad's decisions reach the host through the session's gate:
+    /// a two-finger drag up is wheel-down steps, a tap a click at the pointer.
+    func testTrackpadGesturesReachTheHostThroughTheSession() {
+        let session = makeConnectedSession()
+        session.setControlEnabled(true)
+        var model = VNCTrackpadModel(framebufferSize: session.framebufferSize)
+        func feed(_ count: Int, _ y: CGFloat, _ time: TimeInterval) {
+            let touches = Dictionary(uniqueKeysWithValues: (0..<count).map { ($0, CGPoint(x: 100, y: y)) })
+            let events = model.update(touches: touches, at: time, cursor: session.cursorPosition)
+            for event in events { session.sendPointer(event.action, at: event.point) }
+        }
+        feed(2, 200, 0)
+        feed(2, 168, 0.1)
+        feed(0, 0, 0.2)
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.action), [.scroll(.down), .move, .scroll(.down), .move])
+        XCTAssertEqual(factory.latest.pointerEvents.first?.x, 960, "from the centre: no cursor yet")
+        feed(1, 100, 1)
+        feed(0, 0, 1.05)
+        XCTAssertEqual(factory.latest.pointerEvents.suffix(2).map(\.action), [.leftDown, .leftUp])
+        XCTAssertEqual(factory.latest.pointerEvents.last?.x, 960)
+        XCTAssertEqual(factory.latest.pointerEvents.last?.y, 540)
+    }
+}
+
+/// The scroll case down to the bytes RoyalVNC queues, on an unconnected SDK
+/// connection: research 0.8 says `mouseWheel` sends the wheel pressed and
+/// never the release. The adapter sends one step per call, and the move the
+/// session sends after it is the release, carrying any button still held.
+@MainActor
+final class VNCScrollRoutingTests: XCTestCase {
+    private func makeConnection() -> VNCConnection {
+        let settings = VNCConnection.Settings(
+            isDebugLoggingEnabled: false, hostname: "example.invalid", port: 5900,
+            isShared: true, isScalingEnabled: false, useDisplayLink: false,
+            // As the app's adapter: anything but .none, which drops input.
+            inputMode: .forwardKeyboardShortcutsIfNotInUseLocally, isClipboardRedirectionEnabled: false,
+            colorDepth: .depth24Bit, frameEncodings: .default
+        )
+        return VNCConnection(settings: settings)
+    }
+
+    /// The button masks of the PointerEvents queued so far, in order.
+    private func queuedMasks(_ connection: VNCConnection) -> [UInt8] {
+        var masks: [UInt8] = []
+        while let message = connection.clientToServerMessageQueue.dequeue() {
+            guard let pointer = message as? VNCProtocol.PointerEvent else { continue }
+            masks.append(pointer.buttonMask)
+        }
+        return masks
+    }
+
+    private func send(_ actions: [VNCPointerAction], on connection: VNCConnection) {
+        for action in actions {
+            RoyalVNCConnectionAdapter.send(action, x: 10, y: 10, on: connection)
+        }
+    }
+
+    func testEachWheelStepIsPressedThenReleasedByTheMove() {
+        let connection = makeConnection()
+        send([.scroll(.up), .move, .scroll(.down), .move, .scroll(.left), .move, .scroll(.right), .move],
+             on: connection)
+        XCTAssertEqual(queuedMasks(connection), [0x08, 0x00, 0x10, 0x00, 0x20, 0x00, 0x40, 0x00],
+                       "buttons 4, 5, 6 and 7, each followed by its release")
+    }
+
+    func testOneStepPerCall() {
+        let connection = makeConnection()
+        send([.scroll(.down)], on: connection)
+        XCTAssertEqual(queuedMasks(connection), [0x10], "exactly one pressed event, and no release of its own")
+    }
+
+    func testAHeldLeftButtonSurvivesAScroll() {
+        let connection = makeConnection()
+        send([.leftDown, .scroll(.down), .move, .move, .leftUp], on: connection)
+        XCTAssertEqual(queuedMasks(connection), [0x01, 0x11, 0x01, 0x01, 0x00],
+                       "the wheel goes out with the left button, the move releases only the wheel")
     }
 }
 

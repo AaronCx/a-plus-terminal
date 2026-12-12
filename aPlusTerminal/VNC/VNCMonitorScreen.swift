@@ -8,25 +8,42 @@ import UIKit
 /// drag, long-press = right-click, keyboard sheet) with a client-rendered
 /// cursor. Presented as a full-screen cover so the terminal tab's
 /// NavigationStack (and its delicate tab-bar ownership) stays untouched.
+/// On an iPhone Duo in the laptop pose the remote screen sits above the fold
+/// and a trackpad (or, view-only, the connection info) below it.
 struct VNCMonitorScreen: View {
     @Environment(VNCMonitorManager.self) private var vncManager
     @Environment(PiPCoordinator.self) private var pip
-    @Environment(\.dismiss) private var dismiss
-    #if MESHYY
     @Environment(AppSettings.self) private var settings
-    #endif
+    @Environment(\.dismiss) private var dismiss
 
     let session: VNCMonitorSession
 
     @State private var showKeyboard = false
+    /// iPhone Duo laptop mode: the fold, read as the terminal reads it
+    /// (`DuoLaptopProbes`); see `laptopLayout`.
+    @State private var fold = DuoFold.flat
+
+    /// iPhone Duo laptop mode: the remote screen above the fold, the deck
+    /// (trackpad or connection info) below it. nil is the normal layout, for
+    /// every other pose, every other phone and the setting off.
+    ///
+    /// Only values change with it, never the view tree around the canvas:
+    /// a fold keeps the same canvas (and its display link), connection,
+    /// Control mode and keyboard sheet, and only resizes the canvas.
+    private var laptopLayout: VNCMonitorLaptopLayout? {
+        VNCMonitorLaptopLayout(fold: fold, enabled: settings.laptopLayoutWhenHalfFolded)
+    }
 
     var body: some View {
+        let laptop = laptopLayout
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                VNCFramebufferCanvas(session: session)
-                    .ignoresSafeArea(edges: .bottom)
+                // In laptop mode it ends at the fold: the deck below is the
+                // screen's bottom inset.
+                VNCFramebufferCanvas(session: session, laptopLayout: laptop != nil)
+                    .ignoresSafeArea(edges: laptop == nil ? .bottom : [])
 
                 switch session.state {
                 case .idle, .connecting:
@@ -72,6 +89,20 @@ struct VNCMonitorScreen: View {
                 }
                 #endif
             }
+            // Laptop mode only: the band and the deck, from the fold's top
+            // edge to the bottom of the window (`DuoLaptopProbes` lets the
+            // screen run there). The canvas, the status cards and the
+            // telemetry overlay above all end at the fold.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let laptop {
+                    VNCMonitorLaptopDeck(session: session, layout: laptop) {
+                        showKeyboard = true
+                    }
+                }
+            }
+            // The keyboard comes up only in the keyboard sheet, so the
+            // keyboard's top edge is not needed here.
+            .modifier(DuoLaptopProbes(fold: $fold, keyboardTop: .constant(nil), laptop: laptop != nil))
             .navigationTitle(session.server.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -250,6 +281,8 @@ private struct VNCKeyboardSheet: View {
 /// mode.
 struct VNCFramebufferCanvas: UIViewRepresentable {
     let session: VNCMonitorSession
+    /// iPhone Duo laptop mode: the canvas ends at the fold.
+    var laptopLayout = false
 
     func makeUIView(context: Context) -> VNCCanvasScrollView {
         let view = VNCCanvasScrollView()
@@ -264,6 +297,7 @@ struct VNCFramebufferCanvas: UIViewRepresentable {
     }
 
     func updateUIView(_ view: VNCCanvasScrollView, context: Context) {
+        view.laptopLayout = laptopLayout
         view.display(
             size: session.framebufferSize,
             cursor: VNCCanvasScrollView.CursorState(
@@ -304,6 +338,18 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     /// framebuffer has content.
     private(set) var presentedContentSize: CGSize = .zero
     private var cursor = CursorState(shape: nil, hotspot: .zero, position: nil)
+    /// The bounds size the content was last fitted to.
+    private var fittedSize: CGSize = .zero
+    /// iPhone Duo laptop mode (the canvas ends at the fold). Folding into or
+    /// out of it while zoomed refits the whole remote screen; any other size
+    /// change (a rotation) keeps today's behaviour.
+    var laptopLayout = false {
+        didSet {
+            if laptopLayout != oldValue { setNeedsLayout() }
+        }
+    }
+    /// `laptopLayout` when the content was last fitted.
+    private var fittedForLaptopLayout = false
     private var controlEnabled = false
     /// True between our leftDown and leftUp — the release must fire exactly
     /// once even across off-content exits and gesture cancellation.
@@ -396,10 +442,22 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if contentSizeSet, bounds.size != fittedSize, laptopLayout != fittedForLaptopLayout,
+           zoomScale != minimumZoomScale {
+            // An iPhone Duo folding into or out of laptop mode while zoomed:
+            // start again from the whole remote screen, fitted to the new
+            // size, rather than keep a zoomed image laid out for the old one.
+            // The flag and the new size can arrive in either order; the
+            // flag's setter asks for this layout pass again.
+            setZoomScale(minimumZoomScale, animated: false)
+            contentOffset = .zero
+        }
         if !contentSizeSet || zoomScale == minimumZoomScale {
             imageView.frame = bounds
             contentSize = bounds.size
             contentSizeSet = true
+            fittedSize = bounds.size
+            fittedForLaptopLayout = laptopLayout
         }
         layoutMetalView()
         // Rotation/size changes arrive without a new frame — the overlay

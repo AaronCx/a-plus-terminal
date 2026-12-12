@@ -240,6 +240,13 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting, VNCFramebufferRe
     }
 
     func sendPointer(_ action: VNCPointerAction, x: UInt16, y: UInt16) {
+        Self.send(action, x: x, y: y, on: connection)
+    }
+
+    /// The RoyalVNC calls for one pointer action. `connection` is always this
+    /// adapter's own; a parameter so that a test can read what an unconnected
+    /// SDK connection queues.
+    static func send(_ action: VNCPointerAction, x: UInt16, y: UInt16, on connection: VNCConnection) {
         switch action {
         case .move:
             connection.mouseMove(x: x, y: y)
@@ -250,6 +257,10 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting, VNCFramebufferRe
         case .rightClick:
             connection.mouseButtonDown(.right, x: x, y: y)
             connection.mouseButtonUp(.right, x: x, y: y)
+        case .scroll(let direction):
+            // One step per call: the SDK sends `steps` pressed events and no
+            // release. The session's `.move` right after this is the release.
+            connection.mouseWheel(direction.wheel, x: x, y: y, steps: 1)
         }
     }
 
@@ -270,6 +281,17 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting, VNCFramebufferRe
         }
         connection.keyDown(code)
         connection.keyUp(code)
+    }
+}
+
+private extension VNCScrollDirection {
+    var wheel: VNCMouseWheel {
+        switch self {
+        case .up: .up
+        case .down: .down
+        case .left: .left
+        case .right: .right
+        }
     }
 }
 

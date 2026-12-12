@@ -64,6 +64,15 @@ struct DuoFold: Equatable, Sendable {
     var splitArea: CGRect {
         CGRect(x: window.minX, y: contentTop, width: window.width, height: max(0, window.maxY - contentTop))
     }
+
+    /// A screen's laptop split: the laptop pose, the setting ("Laptop layout
+    /// when half-folded") on, and room above and below the fold. nil means
+    /// the normal layout, which every other pose gets too. The terminal and
+    /// the Monitor both lay out from this.
+    func laptopSplit(enabled: Bool) -> DuoLaptopSplit? {
+        guard enabled, posture == .laptop, let band else { return nil }
+        return DuoLaptopSplit.split(band: band, in: splitArea)
+    }
 }
 
 /// The laptop-pose layout of one screen: content above the fold band, the

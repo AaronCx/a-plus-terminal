@@ -207,4 +207,79 @@ final class DuoPostureTests: XCTestCase {
         XCTAssertEqual(book, CGRect(x: 314.5, y: 0, width: 40, height: 951))
         XCTAssertEqual(DuoPosture.classify(regions: [book], in: window), .book)
     }
+
+    // MARK: DuoFold.laptopSplit (shared by the terminal and the Monitor)
+
+    func testOnlyTheLaptopPoseWithTheSettingOnSplits() throws {
+        let laptop = DuoFold.reading(regions: [horizontal], localOrigin: .zero, window: window, contentTop: 116)
+        let split = try XCTUnwrap(laptop.laptopSplit(enabled: true))
+        XCTAssertEqual(split, DuoLaptopSplit.split(band: horizontal, in: laptop.splitArea))
+        XCTAssertNil(laptop.laptopSplit(enabled: false), "the setting off: the normal layout")
+        let book = DuoFold.reading(regions: [vertical], localOrigin: .zero, window: window, contentTop: 116)
+        XCTAssertNil(book.laptopSplit(enabled: true))
+        XCTAssertNil(DuoFold.reading(regions: [], localOrigin: .zero, window: window, contentTop: 116)
+            .laptopSplit(enabled: true), "flat")
+        XCTAssertNil(DuoFold.flat.laptopSplit(enabled: true), "closed, or any other phone")
+    }
+}
+
+/// The Monitor's laptop layout: remote screen above the fold, nothing on the
+/// band, the deck below it, from part 1's split.
+final class VNCMonitorLaptopLayoutTests: XCTestCase {
+    private let window = CGRect(x: 0, y: 0, width: 669, height: 951)
+    /// The iPhone Duo simulator's band in the laptop pose (iOS 27.2).
+    private let duoBand = CGRect(x: 0, y: 455.5, width: 669, height: 40)
+
+    private func fold(band: CGRect?, contentTop: CGFloat = 102) -> DuoFold {
+        DuoFold.reading(regions: band.map { [$0] } ?? [], localOrigin: .zero, window: window, contentTop: contentTop)
+    }
+
+    private func assertNothingOverlaps(_ layout: VNCMonitorLaptopLayout, _ message: String,
+                                       file: StaticString = #filePath, line: UInt = #line) {
+        let split = layout.split
+        XCTAssertFalse(layout.screen.intersects(split.band), "screen on the band: \(message)", file: file, line: line)
+        XCTAssertFalse(layout.surface.intersects(split.band), "deck on the band: \(message)", file: file, line: line)
+        XCTAssertFalse(layout.screen.intersects(layout.surface), "screen on the deck: \(message)", file: file, line: line)
+        XCTAssertTrue(split.input.contains(layout.surface), "deck outside the lower half: \(message)", file: file, line: line)
+        XCTAssertEqual(layout.screen.maxY, split.band.minY, "the screen ends at the fold: \(message)", file: file, line: line)
+        XCTAssertGreaterThan(layout.surface.height, 0, message, file: file, line: line)
+        XCTAssertGreaterThan(layout.screen.height, 0, message, file: file, line: line)
+    }
+
+    func testTheDuoLaptopPoseSplitsTheMonitorAtTheFold() throws {
+        let layout = try XCTUnwrap(VNCMonitorLaptopLayout(fold: fold(band: duoBand), enabled: true))
+        XCTAssertEqual(layout.screen, CGRect(x: 0, y: 102, width: 669, height: 353.5))
+        XCTAssertEqual(layout.split.band, duoBand)
+        XCTAssertEqual(layout.split.input, CGRect(x: 0, y: 495.5, width: 669, height: 455.5))
+        XCTAssertEqual(layout.deckHeight, window.maxY - duoBand.minY, "the inset runs from the fold to the bottom")
+        XCTAssertEqual(layout.surface, CGRect(x: 12, y: 507.5, width: 645, height: 419.5))
+        assertNothingOverlaps(layout, "Duo")
+    }
+
+    func testNothingOverlapsWhereverTheFoldIs() {
+        var laidOut = 0
+        for y in stride(from: CGFloat(-40), through: 991, by: 7.5) {
+            for thickness in [CGFloat(1), 20, 40, 80] {
+                let band = CGRect(x: 0, y: y, width: 669, height: thickness)
+                guard let layout = VNCMonitorLaptopLayout(fold: fold(band: band), enabled: true) else { continue }
+                laidOut += 1
+                assertNothingOverlaps(layout, "band at \(y), \(thickness) pt")
+                XCTAssertGreaterThanOrEqual(layout.split.input.height, VNCMonitorLaptopLayout.minimumInputHeight)
+                XCTAssertGreaterThanOrEqual(layout.screen.height, VNCMonitorLaptopLayout.minimumScreenHeight)
+            }
+        }
+        XCTAssertGreaterThan(laidOut, 100, "the sweep exercised the layout")
+    }
+
+    func testEveryOtherCaseKeepsTodaysMonitor() {
+        XCTAssertNil(VNCMonitorLaptopLayout(fold: fold(band: duoBand), enabled: false), "setting off")
+        XCTAssertNil(VNCMonitorLaptopLayout(fold: fold(band: nil), enabled: true), "flat")
+        XCTAssertNil(VNCMonitorLaptopLayout(fold: fold(band: CGRect(x: 314.5, y: 0, width: 40, height: 951)), enabled: true),
+                     "book")
+        XCTAssertNil(VNCMonitorLaptopLayout(fold: .flat, enabled: true), "closed, or any other phone")
+        XCTAssertNil(VNCMonitorLaptopLayout(fold: fold(band: CGRect(x: 0, y: 820, width: 669, height: 40)), enabled: true),
+                     "too little room for a trackpad below the fold")
+        XCTAssertNil(VNCMonitorLaptopLayout(fold: fold(band: CGRect(x: 0, y: 150, width: 669, height: 40)), enabled: true),
+                     "too little room for the remote screen above it")
+    }
 }

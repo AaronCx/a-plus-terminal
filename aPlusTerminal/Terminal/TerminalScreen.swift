@@ -287,8 +287,7 @@ struct TerminalScreen: View {
     /// below the fold. nil means the normal layout, which is also what every
     /// other pose gets.
     private var laptopSplit: DuoLaptopSplit? {
-        guard settings.laptopLayoutWhenHalfFolded, fold.posture == .laptop, let band = fold.band else { return nil }
-        return DuoLaptopSplit.split(band: band, in: fold.splitArea)
+        fold.laptopSplit(enabled: settings.laptopLayoutWhenHalfFolded)
     }
 
     /// Laptop mode and where its key bar goes (`DuoLaptopSplit.dock`). nil
