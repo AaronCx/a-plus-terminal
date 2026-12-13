@@ -12,9 +12,12 @@ encodes.
 - **Zero data collection is enforced, not aspirational.**
   `scripts/check-network-surface.sh` fails the build if a network-capable
   symbol appears outside the audited SSH / meshyy / VNC / local-network
-  layers. If your change legitimately needs network access, it belongs in an
-  audited layer — or the allowlist grows in the same PR, where a reviewer
-  sees both.
+  layers. The VNC layer includes PlusRFB, our own client in
+  `Packages/PlusRemote`: its sources, its tests and the package's scripts,
+  which open loopback sockets only. The rest of that package, `RemoteCore`
+  included, is outside the list. If your change legitimately needs network
+  access, it belongs in an audited layer — or the allowlist grows in the same
+  PR, where a reviewer sees both.
 - **Dependency policy is closed.** SwiftTerm, Citadel, swift-crypto, meshyy,
   XcodeGen (build-time), and the vendored RoyalVNCKit. Proposing a new
   dependency is a design discussion, not a commit, and
