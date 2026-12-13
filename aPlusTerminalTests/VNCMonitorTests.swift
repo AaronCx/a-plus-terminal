@@ -8,48 +8,68 @@ import RemoteCore
 @testable import RoyalVNCKit
 @testable import aPlusTerminal
 
-/// Scripted `VNCConnecting` for driving the session state machine without a
-/// network (brief §4.7).
+/// Scripted `RemoteDesktopBackend` for driving the session state machine
+/// without a network (brief §4.7).
 @MainActor
-private final class MockVNCConnection: VNCConnecting {
-    weak var delegate: VNCConnectingDelegate?
+private final class MockVNCConnection: RemoteDesktopBackend {
+    /// What reached the backend's pointer side.
+    enum Input: Equatable {
+        /// `pointer(x:y:buttons:)`, with the buttons it said are down.
+        case pointer(RemotePointerButtons)
+        /// `scroll(x:y:dx:dy:)`.
+        case scroll(dx: Int, dy: Int)
+    }
+
+    weak var delegate: (any RemoteDesktopBackendDelegate)?
+    let capabilities: RemoteBackendCapabilities = []
+    var frameSink: (any RemoteFrameSink)?
+    var statsSink: (any RemoteStatsSink)?
     private(set) var connectCalls = 0
     private(set) var disconnectCalls = 0
-    private(set) var pointerEvents: [(action: VNCPointerAction, x: UInt16, y: UInt16)] = []
-    private(set) var sentText: [String] = []
-    private(set) var sentSpecialKeys: [VNCSpecialKey] = []
+    private(set) var pointerEvents: [(input: Input, x: Int, y: Int)] = []
+    private(set) var keyEvents: [(keysym: RemoteKeysym, down: Bool)] = []
 
     func connect() { connectCalls += 1 }
     func disconnect() { disconnectCalls += 1 }
 
-    func sendPointer(_ action: VNCPointerAction, x: UInt16, y: UInt16) {
-        pointerEvents.append((action, x, y))
+    func pointer(x: Int, y: Int, buttons: RemotePointerButtons) {
+        pointerEvents.append((.pointer(buttons), x, y))
     }
 
-    func sendText(_ text: String) { sentText.append(text) }
-    func sendSpecialKey(_ key: VNCSpecialKey) { sentSpecialKeys.append(key) }
-
-    func emit(_ state: VNCWireState) {
-        delegate?.vncConnection(self, didChangeState: state)
+    func scroll(x: Int, y: Int, dx: Int, dy: Int) {
+        pointerEvents.append((.scroll(dx: dx, dy: dy), x, y))
     }
 
+    func key(_ keysym: RemoteKeysym, down: Bool) {
+        keyEvents.append((keysym, down))
+    }
+
+    func emit(_ state: RemoteConnectionState) {
+        delegate?.backend(self, didChangeState: state)
+    }
+
+    /// Asks as the adapter does when RoyalVNC wants a credential of this
+    /// type, so the tests keep scripting the SDK's own authentication types.
     func requestCredential(
-        _ type: VNCAuthenticationType,
-        completion: @escaping (VNCSuppliedCredential?) -> Void
+        _ authenticationType: VNCAuthenticationType,
+        completion: @escaping @MainActor (RemoteCredential?) -> Void
     ) {
-        delegate?.vncConnection(self, credentialFor: type, completion: completion)
+        guard let request = RoyalVNCConnectionAdapter.credentialRequest(for: authenticationType) else {
+            return XCTFail("no request for \(authenticationType)")
+        }
+        delegate?.backend(self, didRequest: request, completion: completion)
     }
 
     func emitFramebufferSize(_ size: CGSize) {
-        delegate?.vncConnection(self, didChangeFramebufferSize: size)
+        delegate?.backend(self, didChangeFramebufferSize: size)
     }
 
     func emitCursorShape(_ shape: CGImage?, hotspot: CGPoint) {
-        delegate?.vncConnection(self, didUpdateCursorShape: shape, hotspot: hotspot)
+        delegate?.backend(self, didUpdateCursorShape: shape, hotspot: hotspot)
     }
 
     func emitPointerPosition(_ position: CGPoint) {
-        delegate?.vncConnection(self, didMovePointerTo: position)
+        delegate?.backend(self, didMovePointerTo: position)
     }
 }
 
@@ -60,12 +80,18 @@ private final class MockConnectionFactory {
     private(set) var servers: [Server] = []
     var latest: MockVNCConnection { created.last! }
 
-    func make(_ server: Server) -> VNCConnecting {
+    func make(_ server: Server) -> any RemoteDesktopBackend {
         let connection = MockVNCConnection()
         created.append(connection)
         servers.append(server)
         return connection
     }
+}
+
+/// A RoyalVNC error as the adapter reports it to the session: the tests below
+/// script the same SDK errors as before, through the conversion the app uses.
+private func wireError(_ error: VNCError) -> RemoteBackendError {
+    RoyalVNCConnectionAdapter.backendError(for: error)
 }
 
 private func testImage() -> CGImage {
@@ -108,7 +134,7 @@ final class VNCMonitorSessionTests: XCTestCase {
         XCTAssertEqual(session.state, .connecting)
         XCTAssertEqual(factory.latest.connectCalls, 1)
 
-        var supplied: VNCSuppliedCredential??
+        var supplied: RemoteCredential??
         factory.latest.requestCredential(.appleRemoteDesktop) { supplied = $0 }
         XCTAssertEqual(session.state, .authenticating, "a credential request marks the session authenticating")
         XCTAssertEqual(supplied, .usernamePassword(username: "aaron", password: "sekret")) // lastgate-ignore (test fixture)
@@ -120,7 +146,7 @@ final class VNCMonitorSessionTests: XCTestCase {
     func testClassicVNCAuthSuppliesPasswordOnly() throws {
         let session = try makeSession(authMethod: .vncPassword)
         session.connect()
-        var supplied: VNCSuppliedCredential??
+        var supplied: RemoteCredential??
         factory.latest.requestCredential(.vnc) { supplied = $0 }
         XCTAssertEqual(supplied, .password("sekret")) // lastgate-ignore (test fixture)
     }
@@ -128,7 +154,7 @@ final class VNCMonitorSessionTests: XCTestCase {
     func testMissingCredentialCompletesNil() throws {
         let session = try makeSession(password: nil)
         session.connect()
-        var supplied: VNCSuppliedCredential? = .password("sentinel")
+        var supplied: RemoteCredential? = .password("sentinel")
         factory.latest.requestCredential(.appleRemoteDesktop) { supplied = $0 }
         XCTAssertNil(supplied, "no stored password → nil credential, auth failure surfaces normally")
     }
@@ -136,7 +162,7 @@ final class VNCMonitorSessionTests: XCTestCase {
     func testAuthFailureProducesReadableError() throws {
         let session = try makeSession()
         session.connect()
-        factory.latest.emit(.disconnected(VNCError.authentication(.ardAuthenticationFailed)))
+        factory.latest.emit(.disconnected(wireError(.authentication(.ardAuthenticationFailed))))
         guard case .failed(let message) = session.state else {
             return XCTFail("expected .failed, got \(session.state)")
         }
@@ -149,12 +175,12 @@ final class VNCMonitorSessionTests: XCTestCase {
         factory.latest.emit(.connected)
         XCTAssertEqual(session.state, .connected)
 
-        factory.latest.emit(.disconnected(VNCError.connection(.failed(nil))))
+        factory.latest.emit(.disconnected(wireError(.connection(.failed(nil)))))
         XCTAssertEqual(session.state, .reconnecting, "an established monitor retries a transport drop once")
         XCTAssertEqual(factory.created.count, 2, "the retry opens a fresh connection")
         XCTAssertEqual(factory.latest.connectCalls, 1)
 
-        factory.latest.emit(.disconnected(VNCError.connection(.failed(nil))))
+        factory.latest.emit(.disconnected(wireError(.connection(.failed(nil)))))
         guard case .failed = session.state else {
             return XCTFail("second failure surfaces, got \(session.state)")
         }
@@ -209,7 +235,7 @@ final class VNCMonitorSessionTests: XCTestCase {
         let session = try makeSession()
         session.connect()
         factory.latest.emit(.connected)
-        factory.latest.emit(.disconnected(VNCError.connection(.failed(nil))))
+        factory.latest.emit(.disconnected(wireError(.connection(.failed(nil)))))
         XCTAssertEqual(session.state, .reconnecting)
         let inFlight = factory.latest
 
@@ -792,15 +818,14 @@ final class VNCControlModeTests: XCTestCase {
         session.sendText("hi")
         session.sendSpecialKey(.return)
         XCTAssertTrue(factory.latest.pointerEvents.isEmpty, "view-only by default — nothing forwarded")
-        XCTAssertTrue(factory.latest.sentText.isEmpty)
-        XCTAssertTrue(factory.latest.sentSpecialKeys.isEmpty)
+        XCTAssertTrue(factory.latest.keyEvents.isEmpty)
     }
 
     func testTapForwardsMoveDownUpAndTracksCursor() {
         let session = makeConnectedSession()
         session.setControlEnabled(true)
         session.sendTap(at: CGPoint(x: 100, y: 200))
-        XCTAssertEqual(factory.latest.pointerEvents.map(\.action), [.move, .leftDown, .leftUp])
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.input), [.pointer([]), .pointer([.left]), .pointer([])])
         XCTAssertEqual(factory.latest.pointerEvents.map(\.x), [100, 100, 100])
         XCTAssertEqual(session.cursorPosition, CGPoint(x: 100, y: 200),
                        "injected input drives the cursor overlay position")
@@ -819,8 +844,10 @@ final class VNCControlModeTests: XCTestCase {
         session.setControlEnabled(true)
         session.sendText("hunter") // lastgate-ignore (test fixture)
         session.sendSpecialKey(.return)
-        XCTAssertEqual(factory.latest.sentText, ["hunter"]) // lastgate-ignore (test fixture)
-        XCTAssertEqual(factory.latest.sentSpecialKeys, [.return])
+        let typed: [UInt32] = Array("hunter".utf8).flatMap { [UInt32($0), UInt32($0)] } + [0xFF0D, 0xFF0D] // lastgate-ignore (test fixture)
+        XCTAssertEqual(factory.latest.keyEvents.map(\.keysym.rawValue), typed,
+                       "each character's key, down then up, then Return")
+        XCTAssertEqual(factory.latest.keyEvents.map(\.down), (0..<7).flatMap { _ in [true, false] })
     }
 
     func testInputDropsAfterDisconnect() {
@@ -841,16 +868,17 @@ final class VNCControlModeTests: XCTestCase {
         XCTAssertEqual(session.cursorPosition, CGPoint(x: 640, y: 360))
     }
 
-    /// Each wheel step goes out as the wheel, then a move to the same point:
-    /// RoyalVNC never sends the wheel's release itself, the move does.
-    func testScrollSendsOneWheelStepThenAMoveToTheSamePoint() {
+    /// Each wheel step goes to the backend as one scroll, at the clamped
+    /// point. Releasing the wheel is the backend's business: RoyalVNC needs a
+    /// move for it, which the adapter sends (VNCScrollRoutingTests).
+    func testScrollSendsOneWheelStepAtTheClampedPoint() {
         let session = makeConnectedSession()
         session.setControlEnabled(true)
         session.sendPointer(.scroll(.down), at: CGPoint(x: 100, y: 200))
         session.sendPointer(.scroll(.left), at: CGPoint(x: 5000, y: 300))
-        XCTAssertEqual(factory.latest.pointerEvents.map(\.action), [.scroll(.down), .move, .scroll(.left), .move])
-        XCTAssertEqual(factory.latest.pointerEvents.map(\.x), [100, 100, 1919, 1919], "clamped like any pointer event")
-        XCTAssertEqual(factory.latest.pointerEvents.map(\.y), [200, 200, 300, 300])
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.input), [.scroll(dx: 0, dy: 1), .scroll(dx: -1, dy: 0)])
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.x), [100, 1919], "clamped like any pointer event")
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.y), [200, 300])
         XCTAssertEqual(session.cursorPosition, CGPoint(x: 1919, y: 300))
     }
 
@@ -864,7 +892,7 @@ final class VNCControlModeTests: XCTestCase {
         session.sendPointer(.leftDown, at: CGPoint(x: 100, y: 200))
         session.sendPointer(.move, at: CGPoint(x: 300, y: 250))
         session.setControlEnabled(false)
-        XCTAssertEqual(factory.latest.pointerEvents.map(\.action), [.leftDown, .move, .leftUp])
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.input), [.pointer([.left]), .pointer([.left]), .pointer([])])
         XCTAssertEqual(factory.latest.pointerEvents.last?.x, 300, "released where the pointer is")
         XCTAssertEqual(factory.latest.pointerEvents.last?.y, 250)
 
@@ -872,7 +900,7 @@ final class VNCControlModeTests: XCTestCase {
         session.sendPointer(.leftUp, at: CGPoint(x: 300, y: 250))
         session.setControlEnabled(true)
         session.setControlEnabled(false)
-        XCTAssertEqual(factory.latest.pointerEvents.map(\.action), [.leftDown, .move, .leftUp])
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.input), [.pointer([.left]), .pointer([.left]), .pointer([])])
     }
 
     /// Nothing is sent when no button is down: a finished drag, a click, or
@@ -885,13 +913,13 @@ final class VNCControlModeTests: XCTestCase {
         session.sendTap(at: CGPoint(x: 10, y: 10))
         session.sendPointer(.rightClick, at: CGPoint(x: 10, y: 10))
         session.setControlEnabled(false)
-        XCTAssertEqual(factory.latest.pointerEvents.map(\.action), [.leftDown, .leftUp, .move, .leftDown, .leftUp, .rightClick])
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.input), [.pointer([.left]), .pointer([]), .pointer([]), .pointer([.left]), .pointer([]), .pointer([.right]), .pointer([])])
 
         session.setControlEnabled(true)
         session.sendPointer(.leftDown, at: CGPoint(x: 100, y: 200))
         // A transport blip: the quiet reconnect is a new connection, with no
         // button down on the host.
-        factory.latest.emit(.disconnected(VNCError.connection(.failed(nil))))
+        factory.latest.emit(.disconnected(wireError(.connection(.failed(nil)))))
         XCTAssertEqual(factory.created.count, 2)
         factory.latest.emit(.connected)
         factory.latest.emitFramebufferSize(CGSize(width: 1920, height: 1080))
@@ -925,68 +953,89 @@ final class VNCControlModeTests: XCTestCase {
         feed(2, 200, 0)
         feed(2, 168, 0.1)
         feed(0, 0, 0.2)
-        XCTAssertEqual(factory.latest.pointerEvents.map(\.action), [.scroll(.down), .move, .scroll(.down), .move])
+        XCTAssertEqual(factory.latest.pointerEvents.map(\.input), [.scroll(dx: 0, dy: 1), .scroll(dx: 0, dy: 1)])
         XCTAssertEqual(factory.latest.pointerEvents.first?.x, 960, "from the centre: no cursor yet")
         feed(1, 100, 1)
         feed(0, 0, 1.05)
-        XCTAssertEqual(factory.latest.pointerEvents.suffix(2).map(\.action), [.leftDown, .leftUp])
+        XCTAssertEqual(factory.latest.pointerEvents.suffix(2).map(\.input), [.pointer([.left]), .pointer([])])
         XCTAssertEqual(factory.latest.pointerEvents.last?.x, 960)
         XCTAssertEqual(factory.latest.pointerEvents.last?.y, 540)
     }
 }
 
-/// The scroll case down to the bytes RoyalVNC queues, on an unconnected SDK
-/// connection: research 0.8 says `mouseWheel` sends the wheel pressed and
-/// never the release. The adapter sends one step per call, and the move the
-/// session sends after it is the release, carrying any button still held.
+/// The scroll case down to the bytes RoyalVNC queues, on an adapter that never
+/// connects: research 0.8 says `mouseWheel` sends the wheel pressed and never
+/// the release. The adapter sends one step per SDK call and follows each with
+/// a move to the same point, which is the release and carries any button
+/// still held. The last two tests are for what the backend interface allows
+/// and nothing in the app sends yet.
 @MainActor
 final class VNCScrollRoutingTests: XCTestCase {
-    private func makeConnection() -> VNCConnection {
-        let settings = VNCConnection.Settings(
-            isDebugLoggingEnabled: false, hostname: "example.invalid", port: 5900,
-            isShared: true, isScalingEnabled: false, useDisplayLink: false,
-            // As the app's adapter: anything but .none, which drops input.
-            inputMode: .forwardKeyboardShortcutsIfNotInUseLocally, isClipboardRedirectionEnabled: false,
-            colorDepth: .depth24Bit, frameEncodings: .default
-        )
-        return VNCConnection(settings: settings)
+    private func makeAdapter() -> RoyalVNCConnectionAdapter {
+        RoyalVNCConnectionAdapter(server: Server(name: "studio", host: "example.invalid", username: "",
+                                                 kind: .vncMonitor, vncAuthMethod: VNCAuthMethod.none))
     }
 
     /// The button masks of the PointerEvents queued so far, in order.
-    private func queuedMasks(_ connection: VNCConnection) -> [UInt8] {
+    private func queuedMasks(_ adapter: RoyalVNCConnectionAdapter) -> [UInt8] {
         var masks: [UInt8] = []
-        while let message = connection.clientToServerMessageQueue.dequeue() {
+        while let message = adapter.connection.clientToServerMessageQueue.dequeue() {
             guard let pointer = message as? VNCProtocol.PointerEvent else { continue }
             masks.append(pointer.buttonMask)
         }
         return masks
     }
 
-    private func send(_ actions: [VNCPointerAction], on connection: VNCConnection) {
+    /// As the session sends them: it remembers which buttons are down.
+    private func send(_ actions: [VNCPointerAction], on adapter: RoyalVNCConnectionAdapter) {
+        var held: RemotePointerButtons = []
         for action in actions {
-            RoyalVNCConnectionAdapter.send(action, x: 10, y: 10, on: connection)
+            action.send(to: adapter, x: 10, y: 10, held: &held)
         }
     }
 
     func testEachWheelStepIsPressedThenReleasedByTheMove() {
-        let connection = makeConnection()
-        send([.scroll(.up), .move, .scroll(.down), .move, .scroll(.left), .move, .scroll(.right), .move],
-             on: connection)
-        XCTAssertEqual(queuedMasks(connection), [0x08, 0x00, 0x10, 0x00, 0x20, 0x00, 0x40, 0x00],
+        let adapter = makeAdapter()
+        send([.scroll(.up), .scroll(.down), .scroll(.left), .scroll(.right)], on: adapter)
+        XCTAssertEqual(queuedMasks(adapter), [0x08, 0x00, 0x10, 0x00, 0x20, 0x00, 0x40, 0x00],
                        "buttons 4, 5, 6 and 7, each followed by its release")
     }
 
     func testOneStepPerCall() {
-        let connection = makeConnection()
-        send([.scroll(.down)], on: connection)
-        XCTAssertEqual(queuedMasks(connection), [0x10], "exactly one pressed event, and no release of its own")
+        let adapter = makeAdapter()
+        send([.scroll(.down)], on: adapter)
+        XCTAssertEqual(queuedMasks(adapter), [0x10, 0x00], "exactly one pressed event, then its release")
     }
 
     func testAHeldLeftButtonSurvivesAScroll() {
-        let connection = makeConnection()
-        send([.leftDown, .scroll(.down), .move, .move, .leftUp], on: connection)
-        XCTAssertEqual(queuedMasks(connection), [0x01, 0x11, 0x01, 0x01, 0x00],
+        let adapter = makeAdapter()
+        send([.leftDown, .scroll(.down), .move, .leftUp], on: adapter)
+        XCTAssertEqual(queuedMasks(adapter), [0x01, 0x11, 0x01, 0x01, 0x00],
                        "the wheel goes out with the left button, the move releases only the wheel")
+    }
+
+    /// Several steps in one call, on both axes: the vertical ones go out
+    /// first, and every step is pressed and then released. No step at all
+    /// sends nothing.
+    func testSeveralStepsOnBothAxesAreEachPressedAndReleased() {
+        let adapter = makeAdapter()
+        adapter.scroll(x: 10, y: 10, dx: 0, dy: 0)
+        XCTAssertEqual(queuedMasks(adapter), [], "no step, no event")
+        adapter.scroll(x: 10, y: 10, dx: 2, dy: -3)
+        XCTAssertEqual(queuedMasks(adapter), [0x08, 0x00, 0x08, 0x00, 0x08, 0x00, 0x40, 0x00, 0x40, 0x00],
+                       "three steps up, then two to the right, each followed by its release")
+    }
+
+    /// The middle button, and calls in which more than one button changes.
+    /// RoyalVNC changes one button per event, so each changed button is its
+    /// own event, in the order left, middle, right.
+    func testButtonsThatChangeTogetherGoOutOneAtATime() {
+        let adapter = makeAdapter()
+        adapter.pointer(x: 10, y: 10, buttons: [.left, .right])
+        adapter.pointer(x: 10, y: 10, buttons: [.middle])
+        adapter.pointer(x: 10, y: 10, buttons: [])
+        XCTAssertEqual(queuedMasks(adapter), [0x01, 0x05, 0x04, 0x06, 0x02, 0x00],
+                       "left and right down; left up, middle down, right up; middle up")
     }
 }
 

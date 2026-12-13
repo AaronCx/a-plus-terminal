@@ -133,13 +133,6 @@ final class VNCMetalContext: @unchecked Sendable {
     }
 }
 
-/// A connection that feeds a session's renderer. The session hands its
-/// renderer to any connection that adopts this, before `connect()`.
-@MainActor
-protocol VNCFramebufferRendererFeeding: AnyObject {
-    var framebufferRenderer: VNCFramebufferRenderer? { get set }
-}
-
 // MARK: - Renderer
 
 /// Puts a VNC monitor's remote screen on a `CAMetalLayer`, one per monitor
