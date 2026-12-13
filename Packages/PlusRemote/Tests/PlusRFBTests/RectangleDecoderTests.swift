@@ -105,6 +105,43 @@ final class RectangleDecoderTests: DecoderTestCase {
         XCTAssertFalse(strict.isOpen)
     }
 
+    func testAResizeInTheMiddleOfAnUpdate() throws {
+        // docs/protocol/rfb.md, section 8.2: a DesktopSize makes a new
+        // surface that keeps the top-left part both sizes share and is
+        // black elsewhere, and a rectangle that follows in the same update
+        // is checked against the new size and drawn into the new surface.
+        let before = rectHeader(0, 0, 2, 2, 0) + hex("01 02 03 04")
+        let grow = rectHeader(0, 0, 5, 3, RFBNumbers.PseudoEncoding.desktopSize)
+        let after = rectHeader(4, 2, 1, 1, 0) + hex("e0")
+        let stream = update([before, grow, after])
+        // The framebuffer starts as a real one does, opaque black: what a
+        // resize copies has its 255 already.
+        let run = try XCTUnwrap(assertDecodes(stream, width: 3, height: 2, format: .bits8, patterned: false))
+        XCTAssertEqual(run.resizes, [RemotePixelSize(width: 5, height: 3)])
+        XCTAssertEqual(run.canvas.width, 5)
+        XCTAssertEqual(run.canvas.height, 3)
+        let pixels = run.canvas.pixels()
+        // What the first rectangle drew is kept, and the rest is black.
+        XCTAssertEqual(pixels[0], run.earlier[0].pixel(0, 0))
+        XCTAssertNotEqual(pixels[0], 0xff00_0000)
+        XCTAssertEqual(pixels[1 * 5 + 1], run.earlier[0].pixel(1, 1))
+        XCTAssertEqual(pixels[2], 0xff00_0000)
+        XCTAssertEqual(pixels[3], 0xff00_0000)
+        XCTAssertEqual(pixels[2 * 5 + 0], 0xff00_0000)
+        XCTAssertEqual(pixels[2 * 5 + 4], 0xffff_0000)
+        // The old surface is as the update left it before the resize.
+        XCTAssertEqual(run.earlier.count, 1)
+        // Smaller: the part that is left is kept.
+        let shrink = update([rectHeader(0, 0, 3, 2, 0) + hex("01 02 03 04 05 06"),
+                             rectHeader(0, 0, 2, 1, RFBNumbers.PseudoEncoding.desktopSize)])
+        let small = try XCTUnwrap(assertDecodes(shrink, width: 3, height: 2, format: .bits8, patterned: false))
+        XCTAssertEqual(small.canvas.pixels().count, 2)
+        XCTAssertEqual(small.canvas.pixels(), Array(small.earlier[0].pixels()[..<2]))
+        // A rectangle that fitted only the old size is refused after it.
+        assertRefuses(update([rectHeader(0, 0, 2, 1, RFBNumbers.PseudoEncoding.desktopSize), rectHeader(2, 0, 1, 1, 0) + hex("e0")]),
+                      with: .protocolError("Raw, rectangle 2,0 1x1: outside the 2x1 framebuffer"), width: 3, height: 2, format: .bits8)
+    }
+
     func testEveryCallOutOfTurnIsAFaultOfTheClient() throws {
         let guarded = try makeCanvas(width: 4, height: 4)
         var decoder = try RectangleDecoder(format: .bits32)
