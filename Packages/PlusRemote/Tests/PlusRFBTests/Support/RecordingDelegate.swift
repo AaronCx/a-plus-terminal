@@ -103,8 +103,14 @@ final class RecordingDelegate: RemoteDesktopBackendDelegate {
 
     private static func words(of image: CGImage) -> [UInt32] {
         guard let data = image.dataProvider?.data as Data? else { return [] }
-        return stride(from: 0, to: data.count - 3, by: 4).map { at in
-            UInt32(data[at]) | UInt32(data[at + 1]) << 8 | UInt32(data[at + 2]) << 16 | UInt32(data[at + 3]) << 24
+        // Byte by byte, last byte first. Swift 6.3 gives up on type-checking
+        // the same thing written as one expression of four shifts.
+        return stride(from: 0, to: data.count - 3, by: 4).map { (at: Int) -> UInt32 in
+            var word: UInt32 = 0
+            for place in (0..<4).reversed() {
+                word = word << 8 | UInt32(data[at + place])
+            }
+            return word
         }
     }
 }
