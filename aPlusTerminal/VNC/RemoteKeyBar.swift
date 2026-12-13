@@ -39,6 +39,19 @@ struct RemoteBarLayout: Equatable {
             stride(from: 0, to: group.count, by: pageColumns).map { Array(group[$0..<min($0 + pageColumns, group.count)]) }
         }
     }
+
+    /// The page of this layout that holds the first key of page `page` of
+    /// `old`: where the strip goes when the bar changes its width, so that
+    /// the keys the user was looking at are still in view.
+    func page<Key>(showing page: Int, of old: RemoteBarLayout, in groups: [[Key]]) -> Int {
+        let before = old.pages(of: groups).prefix(max(0, page)).reduce(0) { $0 + $1.count }
+        var counted = 0
+        for (index, keys) in pages(of: groups).enumerated() {
+            counted += keys.count
+            if before < counted { return index }
+        }
+        return 0
+    }
 }
 
 /// One key of the bar.
@@ -217,8 +230,13 @@ struct RemoteKeyBar: View {
     /// dictation sheet.
     var onDictate: () -> Void
 
-    /// The page of the strip that is in view.
-    @State private var page: Int? = 0
+    /// The page of the strip the user is on: where the last scroll of
+    /// theirs ended, or the first one when the keyboard comes up.
+    @State private var place = 0
+    /// The page that is in view, as the strip itself measures it: the dots.
+    @State private var shownPage = 0
+    /// The user's scroll is under way.
+    @State private var scrolling = false
 
     static let rowHeight: CGFloat = 38
     static let dotsHeight: CGFloat = 7
@@ -272,8 +290,13 @@ struct RemoteKeyBar: View {
         .onChange(of: focus.current == .systemKeyboard, initial: true) { _, up in
             guard up else { return }
             // Each time the keyboard comes up: the Shortcuts page.
-            page = 0
+            place = 0
             feedback.prepare()
+        }
+        .onChange(of: layout) { old, new in
+            // A rotation: pages of another width. The user stays with the
+            // keys they were looking at (`strip` goes there).
+            place = new.page(showing: place, of: old, in: RemoteBarKeys.groups(pc: pc))
         }
     }
 
@@ -290,41 +313,80 @@ struct RemoteKeyBar: View {
 
     /// The paged strip: one page per group while a page holds ten keys, more
     /// when it holds fewer. A page that is not full keeps the grid.
+    ///
+    /// The strip is another scroll view in portrait than in landscape, and a
+    /// new one starts at its first page, whatever it is told before it has a
+    /// size. So it goes to `place` whenever its own geometry says that it
+    /// shows another page and the user is not the one who is scrolling.
     private func strip(_ pages: [[RemoteBarKey]]) -> some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 0) {
-                ForEach(Array(pages.enumerated()), id: \.offset) { index, keys in
-                    HStack(spacing: 0) {
-                        ForEach(keys) { key in
-                            keyView(key)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) {
+                    ForEach(Array(pages.enumerated()), id: \.offset) { index, keys in
+                        HStack(spacing: 0) {
+                            ForEach(keys) { key in
+                                keyView(key)
+                            }
+                            ForEach(keys.count..<max(keys.count, layout.pageColumns), id: \.self) { _ in
+                                Color.clear.frame(maxWidth: .infinity)
+                            }
                         }
-                        ForEach(keys.count..<max(keys.count, layout.pageColumns), id: \.self) { _ in
-                            Color.clear.frame(maxWidth: .infinity)
-                        }
+                        .containerRelativeFrame(.horizontal)
+                        .id(index)
                     }
-                    .containerRelativeFrame(.horizontal)
-                    .id(index)
                 }
+                .scrollTargetLayout()
             }
-            .scrollTargetLayout()
+            .scrollTargetBehavior(.paging)
+            .scrollIndicators(.hidden)
+            .onScrollPhaseChange { _, phase, context in
+                // A new scroll view says once that it is idle, before
+                // anybody has scrolled it.
+                let ended = scrolling && phase == .idle
+                scrolling = phase != .idle
+                if ended { place = Self.page(in: context.geometry) }
+            }
+            .onScrollGeometryChange(for: StripView.self) { geometry in
+                StripView(width: geometry.containerSize.width, contentWidth: geometry.contentSize.width,
+                          page: Self.page(in: geometry))
+            } action: { _, now in
+                shownPage = now.page
+                if !scrolling, now.page != place { proxy.scrollTo(place, anchor: .leading) }
+            }
+            .onChange(of: place) {
+                if !scrolling, shownPage != place { proxy.scrollTo(place, anchor: .leading) }
+            }
         }
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $page)
-        .scrollIndicators(.hidden)
         .frame(height: Self.rowHeight)
+    }
+
+    /// What of the strip's geometry can move it to another page.
+    private struct StripView: Equatable {
+        var width: CGFloat
+        var contentWidth: CGFloat
+        var page: Int
+    }
+
+    private static func page(in geometry: ScrollGeometry) -> Int {
+        guard geometry.containerSize.width > 0 else { return 0 }
+        return max(0, Int((geometry.contentOffset.x / geometry.containerSize.width).rounded()))
     }
 
     private func pageDots(count: Int) -> some View {
         HStack(spacing: 5) {
             ForEach(0..<count, id: \.self) { index in
                 Circle()
-                    .fill(Color.primary.opacity(index == (page ?? 0) ? 0.8 : 0.25))
+                    .fill(Color.primary.opacity(index == shownPage ? 0.8 : 0.25))
                     .frame(width: 4, height: 4)
             }
         }
         .frame(maxWidth: .infinity)
         .frame(height: Self.dotsHeight)
-        .accessibilityHidden(true)
+        // Said as a page control is.
+        .accessibilityElement()
+        .accessibilityIdentifier("monitor.keybar.page")
+        .accessibilityLabel("Key Page")
+        .accessibilityValue("\(shownPage + 1) of \(count)")
     }
 
     // MARK: - One key

@@ -101,11 +101,32 @@ struct VNCPillRest: Equatable {
     func isResting(idleFor idle: TimeInterval) -> Bool {
         !keptAwake && idle >= Self.delay
     }
+}
 
-    /// How strongly the pill is drawn: fully, or as a ghost.
-    static func opacity(resting: Bool, increasedContrast: Bool) -> Double {
-        guard resting else { return 1 }
-        return increasedContrast ? 0.6 : 0.35
+/// How the pill is drawn, awake and at rest.
+///
+/// At rest it is a ghost, but one that can be read over anything: it is the
+/// only way out of the Monitor, and a remote desktop is mostly white pages.
+/// So its symbols fade and what is under them does not fade with them. Awake
+/// that is the system's material; at rest it is plain black at a strength
+/// that keeps the symbols apart from it over white and over black alike (at
+/// least three to one, the least a control may have). A faint material
+/// cannot: over a white page the symbols and the pill both turn light grey.
+struct VNCPillLook: Equatable {
+    /// The symbols, the grip and the edge: white, at this opacity.
+    var symbols: Double
+    /// The system's dark material under them.
+    var material: Double
+    /// Black under them.
+    var shade: Double
+
+    static let awake = VNCPillLook(symbols: 1, material: 1, shade: 0)
+
+    static func of(resting: Bool, increasedContrast: Bool) -> VNCPillLook {
+        guard resting else { return awake }
+        return increasedContrast
+            ? VNCPillLook(symbols: 0.9, material: 0, shade: 0.8)
+            : VNCPillLook(symbols: 0.65, material: 0, shade: 0.65)
     }
 }
 
@@ -193,7 +214,7 @@ struct VNCPillMenu: Equatable {
 
 /// The Monitor's floating toolbar: the way out, the keyboard, the Control
 /// switch, Quality and the pop-out, in a capsule that rests after three
-/// seconds and can be dragged by its grip to any corner.
+/// seconds and can be dragged to any corner.
 struct VNCMonitorPill: View {
     let session: VNCMonitorSession
     /// The space the pill may use, in the coordinates of the view it is
@@ -219,7 +240,7 @@ struct VNCMonitorPill: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     /// Measured; the first guess is three items.
-    @State private var size = CGSize(width: 167, height: VNCMonitorPill.height)
+    @State private var size = CGSize(width: 179, height: VNCMonitorPill.height)
     /// The finger's travel while it drags the pill. Goes back to nil by
     /// itself however the drag ends, a cancelled one included.
     @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.3)))
@@ -234,7 +255,7 @@ struct VNCMonitorPill: View {
     @State private var openMenus: Set<VNCPillItem> = []
 
     static let height: CGFloat = 44
-    static let gripWidth: CGFloat = 20
+    static let gripWidth: CGFloat = 32
     private static let itemSide: CGFloat = 44
 
     /// What wakes the pill when it changes.
@@ -259,26 +280,31 @@ struct VNCMonitorPill: View {
         // The ghost is drawn by its styles, not by the view's opacity: a
         // view at 35 percent opacity takes no touches (seen on iOS 26.5: at
         // 60 percent it still does), and a resting pill acts on the first tap.
-        let strength = VNCPillRest.opacity(resting: isResting, increasedContrast: contrast == .increased)
+        let look = VNCPillLook.of(resting: isResting, increasedContrast: contrast == .increased)
         HStack(spacing: 0) {
-            grip(home: home)
+            grip
+                .gesture(drag(from: home))
             ForEach(items, id: \.self) { item in
-                itemView(item)
+                itemView(item, home: home)
                 if item == .close, items.count > 1 {
                     // Keeps the way out apart from the rest.
-                    Color(.separator).opacity(strength)
+                    Color(.separator).opacity(look.symbols)
                         .frame(width: 1, height: 20)
                         .padding(.horizontal, 4)
+                        .frame(height: Self.height)
+                        .contentShape(Rectangle())
+                        .gesture(drag(from: home))
                         .accessibilityHidden(true)
                 }
             }
         }
         .padding(.trailing, 6)
         .frame(height: Self.height)
-        .foregroundStyle(.primary.opacity(strength))
-        .background(.regularMaterial.opacity(strength), in: Capsule())
+        .foregroundStyle(.primary.opacity(look.symbols))
+        .background(.regularMaterial.opacity(look.material), in: Capsule())
+        .background(.black.opacity(look.shade), in: Capsule())
         // Without it the capsule's edge is lost over a dark remote desktop.
-        .overlay(Capsule().strokeBorder(.white.opacity((contrast == .increased ? 0.35 : 0.14) * strength),
+        .overlay(Capsule().strokeBorder(.white.opacity((contrast == .increased ? 0.35 : 0.14) * look.symbols),
                                         lineWidth: 0.5))
         .contentShape(Capsule())
         // The Monitor is black whatever the app's theme.
@@ -310,25 +336,29 @@ struct VNCMonitorPill: View {
             resting = now
         }
         .onChange(of: items) { _, now in
-            // An item that went away while its menu was open never says
-            // that the menu closed.
+            // The connection dropped while a menu was open, and its item
+            // went away. UIKit closes such a menu and says so (seen on iOS
+            // 26.5 and 27.2). Should it ever not, the pill would stay awake
+            // and the owner would leave the keys to nobody: both are put
+            // right here, from what is still there.
+            let wasOpen = !openMenus.isEmpty
             openMenus.formIntersection(now)
+            if wasOpen, openMenus.isEmpty { onMenu(false) }
         }
     }
 
     // MARK: - Moving
 
-    /// Where the pill is held to be dragged: twenty points at its leading
-    /// end. A drag cannot start on an item, because an item that opens a
-    /// menu opens it the moment it is touched (seen on iOS 26.5: the pill
-    /// stayed where it was and the menu came up).
-    private func grip(home: CGRect) -> some View {
+    /// What the pill is meant to be held by to drag it: its leading end. The
+    /// divider and the items that act on a tap can be dragged too. An item
+    /// that opens a menu cannot: it opens the menu the moment it is touched
+    /// (seen on iOS 26.5: the pill stayed where it was and the menu came up).
+    private var grip: some View {
         Capsule()
-            .fill(.tertiary)
+            .fill(.foreground)
             .frame(width: 4, height: 18)
             .frame(width: Self.gripWidth, height: Self.height)
             .contentShape(Rectangle())
-            .gesture(drag(from: home))
             .accessibilityHidden(true)
     }
 
@@ -371,7 +401,7 @@ struct VNCMonitorPill: View {
     // MARK: - Items
 
     @ViewBuilder
-    private func itemView(_ item: VNCPillItem) -> some View {
+    private func itemView(_ item: VNCPillItem, home: CGRect) -> some View {
         switch item {
         case .close:
             menuItem(.close, menu: .close(name: session.server.name, state: session.state),
@@ -380,6 +410,7 @@ struct VNCMonitorPill: View {
             let name = keyboardUp ? "keyboard.chevron.compact.down" : "keyboard"
             buttonItem(.keyboard, symbol: name, label: keyboardUp ? "Hide Keyboard" : "Show Keyboard",
                        action: onKeyboard)
+                .highPriorityGesture(drag(from: home))
         case .pointer:
             // The Control switch. A monitor opens view-only, and the first
             // tap here is the user's explicit choice to send input to the
@@ -394,6 +425,7 @@ struct VNCMonitorPill: View {
                 buttonItem(.pointer, symbol: "cursorarrow.slash", label: "Enable Control") {
                     session.setControlEnabled(true)
                 }
+                .highPriorityGesture(drag(from: home))
             }
         case .quality:
             let current = session.server.effectiveVNCQuality
@@ -403,6 +435,7 @@ struct VNCMonitorPill: View {
             buttonItem(.popOut, symbol: "pip.enter", label: "Pop Out Monitor") {
                 pip.popOut(vnc: session)
             }
+            .highPriorityGesture(drag(from: home))
         }
     }
 

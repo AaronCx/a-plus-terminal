@@ -167,8 +167,10 @@ final class MonitorInputUITests: XCTestCase {
         }
     }
 
-    /// Drags the pill by its grip, the twenty points at its leading end, to
-    /// `point` (in the window, 0 to 1).
+    /// Drags the pill by its grip, at its leading end, to `point` (in the
+    /// window, 0 to 1). It snaps to the corner nearest to its middle, so a
+    /// drag to the leading side ends near the edge: with four items the
+    /// middle is a hundred points to the right of the finger.
     private func dragPill(to point: CGVector) {
         let from = pill.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 10, dy: 22))
         let to = app.windows.firstMatch.coordinate(withNormalizedOffset: point)
@@ -225,16 +227,30 @@ final class MonitorInputUITests: XCTestCase {
 
         XCTAssertTrue(waitForPill("resting", timeout: 6), "the pill never rested: \(String(describing: pill.value))")
         XCTAssertEqual(log().pill, "resting")
-        // Resting, it acts at once: one tap turns Control on.
+        // Resting, it acts at once: one tap turns Control on. That it also
+        // woke is read from the probe's count and not from the pill's state,
+        // which is "resting" again three seconds after the tap.
+        let wakes = try XCTUnwrap(log().wakes)
         pointerItem.tap()
         XCTAssertTrue(keyboardItem.waitForExistence(timeout: 2), "the tap on a resting pill did not act")
-        XCTAssertEqual(pill.value as? String, "visible", "a tap wakes the pill")
+        XCTAssertGreaterThan(try XCTUnwrap(log().wakes), wakes, "a tap wakes the pill")
         XCTAssertEqual(pointerItem.label, "Pointer Mode")
 
-        dragPill(to: CGVector(dx: 0.25, dy: 0.75))
+        dragPill(to: CGVector(dx: 0.1, dy: 0.75))
         XCTAssertTrue(keyboardItem.exists, "the pill lost its items in the drag")
         assertPill(in: .bottomLeading, "after the drag")
         XCTAssertFalse(app.buttons["Back to Sessions"].exists, "the drag opened a menu")
+
+        // An item that acts on a tap can be dragged too, and does not act.
+        let focus = log().focus
+        let from = keyboardItem.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let upperRight = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.25))
+        from.press(forDuration: 0.1, thenDragTo: upperRight, withVelocity: .slow, thenHoldForDuration: 0.2)
+        assertPill(in: .topTrailing, "dragged by its keyboard item")
+        XCTAssertEqual(log().focus, focus, "the drag pressed the item")
+        XCTAssertEqual(keyboardItem.label, "Show Keyboard")
+        dragPill(to: CGVector(dx: 0.1, dy: 0.75))
+        assertPill(in: .bottomLeading, "and by its grip again")
 
         // Relaunched without the launch argument that names a corner: what
         // was saved is what comes back.
@@ -475,6 +491,114 @@ final class MonitorInputUITests: XCTestCase {
         XCTAssertEqual(log().pointers.dropFirst(count).map(\.buttons), [0, 1, 0], "a tap: \(log().words)")
     }
 
+    /// The last thing every way out of typing sends is the release of a
+    /// Command that was locked on the bar: hiding the keyboard, View Only,
+    /// Back to Sessions, and leaving the app. With the keyboard gone there
+    /// would be no bar to unlock it on.
+    func testEveryWayOutLetsGoOfALockedCommand() throws {
+        launchMonitor()
+        pointerItem.tap()
+        XCTAssertTrue(keyboardItem.waitForExistence(timeout: 2), "Control did not come on")
+        let command = keyBar.key("command")
+
+        /// The keyboard up and Command locked: down on the host.
+        func lockCommand(_ way: String) {
+            if !keyBar.bar.exists {
+                keyboardItem.tap()
+                XCTAssertTrue(keyBar.bar.waitForExistence(timeout: 5), "no key bar, before \(way)")
+            }
+            XCTAssertTrue(waitForFocus("systemKeyboard"), "before \(way): \(log().focus ?? "nil")")
+            XCTAssertTrue(keyBar.lock(command), "Command did not lock, before \(way)")
+            XCTAssertEqual(log().keysLeftDown, [0xFFEB], "before \(way): \(log().words)")
+        }
+        /// And now up again, once.
+        func assertReleased(after way: String) {
+            let deadline = Date().addingTimeInterval(5)
+            while log().keysLeftDown != [], Date() < deadline { usleep(100_000) }
+            let seen = log()
+            XCTAssertEqual(seen.keysLeftDown, [], "\(way) left Command down: \(seen.words)")
+            XCTAssertEqual(seen.words.last, "K-ffeb", "\(way): \(seen.words)")
+            XCTAssertEqual(seen.words.filter { $0 == "K+ffeb" }.count, seen.words.filter { $0 == "K-ffeb" }.count)
+        }
+
+        lockCommand("the hide key")
+        let hide = keyBar.key("hideKeyboard")
+        keyBar.bringIntoView(hide)
+        hide.tap()
+        assertReleased(after: "the hide key")
+        XCTAssertTrue(waitForFocus("hardwareKeys"))
+
+        lockCommand("the pill's keyboard item")
+        keyboardItem.tap()
+        assertReleased(after: "the pill's keyboard item")
+
+        lockCommand("View Only")
+        pick("View Only")
+        assertReleased(after: "View Only")
+        pointerItem.tap()
+        XCTAssertTrue(keyboardItem.waitForExistence(timeout: 2), "Control did not come on again")
+
+        lockCommand("Back to Sessions")
+        closeItem.tap()
+        let back = app.buttons["Back to Sessions"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "the Close menu")
+        back.tap()
+        XCTAssertTrue(app.buttons["Close Monitor"].firstMatch.waitForExistence(timeout: 5), "not back on the list")
+        // The record is read once the Monitor is open again: opening it
+        // sends nothing.
+        app.staticTexts[Self.monitorName].firstMatch.tap()
+        XCTAssertTrue(pill.waitForExistence(timeout: 5), "the Monitor did not come back")
+        XCTAssertTrue(keyboardItem.waitForExistence(timeout: 5), "not the monitor that was left")
+        assertReleased(after: "Back to Sessions")
+        XCTAssertEqual(log().connections, 1)
+
+        lockCommand("leaving the app")
+        XCUIDevice.shared.press(.home)
+        // Away from the front, in the background or suspended already. By an
+        // expectation: the app's state only moves on while XCTest's run loop
+        // runs, which a loop that sleeps keeps from happening.
+        let away = NSPredicate { app, _ in (app as? XCUIApplication)?.state != .runningForeground }
+        expectation(for: away, evaluatedWith: app)
+        waitForExpectations(timeout: 30)
+        app.activate()
+        XCTAssertTrue(pill.waitForExistence(timeout: 30), "the Monitor is not in front")
+        assertReleased(after: "leaving the app")
+        // A stay of more than five seconds pauses the monitor, and then
+        // there is no key bar to ask.
+        if command.exists {
+            XCTAssertEqual(command.value as? String, "off", "nothing is locked on the bar either")
+        }
+    }
+
+    /// The connection drops while one of the pill's menus is open, and the
+    /// item goes away with it, so the menu never says that it closed. The
+    /// keys, which were given up for the menu, come back all the same.
+    func testHardwareKeysComeBackWhenAMenusItemGoesAwayWithTheConnection() throws {
+        launchMonitor()
+        pointerItem.tap()
+        XCTAssertTrue(keyboardItem.waitForExistence(timeout: 2), "Control did not come on")
+        XCTAssertTrue(waitForFocus("hardwareKeys"), "\(log().focus ?? "nil")")
+
+        qualityItem.tap()
+        XCTAssertTrue(app.buttons["Sharp"].firstMatch.waitForExistence(timeout: 5), "the Quality menu")
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("com.aaroncx.aplusterminal.test.monitor-drop" as CFString), nil, nil, true)
+
+        // The item is gone for as long as the reconnect takes (two seconds).
+        var itemWentAway = false
+        let deadline = Date().addingTimeInterval(10)
+        while !(itemWentAway && qualityItem.exists), Date() < deadline {
+            if !qualityItem.exists { itemWentAway = true }
+            usleep(50_000)
+        }
+        XCTAssertTrue(itemWentAway, "the Quality item never went away: was the connection cut?")
+        XCTAssertTrue(qualityItem.exists, "the Monitor did not come back")
+        XCTAssertEqual(log().connections, 2, "the Monitor reconnects once")
+        XCTAssertTrue(waitForFocus("hardwareKeys"), "nobody has the keys: \(log().focus ?? "nil")")
+        XCTAssertTrue(waitForPill("resting", timeout: 6), "and the pill rests again")
+    }
+
     /// The pill's pointer menu, opened, and one of its entries chosen.
     private func pick(_ entry: String, file: StaticString = #filePath, line: UInt = #line) {
         pointerItem.tap()
@@ -624,6 +748,16 @@ final class MonitorInputUITests: XCTestCase {
         XCTAssertEqual(canvas.value as? String, "Touch")
     }
 
+    /// Whether a key of the strip is in view: wholly on screen, and not
+    /// paged away behind the ten fixed keys.
+    private func shows(_ element: XCUIElement, on screen: CGRect) -> Bool {
+        element.exists && screen.contains(settledFrame(of: element)) && element.isHittable
+    }
+
+    private func shows(_ key: String, of bar: MonitorKeyBar, on screen: CGRect) -> Bool {
+        shows(bar.key(key), on: screen)
+    }
+
     private static let fixedKeys = ["esc", "tab", "control", "option", "command", "shift", "left", "down", "up", "right"]
 
     /// U8, upright. Two rows: the paged strip, and under it the ten fixed
@@ -669,6 +803,10 @@ final class MonitorInputUITests: XCTestCase {
         launchMonitor()
         raiseKeyboard()
         let bar = keyBar
+        XCTAssertEqual(bar.page, "1 of 4")
+        bar.pageStrip()
+        XCTAssertTrue(shows("fn", of: bar, on: window), "the strip did not page")
+        XCTAssertEqual(bar.page, "2 of 4")
 
         // A simulator can stop turning apps altogether until it is
         // restarted (seen once on iOS 26.5, after the app had crashed while
@@ -694,18 +832,35 @@ final class MonitorInputUITests: XCTestCase {
         // Inside the side insets, and the strip follows the fixed keys in
         // the same row.
         XCTAssertGreaterThan(keys[0].minX, 0, "the first key is under the Dynamic Island's side: \(keys[0])")
-        let copy = bar.shortcut("copy").frame
-        XCTAssertGreaterThanOrEqual(copy.minX, keys[9].maxX - 0.5, "\(copy)")
-        XCTAssertEqual(copy.midY, keys[9].midY, accuracy: 0.5, "one row: \(copy) beside \(keys[9])")
+        let fn = bar.key("fn").frame
+        XCTAssertGreaterThanOrEqual(fn.minX, keys[9].maxX - 0.5, "\(fn)")
+        XCTAssertEqual(fn.midY, keys[9].midY, accuracy: 0.5, "one row: \(fn) beside \(keys[9])")
         let canvasFrame = settledFrame(of: canvas)
         XCTAssertEqual(canvasFrame.maxY, frame.minY, accuracy: 0.5, "the canvas \(canvasFrame) does not end at the bar \(frame)")
         XCTAssertEqual(canvasFrame.width, screen.width, accuracy: 0.5)
+        // The strip shows the keys it showed before the turn, the function
+        // keys, and the dots say the page it shows.
+        XCTAssertTrue(shows("fn", of: bar, on: screen), "fn is not in view: \(bar.key("fn").frame)")
+        XCTAssertFalse(shows(bar.shortcut("copy"), on: screen), "the strip is back on its first page")
+        XCTAssertEqual(bar.page, "3 of 7")
 
         // And upright again: two rows.
         XCTAssertTrue(turn(to: .portrait) { self.app.frame.height > self.app.frame.width },
                       "the app did not turn back: app \(app.frame), bar \(bar.bar.frame), windows \(windowFrames)")
         frame = settledFrame(of: bar.bar)
         XCTAssertEqual(bar.key("esc").frame.maxY, frame.minY + 89, accuracy: 0.5, "two rows again")
+        XCTAssertTrue(shows("fn", of: bar, on: app.frame), "fn is not in view: \(bar.key("fn").frame)")
+        XCTAssertEqual(bar.page, "2 of 4")
+        // A page the user goes to now is kept as well, and the strip starts
+        // from its first page when the keyboard comes up again.
+        bar.pageStrip()
+        XCTAssertEqual(bar.page, "3 of 4")
+        keyboardItem.tap()
+        XCTAssertTrue(waitForFocus("hardwareKeys"), "the keyboard did not go: \(log().focus ?? "nil")")
+        keyboardItem.tap()
+        XCTAssertTrue(waitForFocus("systemKeyboard"), "the keyboard did not come back: \(log().focus ?? "nil")")
+        XCTAssertTrue(shows(bar.shortcut("copy"), on: app.frame), "not the first page: \(bar.shortcut("copy").frame)")
+        XCTAssertEqual(bar.page, "1 of 4")
         XCTAssertEqual(settledFrame(of: canvas).maxY, frame.minY, accuracy: 0.5)
         XCTAssertEqual(log().focus, "systemKeyboard", "the keyboard survives a rotation")
     }
