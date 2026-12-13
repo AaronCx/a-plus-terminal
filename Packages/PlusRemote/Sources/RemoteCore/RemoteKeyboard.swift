@@ -624,17 +624,20 @@ public struct RemoteKeyboard: Sendable {
     ///
     /// When the accent went to the host (`hostHasAccent`), the host composes,
     /// and typing what the system composed as well would give the accent
-    /// twice. The key's own character goes out instead: the letter without
-    /// its accent, a space for the bare accent, the second of two.
+    /// twice. The key's own character goes out instead: the second of two, a
+    /// space for the bare accent, the letter without its accent. A character
+    /// the key gives without any accent goes out as it is: the system may
+    /// have had none waiting any more.
     private func typedCharacter(for press: RemoteKeyPress) -> (accent: Character?, character: Character)? {
         let reported = press.characters.map { RemoteKeyLayout.typeable(String($0)) }
         guard reported.count == 1 || reported.count == 2, let last = reported[reported.count - 1],
               let first = reported[0] else { return nil }
         guard hostHasAccent else { return (reported.count == 2 ? first : nil, last) }
-        if let own = RemoteKeyLayout.typeable(press.charactersIgnoringModifiers), own.isLetter || own == " " {
-            return (nil, press.modifiers.contains(.shift) ? RemoteKeyLayout.shifted(own) : own)
-        }
-        return (nil, last)
+        if reported.count == 2 { return (nil, last) }
+        let own = RemoteKeyLayout.typeable(press.charactersIgnoringModifiers)
+        if own == " " { return (nil, " ") }
+        if let own, last == own || last == RemoteKeyLayout.shifted(own) { return (nil, last) }
+        return (nil, RemoteKeyLayout.withoutAccent(last))
     }
 
     /// A hardware key pressed while Control, Alt or Super is down, or about
@@ -648,12 +651,13 @@ public struct RemoteKeyboard: Sendable {
     /// its position, when the system reported nothing usable, and when it
     /// is a letter that is not a Latin one, because a host's shortcuts are
     /// named after Latin letters. With Shift it is the capital of a letter,
-    /// or the US pair of any other key. Where the key is no letter, the
-    /// user's own Shift is held and the system reported for the press a
-    /// usable character that is not the plain key, it is that character
-    /// instead, unless Option (which makes other characters) is held. For a
-    /// letter such a character is the letter with an accent on it, which is
-    /// no part of a shortcut. A Shift from a key bar has no layout to ask.
+    /// or the US pair of any other key. Where the user's own Shift is held
+    /// and the system reported for the press a usable character that is not
+    /// the plain key, it is that character instead ("2" on the French key of
+    /// "é"), unless Option (which makes other characters) is held, and
+    /// unless both are letters: then it is the letter with an accent on it,
+    /// which is no part of a shortcut. A Shift from a key bar has no layout
+    /// to ask.
     private func shortcutStroke(for press: RemoteKeyPress, shift: Bool) -> RemoteKeyLayout.Stroke? {
         let position = RemoteKeyLayout.plainCharacter(forUsage: press.id.usage)
         var own = RemoteKeyLayout.typeable(press.charactersIgnoringModifiers)
@@ -662,8 +666,9 @@ public struct RemoteKeyboard: Sendable {
         var character = RemoteKeyLayout.small(base)
         if shift {
             character = RemoteKeyLayout.shifted(character)
-            if let own, !own.isLetter, press.modifiers.contains(.shift), !press.modifiers.contains(.option),
-               let reported = RemoteKeyLayout.typeable(press.characters), reported != own {
+            if let own, press.modifiers.contains(.shift), !press.modifiers.contains(.option),
+               let reported = RemoteKeyLayout.typeable(press.characters), reported != own,
+               !own.isLetter || !reported.isLetter {
                 character = reported
             }
         }

@@ -233,6 +233,23 @@ final class RemoteHardwareKeyTests: RemoteKeyboardTestCase {
         XCTAssertEqual(held, "Super_L Shift_L")
     }
 
+    /// The same on a key whose plain character is a letter, as the digit row
+    /// of a French layout has them: Command, Shift and the key of "é" is 2,
+    /// from the keyboard's Command and from a key bar's alike. A letter with
+    /// an accent on it is still no part of a shortcut.
+    func testAShortcutUsesTheLayoutsDigitOnAKeyThatIsALetter() {
+        XCTAssertEqual(keyDown(hardwareKey(0xE3, "", "", [.command])), "Super_L↓")
+        XCTAssertEqual(keyDown(hardwareKey(0xE1, "", "", [.command, .shift])), "Shift_L↓")
+        XCTAssertEqual(keyDown(hardwareKey(0x1F, "2", "é", [.command, .shift])), "2↓")
+
+        keyboard = RemoteKeyboard()
+        XCTAssertEqual(lock(.command), "Super_L↓")
+        XCTAssertEqual(keyDown(hardwareKey(0xE1, "", "", [.shift]), at: 1), "Shift_L↓")
+        XCTAssertEqual(keyDown(hardwareKey(0x1F, "2", "é", [.shift]), at: 1), "2↓")
+        XCTAssertEqual(keyUp(0x1F, at: 1), "2↑")
+        XCTAssertEqual(keyDown(hardwareKey(0x08, "É", "e", [.shift]), at: 1), "E↓")
+    }
+
     /// H21. French Command and the key that types "&" unshifted: no Shift
     /// is made up.
     func testAShortcutNeverGetsAShiftNobodyPressed() {
