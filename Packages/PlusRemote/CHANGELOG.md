@@ -6,6 +6,17 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `RemoteCore`: four corrections to `RemoteKeyboard`. No public declaration
+  changed. An accent made with Option on a hardware keyboard is composed
+  once, by the host, which has the accent as an Alt chord: the letter after
+  it is sent as itself, where the composed letter was sent as well, and a key
+  that does not combine with an accent is typed, where it was lost. A held
+  key stops repeating when Control, Alt or Super goes down or comes up: it
+  went on as another combination, such as a plain "z" after Command-Z. A
+  shortcut on a layout without Latin letters sends the Latin letter of the
+  key's position. A letter in a shortcut never carries an accent the system
+  put on it. `docs/keyboard.md` has the rules, and now says what the pace of
+  typed text bounds: characters in one call, not key events.
 - `RemoteCore`: `RemoteKeyboard`, the keyboard layer, with
   `RemoteKeyboard.Configuration`. It turns text, key bar taps, sticky
   modifiers, shortcuts and physical keys (a hardware keyboard, or keys an app

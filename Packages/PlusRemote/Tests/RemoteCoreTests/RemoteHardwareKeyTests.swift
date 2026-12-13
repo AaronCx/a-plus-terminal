@@ -168,6 +168,39 @@ final class RemoteHardwareKeyTests: RemoteKeyboardTestCase {
         XCTAssertEqual(keyDown(hardwareKey(0x50), at: 1), "Home↓")
     }
 
+    /// The whole fn layer, written out: five keys with a name, for a bar key
+    /// and for a physical one, and the twelve keys of the digit row, which
+    /// are F1 to F12 for physical keys only.
+    func testEveryKeyOfTheFnLayer() {
+        let named: [(key: RemoteNamedKey, usage: Int, becomes: String)] = [
+            (.leftArrow, 0x50, "Home"), (.rightArrow, 0x4F, "End"),
+            (.upArrow, 0x52, "PageUp"), (.downArrow, 0x51, "PageDown"),
+            (.backspace, 0x2A, "0xFFFF"),
+        ]
+        let digits: [(usage: Int, character: String, becomes: String)] = [
+            (0x1E, "1", "F1"), (0x1F, "2", "F2"), (0x20, "3", "F3"), (0x21, "4", "F4"),
+            (0x22, "5", "F5"), (0x23, "6", "F6"), (0x24, "7", "F7"), (0x25, "8", "F8"),
+            (0x26, "9", "F9"), (0x27, "0", "F10"), (0x2D, "-", "F11"), (0x2E, "=", "F12"),
+        ]
+        XCTAssertEqual(lock(.function), "")
+        for row in named {
+            XCTAssertEqual(tap(.named(row.key), at: 1), "\(row.becomes)↓ \(row.becomes)↑", "\(row.key)")
+            XCTAssertEqual(keyDown(hardwareKey(row.usage), at: 1), "\(row.becomes)↓", "\(row.key)")
+            XCTAssertEqual(keyUp(row.usage, at: 1), "\(row.becomes)↑", "\(row.key)")
+        }
+        for row in digits {
+            XCTAssertEqual(keyDown(drawnKey(row.usage), at: 1), "\(row.becomes)↓", row.character)
+            XCTAssertEqual(drawnKeyUp(row.usage, at: 1), "\(row.becomes)↑", row.character)
+            XCTAssertEqual(keyDown(hardwareKey(row.usage, row.character, row.character), at: 1), "\(row.becomes)↓")
+            XCTAssertEqual(keyUp(row.usage, at: 1), "\(row.becomes)↑")
+            // A bar key and typed text are characters: fn leaves them alone.
+            XCTAssertEqual(insert(row.character, at: 1), "\(row.character)↓ \(row.character)↑")
+        }
+        // Every other key with a name is itself.
+        XCTAssertEqual(tap(.named(.tab), at: 1), "Tab↓ Tab↑")
+        XCTAssertEqual(tap(.named(.forwardDelete), at: 1), "0xFFFF↓ 0xFFFF↑")
+    }
+
     /// H18. Keys that have no value send nothing at all: Print Screen, F13,
     /// Num Lock, the application key, mute.
     func testKeysWithNoValueSendNothing() {
@@ -225,6 +258,48 @@ final class RemoteHardwareKeyTests: RemoteKeyboardTestCase {
                 "characters \(row.reported.debugDescription)"
             )
         }
+    }
+
+    /// Option and Shift in a shortcut: the system's `characters` is then a
+    /// symbol Option composed, which is never sent. The US pair is.
+    func testOptionAndShiftInAShortcutNeverSendTheComposedSymbol() {
+        XCTAssertEqual(keyDown(hardwareKey(0xE2, "", "", [.option])), "Alt_L↓")
+        XCTAssertEqual(keyDown(hardwareKey(0xE1, "", "", [.option, .shift])), "Shift_L↓")
+        XCTAssertEqual(keyDown(hardwareKey(0x06, "Ç", "c", [.option, .shift])), "C↓")
+        XCTAssertEqual(keyUp(0x06), "C↑")
+        XCTAssertEqual(keyDown(hardwareKey(0x25, "°", "8", [.option, .shift])), "*↓")
+    }
+
+    /// A layout whose letters are not Latin: the key of a shortcut is the
+    /// Latin letter a US keyboard has at that position, because that is the
+    /// key a host's shortcuts are named after. A letter of a Latin layout
+    /// stays what it is, with or without a mark, and so does anything that
+    /// is no letter. Typed text is never touched by this.
+    func testAShortcutOnALayoutWithoutLatinLettersUsesThePosition() {
+        // Russian, Greek and Hebrew for the key of "c"; Russian for ".".
+        for letter in ["с", "ψ", "ב"] {
+            keyboard = RemoteKeyboard()
+            XCTAssertEqual(keyDown(hardwareKey(0xE3, "", "", [.command])), "Super_L↓")
+            XCTAssertEqual(keyDown(hardwareKey(0x06, letter, letter, [.command])), "c↓", letter)
+            XCTAssertEqual(keyUp(0x06), "c↑", letter)
+        }
+        XCTAssertEqual(keyDown(hardwareKey(0x37, "ю", "ю", [.command])), ".↓")
+        XCTAssertEqual(keyUp(0x37), ".↑")
+        // With Shift the capital Latin letter, not the capital reported.
+        XCTAssertEqual(keyDown(hardwareKey(0xE1, "", "", [.command, .shift])), "Shift_L↓")
+        XCTAssertEqual(keyDown(hardwareKey(0x1D, "Я", "я", [.command, .shift])), "Z↓")
+        XCTAssertEqual(keyUp(0x1D), "Z↑")
+        XCTAssertEqual(keyUp(0xE1), "Shift_L↑")
+        // Latin letters of other layouts, at another place or with a mark.
+        XCTAssertEqual(keyDown(hardwareKey(0x14, "a", "a", [.command])), "a↓")
+        XCTAssertEqual(keyUp(0x14), "a↑")
+        XCTAssertEqual(keyDown(hardwareKey(0x33, "ö", "ö", [.command])), "0xF6↓")
+        XCTAssertEqual(keyUp(0x33), "0xF6↑")
+        XCTAssertEqual(keyDown(hardwareKey(0x2F, "ơ", "ơ", [.command])), "0x010001A1↓")
+        XCTAssertEqual(keyUp(0x2F), "0x010001A1↑")
+        XCTAssertEqual(keyUp(0xE3), "Super_L↑")
+        // Plain typing is the letter itself.
+        XCTAssertEqual(keyDown(hardwareKey(0x06, "с", "с")), "0x01000441↓")
     }
 
     /// H23. Caps Lock does not touch a shortcut.

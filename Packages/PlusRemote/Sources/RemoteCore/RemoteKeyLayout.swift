@@ -74,6 +74,17 @@ enum RemoteKeyLayout {
         return character
     }
 
+    /// A letter of a script that is not Latin (Cyrillic, Greek, Hebrew and
+    /// so on). The Latin letters, with and without marks, are the letters
+    /// below U+0250 and those of U+1E00 to U+1EFF.
+    static func isLetterOutsideLatin(_ character: Character) -> Bool {
+        guard character.isLetter, let first = character.unicodeScalars.first else { return false }
+        switch first.value {
+        case ..<0x250, 0x1E00...0x1EFF: return false
+        default: return true
+        }
+    }
+
     // MARK: Hardware key positions (USB HID usage numbers)
 
     /// Keys with a name: the same on every layout.

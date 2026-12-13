@@ -63,6 +63,28 @@ final class RemoteTextPacingTests: RemoteKeyboardTestCase {
         XCTAssertEqual(keyboard.pendingTextCount, 8)
     }
 
+    /// What one call can send. The pace counts characters, so the number of
+    /// key events depends on them: 2 for a plain one, 4 for one under its
+    /// own Shift, and 2 for every scalar of one that is made of several.
+    /// Modifiers taken up for the text add their own.
+    func testHowManyKeyEventsOneCallSends() {
+        XCTAssertEqual(keyboard.insertText(letters(100), at: 0).count, 16 * 2)
+        keyboard = RemoteKeyboard()
+        XCTAssertEqual(keyboard.insertText(String(repeating: "A", count: 100), at: 0).count, 16 * 4)
+        XCTAssertEqual(keyboard.advance(to: 0.016).count, 8 * 4)
+
+        keyboard = RemoteKeyboard()
+        XCTAssertEqual(lock(.command, at: 0), "Super_L↓")
+        XCTAssertEqual(lock(.shift, at: 1), "Shift_L↓")
+        XCTAssertEqual(keyboard.insertText(String(repeating: "A", count: 16), at: 2).count, 2 + 16 * 4 + 2)
+
+        // Four people joined into one character: seven scalars.
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"
+        XCTAssertEqual(family.count, 1)
+        keyboard = RemoteKeyboard()
+        XCTAssertEqual(keyboard.insertText(String(repeating: family, count: 16), at: 0).count, 16 * 7 * 2)
+    }
+
     /// P6. A locked modifier is back down before the key that wants it.
     func testALockedModifierIsBackBeforeTheKeyBehindTheText() throws {
         XCTAssertEqual(tapModifier(.command, at: 0), "")

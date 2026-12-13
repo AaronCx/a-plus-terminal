@@ -125,6 +125,36 @@ final class RemoteStickyModifierTests: RemoteKeyboardTestCase {
         XCTAssertEqual(keyboard.state(of: .command), .armed)
     }
 
+    /// A click while a held key is using an armed modifier: the modifier is
+    /// the key's, so the click neither takes it down again nor lets it go.
+    func testAClickDoesNotReleaseTheModifierAHeldKeyIsUsing() {
+        XCTAssertEqual(tapModifier(.shift, at: 0), "")
+        XCTAssertEqual(keyDown(hardwareKey(0x04, "a", "a"), at: 1), "Shift_L↓ A↓")
+        XCTAssertEqual(keyText(keyboard.pointerButtonsWillGoDown(at: 1.1)), "")
+        XCTAssertEqual(keyText(keyboard.pointerButtonsDidGoUp(at: 1.2)), "")
+        XCTAssertEqual(held, "Shift_L A")
+        XCTAssertEqual(keyUp(0x04, at: 1.3), "A↑ Shift_L↑")
+    }
+
+    /// Two taps that wait behind paced text are measured between the taps,
+    /// not from when the text lets them through: far apart they cancel,
+    /// close together they lock.
+    func testADoubleTapBehindTextIsMeasuredBetweenTheTaps() {
+        for (second, state) in [(0.6, RemoteModifierState.off), (0.2, .locked)] {
+            keyboard = RemoteKeyboard()
+            _ = insert(String(repeating: "a", count: 60), at: 0)
+            _ = tapModifier(.command, at: 0.001)
+            _ = tapModifier(.command, at: second)
+            XCTAssertGreaterThan(keyboard.pendingTextCount, 0, "both taps wait behind the text")
+            XCTAssertEqual(keyboard.state(of: .command), .off, "and have done nothing yet")
+            _ = advance(to: 2)
+            _ = advance(to: 3)
+            XCTAssertEqual(keyboard.pendingTextCount, 0)
+            XCTAssertEqual(keyboard.state(of: .command), state, "the second tap at \(second)")
+            XCTAssertEqual(held, state == .locked ? "Super_L" : "")
+        }
+    }
+
     /// S15. fn sends nothing and changes what an arrow means.
     func testAnArmedFnTurnsTheLeftArrowIntoHome() {
         XCTAssertEqual(tapModifier(.function, at: 0), "")

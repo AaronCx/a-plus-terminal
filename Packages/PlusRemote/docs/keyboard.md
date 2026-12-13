@@ -144,10 +144,16 @@ the modifiers, Caps Lock); characters come from what the system reported.
    is what the user's layout gives for it: without Shift the key's character
    with no modifier (`charactersIgnoringModifiers`, or the US character of
    the position when that is unusable); with Shift the capital of a letter
-   or the US pair of any other key; and where the user's own Shift is held,
-   Option is not, and the system reported one usable character that is not
-   the plain key in either case, that character. German Command, Shift and
-   7 is `Super_L↓ Shift_L↓ /↓`.
+   or the US pair of any other key; and for a key that is no letter, where
+   the user's own Shift is held, Option is not, and the system reported one
+   usable character that is not the plain key, that character. German
+   Command, Shift and 7 is `Super_L↓ Shift_L↓ /↓`. A letter is always the
+   letter: what the system reports for it beyond that is an accent (item 5).
+   **A letter that is not a Latin one** (a Russian, Greek, Hebrew or Arabic
+   layout) is replaced by the US character of its position: the key of
+   Command-C is "c" on every host, whatever the letter on the key. What a
+   system reports for such a layout, and what a host does with the letter
+   itself, has not been observed; section 12 has what this leaves open.
 3. **Option is always a modifier.** Option and "c" send Alt and "c", and the
    host decides what that means. This is the opposite of what the protocol
    advises for a keyboard whose modifiers also make characters
@@ -160,12 +166,32 @@ the modifiers, Caps Lock); characters come from what the system reported.
    it cannot drift from the keyboard's light. A drawn Caps Lock key toggles
    the same state.
 5. **"Usable"** means exactly one character, with no control character and
-   nothing from the private use area. An empty string (a dead key), a
+   nothing from the private use area. An empty string (an accent key), a
    control character and the system's names for special keys are not. In
    plain typing such a key types nothing; in a shortcut it falls back to the
-   position. The keyboard composes no accents itself: no dead-key keysym
-   has a source, and the host never receives the dead key, so composing is
-   left to the system wherever an owner can let it.
+   position.
+   **Accents.** An accent key (a dead key) and the letter after it are put
+   together by exactly one side, and which one depends on who got the accent
+   key. The keyboard composes nothing itself.
+   - *An accent key that needs no Option* sends nothing: no keysym for it
+     has a source. The system composes, the next key reports the result
+     ("é"), and that is typed. Where the two do not combine, the next key
+     reports both characters together (the accent and "x"): the accent is
+     typed and then the key.
+   - *An accent made with Option* (Option and E, then E, on a US layout) has
+     gone to the host as Alt and "e" by item 3, so the host composes, as it
+     does for a key bar's Option. The system composes as well and reports
+     "é" for the next key. Sending that too would give the accent twice, so
+     the next key goes out as itself: `Alt_L↓ e↓ e↑ Alt_L↑ e↓ e↑`. Shift and
+     Caps Lock apply to it. A key that does not combine goes out alone, and a
+     space as a space. The wait ends with that key, with a key that has a
+     name, and with a shortcut. On a host that makes nothing of the Alt
+     chord, the plain letter is what arrives.
+   - *In a shortcut* an accent has no part: the key is the letter.
+
+   What iOS reports for the Option accents of a US layout was observed in a
+   simulator (2026-12-13). An accent key without Option, and what a Mac
+   makes of either stream, were not.
 6. **The flags are a cross-check** on every hardware key that types. A flag
    whose modifier has no known press makes the keyboard press that
    modifier's left key, owned by the flag. A recorded modifier press whose
@@ -236,9 +262,12 @@ One state machine per modifier:
   Command-Q, and stopping the text half way leaves nothing down.
 - **Pace.** The first `textBurst` (16) characters go out at once, then
   `textSlice` (8) every `textInterval` (16 milliseconds): 500 characters a
-  second, and never more than 64 key events in one call. Text longer than
-  `maximumTextLength` (10,000) is not typed at all: a refusal is better than
-  a silent cut or minutes of typing.
+  second. What is bounded is the characters in one call, not the key events:
+  16 characters are 32 events, or 64 when each needs its own Shift, plus two
+  for every modifier that is taken up for the text; and a character made of
+  several scalars is two events for each (16 emoji of a family of four are
+  224). Text longer than `maximumTextLength` (10,000 characters) is not typed
+  at all: a refusal is better than a silent cut or minutes of typing.
 - **Order.** Every source call joins one queue, and a call that is not a
   character runs when it reaches the head. So a key, a bar key or a modifier
   tap made while text is pending waits behind the text, in the order the
@@ -274,6 +303,14 @@ One state machine per modifier:
   alone. `keyUp` stops the repeat before anything else runs, so a release
   and a late wake-up can come in either order and neither leaves the key
   down.
+- **Only under the modifiers it was pressed with.** When Control, Alt or
+  Super goes down or comes up while a key is held, from whatever source, the
+  repeat is over: the same key is another combination now, and nobody
+  pressed that one. Command and Z held, with Command let go of a moment
+  before Z, would type a "z" into the document; a "w" held for text, and
+  then Command, would close a window. The key stays down until it comes up.
+  Some keyboards and systems go on repeating here. Not doing so is a choice
+  of ours. Shift does not end a repeat.
 - **A key in a shortcut repeats as what it is under the Shift of the
   moment.** It has no Shift fix, because its Shift is the user's. If the
   user lets go of Shift, or presses it, while the key is held, the repeat
@@ -287,8 +324,8 @@ One state machine per modifier:
 
 | Call | Sends | Forgets |
 |---|---|---|
-| `releaseKeys(from:at:)` | ups for that source's keys that type, then for its modifiers; for `hardware` also the modifiers known only from flags | that source's presses and its calls that have not run; for `hardware` also Caps Lock, whose keyboard is gone. Bar modifiers and pending text stay |
-| `releaseAll(at:)` | ups for everything that is down: keys that type first, then modifiers, each group in the reverse of the order it went down | everything sent or pending: text, the repeat, armed and locked modifiers. Caps Lock stays: nothing of it was sent, and the keyboard's light is still on |
+| `releaseKeys(from:at:)` | ups for that source's keys that type, then for its modifiers; for `hardware` also the modifiers known only from flags | that source's presses and its calls that have not run; for `hardware` also Caps Lock and an accent that waits for its letter, whose keyboard is gone. Bar modifiers and pending text stay |
+| `releaseAll(at:)` | ups for everything that is down: keys that type first, then modifiers, each group in the reverse of the order it went down | everything sent or pending: text, the repeat, armed and locked modifiers. Caps Lock stays: nothing of it was sent, and the keyboard's light is still on. An Option accent stays too: the host still has it |
 | `reset()` | nothing | everything, Caps Lock included: the keyboard is as new, and the next hardware press reports Caps Lock again |
 | `setConfiguration(_:at:)` | what `releaseAll(at:)` sends, when the configuration differs | everything, then takes the new configuration |
 
@@ -316,5 +353,11 @@ Everything above that concerns a host was seen on one X server
 Super, with a Shift made up or taken up for one key, with a capital outside
 ASCII under a made-up Shift, with a repeat made of ups and downs, and with
 keys held when a connection drops, needs our own observation against such a
-host (`docs/protocol/rfb.md`, section 3). Until then each of those rules is
-a choice, and is described as one.
+host (`docs/protocol/rfb.md`, section 3). So does whether a Mac puts an
+accent that came as Alt and "e" on the letter after it (section 6, item 5).
+Until then each of those rules is a choice, and is described as one.
+
+A known limit of shortcuts on a layout without Latin letters (section 6,
+item 2): only a letter is replaced. Where such a layout has a punctuation
+mark on a key that is a letter on a US keyboard (Hebrew has "/" on the key of
+Q), the shortcut goes out with that mark.

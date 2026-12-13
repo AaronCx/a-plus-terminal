@@ -99,8 +99,9 @@ host, so that no user-interface framework is needed to describe either.
 - `RemoteModifierState`: a modifier as a key bar shows it: `off`, `armed`
   (it applies to the next key or click) or `locked`.
 - `RemoteModifierFlags` (option set, its `rawValue` a `UInt8`): the modifier
-  state a hardware keyboard reports with a key press. `capsLock`, `shift`,
-  `control`, `option`, `command`, `numericPad`.
+  state a hardware keyboard reports with a key press. `init(rawValue:)`, and
+  the options `capsLock`, `shift`, `control`, `option`, `command` and
+  `numericPad`.
 - `RemoteNamedKey`: a key that has a name and no character. `escape`, `tab`,
   `return`, `backspace`, `forwardDelete`, `insert`, `home`, `end`, `pageUp`,
   `pageDown`, `leftArrow`, `upArrow`, `rightArrow`, `downArrow` and `f1` to

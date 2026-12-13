@@ -10,7 +10,12 @@ import XCTest
 /// - no key went down while it was down, or came up while it was up;
 /// - the folded set is exactly `heldKeysyms`;
 /// - whenever a letter's keysym went down, Shift was down exactly if the
-///   letter is a capital.
+///   letter is a capital;
+/// - after `releaseKeys(from:)`, what is still down belongs to somebody
+///   else: with no key of the other source down, only modifiers the bar has
+///   armed or locked;
+/// - a hardware letter after an Option accent, which the host composes, is
+///   never typed as the composed letter as well.
 /// After `releaseAll` nothing is down.
 ///
 /// It is the test for a stuck key or a flipped Caps Lock that no written
@@ -45,6 +50,8 @@ final class RemoteKeyboardInvariantTests: XCTestCase {
         XCTAssertGreaterThan(seen.pacedText, 20)
         XCTAssertGreaterThan(seen.repeats, 20)
         XCTAssertGreaterThan(seen.clicksUnderAnArmedModifier, 20)
+        XCTAssertGreaterThan(seen.sourcesReleasedAlone, 20)
+        XCTAssertGreaterThan(seen.optionAccents, 20)
         XCTAssertGreaterThan(seen.eventsChecked, 20_000)
     }
 }
@@ -81,6 +88,11 @@ private struct Coverage {
     var pacedText = 0
     var repeats = 0
     var clicksUnderAnArmedModifier = 0
+    /// `releaseKeys` let something go while the other source had no key
+    /// down, so that what was left could be checked.
+    var sourcesReleasedAlone = 0
+    /// A letter went down straight after an Option accent.
+    var optionAccents = 0
     var eventsChecked = 0
 
     mutating func add(_ other: Coverage) {
@@ -90,6 +102,8 @@ private struct Coverage {
         pacedText += other.pacedText
         repeats += other.repeats
         clicksUnderAnArmedModifier += other.clicksUnderAnArmedModifier
+        sourcesReleasedAlone += other.sourcesReleasedAlone
+        optionAccents += other.optionAccents
         eventsChecked += other.eventsChecked
     }
 }
@@ -123,6 +137,16 @@ private struct Session {
     var physical: Set<Int> = []
     var capsLockLight = false
     var drawn: Set<Int> = []
+    /// The hardware keys whose press the keyboard was told of and whose
+    /// release it was not: what it may still hold for that source.
+    var told: Set<Int> = []
+    /// The phone's side of an Option accent: the next letter is reported
+    /// composed.
+    var accentWaits = false
+    /// The host's side: the accent key went out, so the host composes. Not
+    /// when that key was down already, as far as the keyboard knows: a
+    /// second down changes nothing and sends nothing.
+    var hostHasAccent = false
     /// Calls that a step has already decided on, to run before a new pick.
     var script: [Call] = []
     var log: [String] = []
@@ -187,7 +211,13 @@ private struct Session {
             }
             script = [.insert(capitals)] + script
             return .hardwareDown(random.pick([0xE1, 0xE5]), lost: false)
-        case 46..<54:
+        case 46..<48:
+            // Option and E, an accent, and then a key to put it on.
+            let key = random.chance(50) ? 0x08 : random.pick(Self.characterUsages)
+            script = [.hardwareDown(0x08, lost: false), .hardwareUp(0x08, lost: false), .hardwareUp(0xE2, lost: false),
+                      .hardwareDown(key, lost: false), .hardwareUp(key, lost: false)] + script
+            return .hardwareDown(0xE2, lost: random.chance(10))
+        case 48..<54:
             // A hardware shortcut: a chord modifier, sometimes Shift, a key.
             var steps: [Call] = []
             if random.chance(50) { steps.append(.hardwareDown(random.pick([0xE1, 0xE5]), lost: random.chance(10))) }
@@ -258,13 +288,24 @@ private struct Session {
                 log.append("(the hardware key 0x\(String(usage, radix: 16)) goes down and its press is lost)")
                 return nil
             }
+            let isNew = told.insert(usage).inserted
+            // The host has the accent already: it must not be typed as well.
+            let accentIsTheHosts = accentWaits && hostHasAccent && keyboard.pendingTextCount == 0
             let press = hardwarePress(usage)
+            if usage == 0x08 { hostHasAccent = accentWaits && isNew }
             log.append("keyDown(hardware 0x\(String(usage, radix: 16)), \(press.characters.debugDescription), "
                 + "\(press.charactersIgnoringModifiers.debugDescription), flags \(press.modifiers.rawValue), \(time))")
             events = keyboard.keyDown(press, at: time)
             noteShortcut(usage, press, events)
+            if accentIsTheHosts, Self.characterUsages.contains(usage) {
+                coverage.optionAccents += 1
+                if events.contains(where: { $0.down && [0xE9, 0xC9, 0xB4].contains($0.keysym.rawValue) }) {
+                    return "an accent the host composes was typed again (\(keyText(events)))"
+                }
+            }
         case .hardwareUp(let usage, let lost):
             physical.remove(usage)
+            if !lost { told.remove(usage) }
             if lost {
                 log.append("(the hardware key 0x\(String(usage, radix: 16)) comes up and its release is lost)")
                 return nil
@@ -298,15 +339,34 @@ private struct Session {
             if !textWasPending, !events.isEmpty { coverage.repeats += 1 }
         case .releaseKeys(let source):
             log.append("releaseKeys(.\(source), \(time))")
-            if source == .drawn { drawn.removeAll() }
+            if source == .drawn { drawn.removeAll() } else { (told, accentWaits) = ([], false) }
             events = keyboard.releaseKeys(from: source, at: time)
+            if let problem = check(events) { return problem }
+            return checkWhatIsLeft(after: source, released: !events.isEmpty)
         case .toggleCommandSendsControl:
             var configuration = keyboard.configuration
             configuration.commandSendsControl.toggle()
             log.append("setConfiguration(commandSendsControl: \(configuration.commandSendsControl), \(time))")
             events = keyboard.setConfiguration(configuration, at: time)
+            // It released everything, so every key can go down again.
+            told.removeAll()
         }
         return check(events)
+    }
+
+    /// One source has let go. With no key of the other one down, the host
+    /// has nothing down but modifiers the bar is using. Not asked while text
+    /// is pending: a release of the other source may be waiting behind it.
+    private mutating func checkWhatIsLeft(after source: RemoteKeyPress.Source, released: Bool) -> String? {
+        guard keyboard.pendingTextCount == 0, source == .hardware ? drawn.isEmpty : told.isEmpty else { return nil }
+        if released { coverage.sourcesReleasedAlone += 1 }
+        let sends: [RemoteKeysym: [RemoteModifier]] = [
+            .shiftLeft: [.shift], .altLeft: [.option], .controlLeft: [.control, .command], .superLeft: [.command, .windows],
+        ]
+        for keysym in down where !(sends[keysym] ?? []).contains(where: { keyboard.state(of: $0) != .off }) {
+            return "after releaseKeys(.\(source)) nobody holds \(keyName(keysym)) and it is down"
+        }
+        return nil
     }
 
     /// A key of the model's US hardware keyboard, as the system reports it:
@@ -314,8 +374,10 @@ private struct Session {
     /// is the plain character of the position, and `characters` is that
     /// character under Shift and Caps Lock (and nothing usable under
     /// Control or Option, where the system reports a control character or
-    /// a composed symbol).
-    private func hardwarePress(_ usage: Int) -> RemoteKeyPress {
+    /// a composed symbol). Option and E is an accent, as on a real US
+    /// layout: it reports nothing, and the next key reports "é" for an "e"
+    /// and the accent with its own character for any other.
+    private mutating func hardwarePress(_ usage: Int) -> RemoteKeyPress {
         var flags: RemoteModifierFlags = []
         if physical.contains(0xE1) || physical.contains(0xE5) { flags.insert(.shift) }
         if physical.contains(0xE0) || physical.contains(0xE4) { flags.insert(.control) }
@@ -323,6 +385,7 @@ private struct Session {
         if physical.contains(0xE3) || physical.contains(0xE7) { flags.insert(.command) }
         if capsLockLight { flags.insert(.capsLock) }
         guard Self.characterUsages.contains(usage), let plain = RemoteKeyLayout.plainCharacter(forUsage: usage) else {
+            if Self.namedUsages.contains(usage) { accentWaits = false }
             return RemoteKeyPress(source: .hardware, usage: usage, modifiers: flags)
         }
         var reported = ""
@@ -331,7 +394,11 @@ private struct Session {
             if flags.contains(.shift) { character = RemoteKeyLayout.shifted(character) }
             if flags.contains(.capsLock) { character = RemoteKeyLayout.capital(character) }
             reported = String(character)
+            if accentWaits {
+                reported = character == "e" ? "é" : (character == "E" ? "É" : "´" + reported)
+            }
         }
+        accentWaits = flags.isDisjoint(with: [.control, .command]) && flags.contains(.option) && plain == "e"
         return RemoteKeyPress(
             source: .hardware, usage: usage, characters: reported,
             charactersIgnoringModifiers: String(plain), modifiers: flags

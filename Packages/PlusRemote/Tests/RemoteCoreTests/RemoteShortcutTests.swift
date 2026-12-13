@@ -65,4 +65,11 @@ final class RemoteShortcutTests: RemoteKeyboardTestCase {
         XCTAssertEqual(keyboard.state(of: .command), .locked)
         XCTAssertEqual(held, "Super_L")
     }
+
+    /// A shortcut whose key cannot be typed sends nothing, its modifiers
+    /// included: a lone tap of one of them is not what was asked for.
+    func testAShortcutWhoseKeyCannotBeTypedSendsNothing() {
+        XCTAssertEqual(perform([.command, .shift], .character("\u{0007}")), "")
+        XCTAssertEqual(held, "")
+    }
 }
