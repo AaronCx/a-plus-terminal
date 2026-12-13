@@ -6,12 +6,15 @@ import UIKit.UIGestureRecognizerSubclass
 
 /// Full-screen monitor of a remote screen: a pinch-zoom/pan canvas that runs
 /// edge to edge, state overlays and a floating pill (the way out, the
-/// keyboard, the Control switch, Quality, the pop-out) — plus opt-in Control
-/// mode (tap = click, drag = drag, long-press = right-click, a live keyboard
-/// with a key bar) with a client-rendered cursor. Presented as a full-screen
-/// cover so the terminal tab's NavigationStack (and its delicate tab-bar
-/// ownership) stays untouched. It has no navigation bar of its own: the pill
-/// is the only way out, so it is always there.
+/// keyboard, the Control switch with the pointer mode, Quality, the pop-out)
+/// — plus opt-in Control mode with a client-rendered cursor: a live keyboard
+/// with a key bar, and the canvas as a trackpad (Trackpad mode: the pointer
+/// moves relatively, a tap clicks where it is) or as the remote screen itself
+/// (Touch mode: tap = click, drag = drag, long-press = right-click), with a
+/// two-finger tap to right-click and two fingers to scroll in both.
+/// Presented as a full-screen cover so the terminal tab's NavigationStack
+/// (and its delicate tab-bar ownership) stays untouched. It has no navigation
+/// bar of its own: the pill is the only way out, so it is always there.
 /// On an iPhone Duo in the laptop pose the remote screen sits above the fold
 /// and a trackpad (or, view-only, the connection info) below it.
 struct VNCMonitorScreen: View {
@@ -33,6 +36,10 @@ struct VNCMonitorScreen: View {
     @State private var tooLongNotice = false
     /// Whether the pill has faded to its resting state (the pill reports it).
     @State private var pillResting = false
+    /// One of the pill's menus is open (the pill reports it).
+    @State private var pillMenuOpen = false
+    /// The Monitor is being left: nothing takes the keys any more.
+    @State private var leaving = false
     /// iPhone Duo laptop mode: the fold, read as the terminal reads it
     /// (`DuoLaptopProbes`); see `laptopLayout`.
     @State private var fold = DuoFold.flat
@@ -53,8 +60,8 @@ struct VNCMonitorScreen: View {
     }
 
     /// Which key view should be first responder now.
-    private var focusTarget: MonitorKeyFocus {
-        MonitorKeyFocus.target(
+    private func focusTarget(menuOpen: Bool) -> MonitorKeyFocus {
+        let target = MonitorKeyFocus.target(
             // While reconnecting the keyboard stays up, so a short drop does
             // not take it down and raise it again; the session drops keys
             // meanwhile.
@@ -64,12 +71,20 @@ struct VNCMonitorScreen: View {
             sceneActive: scenePhase == .active,
             sheetPresented: showDictation
         )
+        // While the view for hardware keys is first responder, an open menu
+        // of the pill brings up the system keyboard, bare, for as long as it
+        // is open (seen on iOS 26.5; with no first responder it does not).
+        // So that view gives the keys up for the menu and takes them again
+        // after it. With the system keyboard up nothing changes: it and its
+        // key bar stay through a menu.
+        return menuOpen && target == .hardwareKeys ? .none : target
     }
 
     /// First responder is moved here, by explicit calls at the moments that
     /// can change the answer, and never from a view update.
     private func applyFocus() {
-        focus.apply(focusTarget)
+        guard !leaving else { return }
+        focus.apply(focusTarget(menuOpen: pillMenuOpen))
     }
 
     private var keyHandlers: RemoteKeyCaptureView.Handlers {
@@ -104,7 +119,8 @@ struct VNCMonitorScreen: View {
             // and above the keyboard and its key bar. In laptop mode it ends
             // at the fold: the deck below is the screen's bottom inset.
             GeometryReader { proxy in
-                VNCFramebufferCanvas(session: session, laptopLayout: laptop != nil, onTouch: applyFocus)
+                VNCFramebufferCanvas(session: session, laptopLayout: laptop != nil,
+                                     keyboardUp: focus.current == .systemKeyboard, onTouch: applyFocus)
                     .padding(.bottom, laptop == nil ? keyboardCover(of: proxy) : 0)
             }
             .ignoresSafeArea([.container, .keyboard], edges: laptop == nil ? .all : [])
@@ -172,6 +188,14 @@ struct VNCMonitorScreen: View {
                     keyboardUp: focus.current == .systemKeyboard,
                     resting: $pillResting,
                     onKeyboard: { focus.keyboardWanted.toggle() },
+                    onMenu: { open in
+                        pillMenuOpen = open
+                        // A menu also closes because its entry left the
+                        // Monitor: then the keys go to nobody.
+                        if !leaving {
+                            focus.apply(focusTarget(menuOpen: open))
+                        }
+                    },
                     onLeave: { leave() }
                 )
             }
@@ -291,6 +315,7 @@ struct VNCMonitorScreen: View {
     /// Leaves the Monitor; the session stays as it is. The keys' focus goes
     /// first: a first responder must not outlive its screen.
     private func leave() {
+        leaving = true
         focus.apply(.none)
         dismiss()
     }
@@ -380,17 +405,20 @@ private struct VNCStateCard: View {
 }
 
 /// UIScrollView-hosted canvas showing the remote screen, with the
-/// client-rendered cursor overlay and (in Control mode) tap/drag/long-press
-/// forwarding. View-only unless the session's Control mode is enabled.
+/// client-rendered cursor overlay and, in Control mode, the pointer: the
+/// monitor's pointer mode decides whether its touches are a trackpad's or act
+/// where they land. View-only unless the session's Control mode is enabled.
 ///
 /// Frames do not come through SwiftUI: the canvas registers with the
 /// session's renderer here and presents from its own display link.
-/// `updateUIView` only carries the framebuffer size, the cursor and Control
-/// mode.
+/// `updateUIView` only carries the framebuffer size, the cursor, Control
+/// mode, the pointer mode and whether the keyboard is up.
 struct VNCFramebufferCanvas: UIViewRepresentable {
     let session: VNCMonitorSession
     /// iPhone Duo laptop mode: the canvas ends at the fold.
     var laptopLayout = false
+    /// The system keyboard is up with its key bar.
+    var keyboardUp = false
     /// A touch began on the canvas.
     var onTouch: () -> Void = {}
 
@@ -402,6 +430,9 @@ struct VNCFramebufferCanvas: UIViewRepresentable {
         view.onTap = { [weak session] point in
             session?.sendTap(at: point)
         }
+        view.hostCursor = { [weak session] in
+            session?.cursorPosition
+        }
         view.attach(renderer: session.framebufferRenderer)
         return view
     }
@@ -409,6 +440,8 @@ struct VNCFramebufferCanvas: UIViewRepresentable {
     func updateUIView(_ view: VNCCanvasScrollView, context: Context) {
         view.onTouch = onTouch
         view.laptopLayout = laptopLayout
+        view.input = VNCCanvasScrollView.InputState(pointerMode: session.server.effectiveVNCPointerMode,
+                                                    keyboardUp: keyboardUp)
         view.display(
             size: session.framebufferSize,
             cursor: VNCCanvasScrollView.CursorState(
@@ -428,6 +461,14 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         var position: CGPoint?
     }
 
+    /// What decides whose a touch is, beyond Control mode itself.
+    struct InputState: Equatable {
+        /// The monitor's pointer mode. It only matters with Control on.
+        var pointerMode = VNCPointerMode.touch
+        /// The system keyboard is up with its key bar.
+        var keyboardUp = false
+    }
+
     /// Pointer events mapped to framebuffer pixels (Control mode only).
     var onPointer: ((VNCPointerAction, CGPoint) -> Void)?
     var onTap: ((CGPoint) -> Void)?
@@ -435,6 +476,24 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     /// keys' focus is where it should be: a cheap net under everything that
     /// can move first responder without telling it.
     var onTouch: (() -> Void)?
+    /// The session's cursor position now, which a trackpad gesture starts
+    /// from. Without it (tests), the position the canvas was last shown.
+    var hostCursor: (() -> CGPoint?)?
+
+    /// Set before `display(size:cursor:controlEnabled:)`.
+    var input = InputState() {
+        didSet {
+            guard input != oldValue else { return }
+            if input.pointerMode != oldValue.pointerMode {
+                applyInput()
+            }
+            if input.keyboardUp, !oldValue.keyboardUp {
+                // The canvas is about to end above the keyboard (`layoutSubviews`
+                // asks again once it has).
+                followPointer(.viewportChanged)
+            }
+        }
+    }
 
     /// The zooming container: its bounds are the coordinate space of
     /// `VNCPointMapping`, the cursor layer and the Metal view, whatever the
@@ -460,15 +519,36 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     /// change (a rotation) keeps today's behaviour.
     var laptopLayout = false {
         didSet {
-            if laptopLayout != oldValue { setNeedsLayout() }
+            guard laptopLayout != oldValue else { return }
+            // The screen changed shape under the fingers: the session lets go
+            // of what a touch holds, and no gesture that was in flight may
+            // send its own release later.
+            releaseGestures()
+            setNeedsLayout()
         }
     }
     /// `laptopLayout` when the content was last fitted.
     private var fittedForLaptopLayout = false
+    /// The bounds size at the last layout pass: a new one is a new visible
+    /// part (the keyboard came or went, a rotation, a fold).
+    private var laidOutSize: CGSize = .zero
     private var controlEnabled = false
     /// True between our leftDown and leftUp — the release must fire exactly
     /// once even across off-content exits and gesture cancellation.
     private var dragButtonHeld = false
+    /// Touch mode's two-finger scroll: finger travel that has not made a
+    /// whole wheel step yet, per axis.
+    private var scrollRemainder = CGVector.zero
+    /// The most fingers the scroll view's own pan takes in view-only: what
+    /// UIKit set before Control narrowed it to three (for a scroll view that
+    /// zooms, two).
+    private var viewOnlyPanTouches = Int.max
+
+    /// Trackpad mode's surface: the whole canvas, margins included, feeding
+    /// raw touches to the pointer model (the view the laptop deck uses). It
+    /// is hit only in Control mode with the Trackpad pointer mode; otherwise
+    /// touches reach `imageView` and its recognizers.
+    let trackpadSurface = VNCTrackpadView(identifier: "monitor.canvas.trackpad", label: "Remote Screen Trackpad")
 
     private var renderer: VNCFramebufferRenderer?
     private var displayLink: CADisplayLink?
@@ -479,11 +559,28 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     private static let idleInterval: CFTimeInterval = 0.5
 
     private let touchReporter = VNCTouchBeganReporter()
-    private lazy var tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap))
-    private lazy var longPressRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress))
-    private lazy var dragRecognizer: UIPanGestureRecognizer = {
+    // Touch mode's recognizers, on `imageView`. Not private: the tests ask
+    // about each of them by identity.
+    private(set) lazy var tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+    private(set) lazy var longPressRecognizer = UILongPressGestureRecognizer(target: self,
+                                                                             action: #selector(handleLongPress))
+    private(set) lazy var dragRecognizer: UIPanGestureRecognizer = {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleDrag))
         pan.maximumNumberOfTouches = 1
+        return pan
+    }()
+    /// A tap with two fingers: a right click under the middle of them.
+    private(set) lazy var twoFingerTapRecognizer: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap))
+        tap.numberOfTouchesRequired = 2
+        return tap
+    }()
+    /// Two fingers moving together: the host's wheel, under the middle of
+    /// them.
+    private(set) lazy var twoFingerScrollRecognizer: UIPanGestureRecognizer = {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerScroll))
+        pan.minimumNumberOfTouches = 2
+        pan.maximumNumberOfTouches = 2
         return pan
     }()
 
@@ -549,14 +646,29 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         touchReporter.onTouch = { [weak self] in self?.onTouch?() }
         addGestureRecognizer(touchReporter)
 
-        tapRecognizer.delegate = self
-        longPressRecognizer.delegate = self
-        dragRecognizer.delegate = self
-        imageView.addGestureRecognizer(tapRecognizer)
-        imageView.addGestureRecognizer(longPressRecognizer)
-        imageView.addGestureRecognizer(dragRecognizer)
+        for recognizer in [tapRecognizer, longPressRecognizer, dragRecognizer,
+                           twoFingerTapRecognizer, twoFingerScrollRecognizer] {
+            recognizer.delegate = self
+            imageView.addGestureRecognizer(recognizer)
+        }
         imageView.isUserInteractionEnabled = true
-        setControlRecognizers(enabled: false)
+
+        // Above the Metal view, so it is what a touch hits while it is on.
+        trackpadSurface.frame = imageView.bounds
+        trackpadSurface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        trackpadSurface.onPointer = { [weak self] action, point in
+            self?.onPointer?(action, point)
+        }
+        trackpadSurface.cursor = { [weak self] in
+            self?.pointerPosition
+        }
+        trackpadSurface.pinchMayBegin = { [weak self] in
+            self?.pinchMayBegin() ?? true
+        }
+        imageView.addSubview(trackpadSurface)
+
+        viewOnlyPanTouches = panGestureRecognizer.maximumNumberOfTouches
+        applyInput()
     }
 
     @available(*, unavailable)
@@ -577,7 +689,13 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
             contentOffset = .zero
         }
         if !contentSizeSet || zoomScale == minimumZoomScale {
-            imageView.frame = bounds
+            // All of the canvas, from the content's origin: after a pinch back
+            // from a canvas that changed size while it was zoomed (the
+            // keyboard, a rotation), `bounds` still starts at the old offset,
+            // and a picture fitted there is out of sight once the offset is
+            // put right.
+            if contentOffset != .zero { contentOffset = .zero }
+            imageView.frame = CGRect(origin: .zero, size: bounds.size)
             contentSize = bounds.size
             contentSizeSet = true
             fittedSize = bounds.size
@@ -587,6 +705,12 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         // Rotation/size changes arrive without a new frame — the overlay
         // must re-map or it drifts (review finding).
         layoutCursor()
+        if bounds.size != laidOutSize {
+            laidOutSize = bounds.size
+            // This is where the keyboard's arrival actually shrinks the
+            // canvas: bring the pointer back into what is left to see.
+            followPointer(.viewportChanged)
+        }
     }
 
     /// In `imageView`'s own (unzoomed) coordinates, like the cursor layer,
@@ -594,16 +718,23 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     private func layoutMetalView() {
         let fitted = VNCPointMapping.fittedRect(content: presentedContentSize, in: imageView.bounds.size)
         if metalView.frame != fitted { metalView.frame = fitted }
+        // The trackpad surface is all of `imageView`, margins included.
+        if trackpadSurface.frame != imageView.bounds { trackpadSurface.frame = imageView.bounds }
     }
 
     func display(size: CGSize, cursor: CursorState, controlEnabled: Bool) {
         framebufferSize = size
+        trackpadSurface.framebufferSize = size
+        let moved = cursor.position != self.cursor.position
         self.cursor = cursor
         if self.controlEnabled != controlEnabled {
             self.controlEnabled = controlEnabled
-            setControlRecognizers(enabled: controlEnabled)
+            applyInput()
         }
         layoutCursor()
+        if moved {
+            followPointer(.pointerMoved)
+        }
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
@@ -707,14 +838,70 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
 
     // MARK: - Control gestures
 
-    /// In Control mode a single finger belongs to the host (tap/drag); the
-    /// canvas itself pans with two fingers. View-only restores one-finger
-    /// panning.
-    private func setControlRecognizers(enabled: Bool) {
-        tapRecognizer.isEnabled = enabled
-        longPressRecognizer.isEnabled = enabled
-        dragRecognizer.isEnabled = enabled
-        panGestureRecognizer.minimumNumberOfTouches = enabled ? 2 : 1
+    /// Control on in Touch mode: a touch acts where it lands, through the
+    /// recognizers on `imageView`.
+    private var touchModeActive: Bool {
+        controlEnabled && input.pointerMode == .touch
+    }
+
+    /// Control on in Trackpad mode: every touch on the canvas is the
+    /// trackpad surface's.
+    private var trackpadModeActive: Bool {
+        controlEnabled && input.pointerMode == .trackpad
+    }
+
+    /// Whose a touch is, whenever Control or the pointer mode changes.
+    ///
+    /// | | View-only | Control, Touch | Control, Trackpad |
+    /// |---|---|---|---|
+    /// | The canvas's own pan | one finger (two at most, UIKit's own limit) | three fingers | three fingers |
+    /// | Tap, long press, drag, two-finger tap and scroll | off | on | off |
+    /// | The trackpad surface | off | off | on |
+    ///
+    /// In Control mode one and two fingers belong to the host, a pinch zooms
+    /// the canvas and three fingers pan it when it is zoomed in.
+    private func applyInput() {
+        // A gesture of the mode that ends here must not strand its button.
+        releaseGestures()
+        if controlEnabled {
+            panGestureRecognizer.minimumNumberOfTouches = 3
+            panGestureRecognizer.maximumNumberOfTouches = 3
+        } else {
+            panGestureRecognizer.minimumNumberOfTouches = 1
+            panGestureRecognizer.maximumNumberOfTouches = viewOnlyPanTouches
+        }
+        let touch = touchModeActive
+        for recognizer in [tapRecognizer, longPressRecognizer, dragRecognizer,
+                           twoFingerTapRecognizer, twoFingerScrollRecognizer] {
+            recognizer.isEnabled = touch
+        }
+        let trackpad = trackpadModeActive
+        trackpadSurface.isUserInteractionEnabled = trackpad
+        trackpadSurface.isAccessibilityElement = trackpad
+        // A touch reaches the trackpad at once, and not after the scroll
+        // view's wait to see whether it is a scroll of its own.
+        delaysContentTouches = !trackpad
+        accessibilityValue = !controlEnabled ? "View only" : (trackpad ? "Trackpad" : "Touch")
+    }
+
+    /// Ends whatever gesture is in flight as if the system had taken its
+    /// touches: a held button is released, once, and nothing of it is a tap
+    /// any more. When the pointer mode or Control changes, and on a fold. The
+    /// session has let go already at those moments; its gates drop or absorb
+    /// the release sent here.
+    private func releaseGestures() {
+        trackpadSurface.cancel()
+        scrollRemainder = .zero
+        if dragButtonHeld {
+            dragButtonHeld = false
+            onPointer?(.leftUp, pointerPosition ?? .zero)
+        }
+    }
+
+    /// Where the host's pointer is, as well as the canvas can know: the
+    /// session's word now, or else the position it was last shown.
+    private var pointerPosition: CGPoint? {
+        hostCursor?() ?? cursor.position
     }
 
     private func framebufferPoint(for gesture: UIGestureRecognizer) -> CGPoint? {
@@ -725,12 +912,50 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         )
     }
 
-    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+    // The handlers are not private: the tests call them with recognizers
+    // whose state and location they script.
+
+    @objc func handleTap(_ gesture: UITapGestureRecognizer) {
         guard let point = framebufferPoint(for: gesture) else { return }
         onTap?(point)
     }
 
-    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+    /// Touch mode: a right click at the pixel under the middle of the two
+    /// fingers. Nothing in the margin around the picture.
+    @objc func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, let point = framebufferPoint(for: gesture) else { return }
+        onPointer?(.rightClick, point)
+    }
+
+    /// Touch mode: the host's wheel, at the pixel under the middle of the
+    /// two fingers, one step per `VNCTrackpadModel.pointsPerScrollStep` of
+    /// travel on each axis with the remainder kept, in the trackpad's
+    /// direction: fingers moving up show what is below.
+    @objc func handleTwoFingerScroll(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            scrollRemainder = .zero
+            fallthrough
+        case .changed:
+            let translation = gesture.translation(in: self)
+            gesture.setTranslation(.zero, in: self)
+            scrollRemainder.dx += translation.x
+            scrollRemainder.dy += translation.y
+            let vertical = VNCTrackpadModel.takeSteps(from: &scrollRemainder.dy)
+            let horizontal = VNCTrackpadModel.takeSteps(from: &scrollRemainder.dx)
+            guard vertical != 0 || horizontal != 0, let point = framebufferPoint(for: gesture) else { return }
+            for _ in 0..<abs(vertical) {
+                onPointer?(.scroll(vertical < 0 ? .down : .up), point)
+            }
+            for _ in 0..<abs(horizontal) {
+                onPointer?(.scroll(horizontal < 0 ? .right : .left), point)
+            }
+        default:
+            break
+        }
+    }
+
+    @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
         switch gesture.state {
         case .began:
             guard let point = framebufferPoint(for: gesture) else { return }
@@ -744,13 +969,13 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
             onPointer?(.move, point)
             onPointer?(.rightClick, point)
         case .ended, .cancelled, .failed:
-            dragRecognizer.isEnabled = controlEnabled
+            dragRecognizer.isEnabled = touchModeActive
         default:
             break
         }
     }
 
-    @objc private func handleDrag(_ gesture: UIPanGestureRecognizer) {
+    @objc func handleDrag(_ gesture: UIPanGestureRecognizer) {
         guard let point = framebufferPoint(for: gesture) else {
             if dragButtonHeld, gesture.state == .ended || gesture.state == .cancelled {
                 // Finger left the content mid-drag: release where we last were.
@@ -779,10 +1004,86 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         }
     }
 
+    // MARK: - Which gestures share the canvas
+
+    /// What a recognizer on the canvas is, for the table of gestures that may
+    /// run together.
+    func kind(of recognizer: UIGestureRecognizer) -> VNCCanvasGesture {
+        if recognizer === tapRecognizer { return .tap }
+        if recognizer === longPressRecognizer { return .longPress }
+        if recognizer === dragRecognizer { return .drag }
+        if recognizer === twoFingerTapRecognizer { return .twoFingerTap }
+        if recognizer === twoFingerScrollRecognizer { return .twoFingerScroll }
+        if recognizer === panGestureRecognizer { return .canvasPan }
+        if let pinch = pinchGestureRecognizer, recognizer === pinch { return .canvasPinch }
+        return .other
+    }
+
+    /// The canvas is the delegate of its own recognizers and, being the
+    /// scroll view, of the scroll view's pan and pinch. UIKit asks about a
+    /// pair in either order and one yes lets both run, so the answer comes
+    /// from a table that does not know the order.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        // Tap + long-press can coexist; the one-finger drag must not fight
-        // the two-finger scroll pan.
-        !(gestureRecognizer === dragRecognizer && other === panGestureRecognizer)
+        VNCCanvasGesture.mayRunTogether(kind(of: gestureRecognizer), kind(of: other))
+    }
+
+    /// A two-finger scroll that has already reached the host.
+    private var hostScrollActive: Bool {
+        switch input.pointerMode {
+        case .touch:
+            twoFingerScrollRecognizer.state == .began || twoFingerScrollRecognizer.state == .changed
+        case .trackpad:
+            trackpadSurface.isScrolling
+        }
+    }
+
+    /// What `VNCCanvasGesture.mayBegin` is asked with, now.
+    private var beginMoment: VNCCanvasGesture.Moment {
+        VNCCanvasGesture.Moment(controlEnabled: controlEnabled,
+                                pointerMode: input.pointerMode,
+                                hostScrolled: hostScrollActive,
+                                fingers: trackpadSurface.intent,
+                                canvasZooming: isZooming,
+                                zoomedIn: zoomScale > minimumZoomScale)
+    }
+
+    /// Two fingers scroll the host or zoom the canvas, and which it is is
+    /// decided once, here, when the pinch asks to begin: a refusal fails the
+    /// pinch for the rest of the touch sequence, and allowing it takes the
+    /// touches from the pointer (`VNCCanvasGesture.mayBegin`).
+    func pinchMayBegin() -> Bool {
+        VNCCanvasGesture.canvasPinch.mayBegin(at: beginMoment) ?? true
+    }
+
+    /// Asked of the canvas as the delegate of its own recognizers and of the
+    /// scroll view's pan and pinch. In Trackpad mode UIKit can ask the view
+    /// the touches hit instead, the trackpad surface, which passes a pinch's
+    /// question on to `pinchMayBegin`: one answer either way.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        kind(of: gestureRecognizer).mayBegin(at: beginMoment)
+            ?? super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    // MARK: - Following the pointer
+
+    /// Moves the content just far enough to bring the remote pointer back
+    /// inside the visible part, when `VNCPointerFollow.follows` says this is
+    /// a moment to do so. Not animated: it runs on every pointer move.
+    private func followPointer(_ trigger: VNCPointerFollow.Trigger) {
+        guard let position = cursor.position, framebufferSize.width > 0, contentSizeSet else { return }
+        guard VNCPointerFollow.follows(trigger,
+                                       zoomed: zoomScale > minimumZoomScale,
+                                       controlEnabled: controlEnabled,
+                                       touchMode: input.pointerMode == .touch,
+                                       keyboardUp: input.keyboardUp,
+                                       userMovingCanvas: isDragging || isZooming || isDecelerating) else { return }
+        let anchor = VNCPointMapping.viewPoint(from: position, content: framebufferSize,
+                                               container: imageView.bounds.size)
+        // The scroll view's own coordinates are its content's, zoom applied.
+        let point = imageView.convert(anchor, to: self)
+        guard let next = VNCPointerFollow.offset(toShow: point, from: contentOffset, viewport: bounds.size,
+                                                 content: contentSize) else { return }
+        setContentOffset(next, animated: false)
     }
 
     // MARK: - Cursor overlay

@@ -1,5 +1,6 @@
 import CoreGraphics
 import RemoteCore
+import UIKit
 import XCTest
 @testable import aPlusTerminal
 
@@ -180,10 +181,36 @@ final class VNCMonitorPillTests: XCTestCase {
         }
     }
 
-    func testThePointerMenuTurnsControlOff() {
-        XCTAssertEqual(VNCPillMenu.pointer.title, "Pointer Mode")
-        XCTAssertEqual(VNCPillMenu.pointer.entries.map(\.title), ["View Only"])
-        XCTAssertEqual(VNCPillMenu.pointer.entries.map(\.choice), [.viewOnly])
+    func testThePointerMenuHasTheTwoModesAndUnderADividerTheWayBackToViewOnly() {
+        let trackpad = VNCPillMenu.pointer(mode: .trackpad)
+        XCTAssertEqual(trackpad.title, "Pointer Mode")
+        XCTAssertEqual(trackpad.entries.map(\.title), ["Trackpad", "Touch", "View Only"])
+        XCTAssertEqual(trackpad.entries.map(\.choice), [.pointerMode(.trackpad), .pointerMode(.touch), .viewOnly])
+        XCTAssertEqual(trackpad.entries.map(\.isOn), [true, false, false], "the mode in effect is ticked")
+        XCTAssertEqual(trackpad.entries.map(\.afterDivider), [false, false, true],
+                       "the way out of Control is set apart from the two modes")
+        XCTAssertEqual(trackpad.entries.filter(\.isDestructive).count, 0)
+
+        let touch = VNCPillMenu.pointer(mode: .touch)
+        XCTAssertEqual(touch.entries.map(\.isOn), [false, true, false])
+        XCTAssertEqual(touch.entries.map(\.title), trackpad.entries.map(\.title))
+        // View Only is never the ticked one: with Control off there is no menu.
+        XCTAssertEqual(touch.entries.last?.choice, .viewOnly)
+    }
+
+    func testThePointerItemShowsTheModeInEffect() {
+        XCTAssertEqual(VNCPillMenu.pointerTitle(.trackpad), "Trackpad")
+        XCTAssertEqual(VNCPillMenu.pointerTitle(.touch), "Touch")
+        XCTAssertEqual(VNCPillMenu.pointerSymbol(.trackpad), "rectangle.and.hand.point.up.left")
+        XCTAssertEqual(VNCPillMenu.pointerSymbol(.touch), "hand.tap")
+        // Both are symbols the system has: a name it lacks draws nothing.
+        for mode in VNCPointerMode.allCases {
+            XCTAssertNotNil(UIImage(systemName: VNCPillMenu.pointerSymbol(mode)), "\(mode)")
+        }
+        // No other menu of the pill has a divider.
+        let close = VNCPillMenu.close(name: "Studio Mac", state: .connected)
+        let quality = VNCPillMenu.quality(current: .balanced, framebufferSize: .zero)
+        XCTAssertEqual((close.entries + quality.entries).filter(\.afterDivider).count, 0)
     }
 
     func testTheQualityMenuSaysTheModeAndTheSizeAndTicksThePresetInEffect() {

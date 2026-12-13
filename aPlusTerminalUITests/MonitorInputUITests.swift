@@ -422,20 +422,179 @@ final class MonitorInputUITests: XCTestCase {
         XCTAssertEqual(log().words, [], "nothing is sent for a modifier that is only armed")
 
         // A tap on the canvas's centre: above the bar, and on the remote
-        // picture, which is centred in the canvas.
+        // picture, which is centred in the canvas. The monitor signs in the
+        // way a Mac does, so its canvas is a trackpad and the tap clicks
+        // where the pointer is; in Touch mode it would click where it landed,
+        // after a move there. Either way the click is inside the key.
         canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        let seen = logWith(words: 5)
-        XCTAssertEqual(seen.words.count, 5, "\(seen.words)")
-        guard seen.words.count == 5 else { return }
-        // The move, Command down, the press, the release, Command up.
-        XCTAssertEqual(seen.words[1], "K+ffeb", "\(seen.words)")
-        XCTAssertEqual(seen.words[4], "K-ffeb", "\(seen.words)")
-        XCTAssertEqual(seen.pointers.map(\.buttons), [0, 1, 0], "\(seen.words)")
-        XCTAssertTrue(seen.words[0].hasPrefix("P") && seen.words[2].hasPrefix("P") && seen.words[3].hasPrefix("P"),
-                      "\(seen.words)")
+        var seen = logWith(words: 4)
+        // Whatever is still on its way.
+        usleep(400_000)
+        seen = log()
+        let down = try XCTUnwrap(seen.words.firstIndex(of: "K+ffeb"), "Command never went down: \(seen.words)")
+        let up = try XCTUnwrap(seen.words.firstIndex(of: "K-ffeb"), "Command never came up: \(seen.words)")
+        // Between the key's down and its up: the press, then the release.
+        let between = MonitorInputLog(value: "| " + seen.words[(down + 1)..<up].joined(separator: " "))
+        XCTAssertEqual(between.words.count, 2, "\(seen.words)")
+        XCTAssertEqual(between.pointers.map(\.buttons), [1, 0], "\(seen.words)")
+        // Before it, at most the move to the place; after it, nothing.
+        let before = MonitorInputLog(value: "| " + seen.words[..<down].joined(separator: " "))
+        XCTAssertLessThanOrEqual(before.words.count, 1, "\(seen.words)")
+        XCTAssertEqual(before.pointers.map(\.buttons), Array(repeating: 0, count: before.words.count), "\(seen.words)")
+        XCTAssertEqual(up, seen.words.count - 1, "something was sent after the key came up: \(seen.words)")
         XCTAssertEqual(Set(seen.pointers.map { "\($0.x),\($0.y)" }).count, 1, "one click, at one place: \(seen.words)")
+        XCTAssertEqual(seen.keys.count, 2, "\(seen.words)")
         XCTAssertEqual(command.value as? String, "off", "used up by the click")
         XCTAssertEqual(seen.keysLeftDown, [])
+    }
+
+    /// The pill's pointer menu, opened, and one of its entries chosen.
+    private func pick(_ entry: String, file: StaticString = #filePath, line: UInt = #line) {
+        pointerItem.tap()
+        let button = app.buttons[entry].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "no \(entry) in the pointer menu", file: file, line: line)
+        button.tap()
+        // The menu closes.
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: app.buttons["View Only"].firstMatch)
+        waitForExpectations(timeout: 5)
+    }
+
+    /// The saved monitor's row in the server list, scrolled into view. Not
+    /// the row of the open monitor above it, which has the same name and,
+    /// beside it, the button that closes it.
+    private func savedMonitorRow() -> XCUIElement? {
+        let named = app.staticTexts.matching(NSPredicate(format: "label == %@", Self.monitorName))
+        let closeButtons = app.buttons.matching(NSPredicate(format: "label == %@", "Close Monitor"))
+        for _ in 0..<12 {
+            let closing = closeButtons.allElementsBoundByIndex.filter(\.exists).map(\.frame.midY)
+            for row in named.allElementsBoundByIndex where row.exists && row.isHittable {
+                let frame = row.frame
+                if !closing.contains(where: { abs($0 - frame.midY) < 24 }) { return row }
+            }
+            app.swipeUp(velocity: .slow)
+        }
+        return nil
+    }
+
+    /// U5. The pointer item is the Control switch and the pointer mode: a
+    /// monitor that signs in the way a Mac does starts as a trackpad, Touch
+    /// acts where a finger lands, two fingers right-click, View Only sends
+    /// nothing, and the mode is saved with the monitor without reconnecting.
+    func testTouchTrackpadAndViewOnlyActOnTheCanvasAsTheyAreNamed() throws {
+        launchMonitor()
+        XCTAssertEqual(canvas.value as? String, "View only")
+        pointerItem.tap()
+        XCTAssertTrue(keyboardItem.waitForExistence(timeout: 2), "Control did not come on")
+        // The Mac login's default: the canvas is a trackpad.
+        XCTAssertEqual(pointerItem.label, "Pointer Mode")
+        XCTAssertEqual(pointerItem.value as? String, "Trackpad")
+        XCTAssertEqual(canvas.value as? String, "Trackpad")
+
+        // The menu: the two modes, the one in effect ticked, and View Only.
+        pointerItem.tap()
+        XCTAssertTrue(app.buttons["View Only"].firstMatch.waitForExistence(timeout: 5), "the pointer menu")
+        XCTAssertTrue(app.buttons["Trackpad"].firstMatch.isSelected, "the mode in effect is ticked")
+        XCTAssertFalse(app.buttons["Touch"].firstMatch.isSelected)
+        XCTAssertEqual(app.keyboards.count, 0, "the menu brought a keyboard up")
+        app.buttons["Touch"].firstMatch.tap()
+        let menuGone = NSPredicate(format: "exists == false")
+        expectation(for: menuGone, evaluatedWith: app.buttons["View Only"].firstMatch)
+        waitForExpectations(timeout: 5)
+        XCTAssertEqual(pointerItem.value as? String, "Touch")
+        XCTAssertEqual(canvas.value as? String, "Touch")
+        XCTAssertTrue(waitForFocus("hardwareKeys"), "the keys go back to the host after a menu: \(log().focus ?? "nil")")
+        XCTAssertEqual(log().words, [], "choosing a mode sent input")
+
+        // Touch: a tap clicks where it lands. The canvas's centre is the
+        // middle of the 1280 by 800 screen.
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        var seen = logWith(words: 3)
+        XCTAssertEqual(seen.words.count, 3, "\(seen.words)")
+        XCTAssertEqual(seen.pointers.map(\.buttons), [0, 1, 0], "a move, the press, the release: \(seen.words)")
+        for pointer in seen.pointers {
+            XCTAssertEqual(Double(pointer.x), 640, accuracy: 2, "\(seen.words)")
+            XCTAssertEqual(Double(pointer.y), 400, accuracy: 2, "\(seen.words)")
+        }
+
+        // Two fingers: a right click under the middle of them, and no left one.
+        canvas.twoFingerTap()
+        seen = logWith(words: 5)
+        XCTAssertEqual(seen.words.count, 5, "\(seen.words)")
+        let right = Array(seen.pointers.dropFirst(3))
+        XCTAssertEqual(right.map(\.buttons), [4, 0], "the right button down and up: \(seen.words)")
+        for pointer in right {
+            XCTAssertEqual(Double(pointer.x), 640, accuracy: 40, "\(seen.words)")
+            XCTAssertEqual(Double(pointer.y), 400, accuracy: 40, "\(seen.words)")
+        }
+
+        // Trackpad: a finger moves the pointer from where it is, and a tap
+        // clicks where the pointer is, not where the finger is.
+        pick("Trackpad")
+        XCTAssertEqual(pointerItem.value as? String, "Trackpad")
+        XCTAssertEqual(canvas.value as? String, "Trackpad")
+        let from = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.6))
+        let to = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+        seen = logWith(words: 7)
+        usleep(500_000)
+        seen = log()
+        let moves = Array(seen.pointers.dropFirst(5))
+        XCTAssertGreaterThan(moves.count, 1, "the drag did not move the pointer: \(seen.words)")
+        XCTAssertEqual(Set(moves.map(\.buttons)), [0], "a finger on a trackpad holds no button: \(seen.words)")
+        let start = try XCTUnwrap(moves.first), end = try XCTUnwrap(moves.last)
+        // From where the pointer was (the right click), not from under the finger.
+        XCTAssertEqual(Double(start.x), Double(right[1].x), accuracy: 12, "\(seen.words)")
+        XCTAssertEqual(Double(start.y), Double(right[1].y), accuracy: 12, "\(seen.words)")
+        XCTAssertGreaterThan(end.x, start.x, "the pointer follows the finger to the right: \(seen.words)")
+        XCTAssertGreaterThan(end.y, start.y, "and down: \(seen.words)")
+        let wordsAfterDrag = seen.words.count
+
+        // A tap far from there, near the top right of the picture.
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.42)).tap()
+        seen = logWith(words: wordsAfterDrag + 2)
+        XCTAssertEqual(seen.words.count, wordsAfterDrag + 2, "\(seen.words)")
+        let click = Array(seen.pointers.suffix(2))
+        XCTAssertEqual(click.map(\.buttons), [1, 0], "the press and the release: \(seen.words)")
+        for pointer in click {
+            XCTAssertEqual(pointer.x, end.x, "the click is where the pointer was: \(seen.words)")
+            XCTAssertEqual(pointer.y, end.y, "the click is where the pointer was: \(seen.words)")
+        }
+        // Under the finger was another place altogether (about 1088, 177).
+        XCTAssertGreaterThan(abs(Double(end.x) - 1088), 100, "the pointer happened to be under the tap: \(seen.words)")
+
+        // View Only: nothing a touch does reaches the host, and no keyboard.
+        pick("View Only")
+        XCTAssertEqual(pointerItem.label, "Enable Control")
+        XCTAssertEqual(canvas.value as? String, "View only")
+        XCTAssertFalse(keyboardItem.exists, "no keyboard item while view-only")
+        let wordsBefore = log().words.count
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.55)).tap()
+        usleep(500_000)
+        XCTAssertEqual(log().words.count, wordsBefore, "a view-only monitor sent input: \(log().words)")
+
+        // Left, and opened again from its saved entry in the server list:
+        // the same connection, in the mode that was saved.
+        pointerItem.tap()
+        XCTAssertTrue(keyboardItem.waitForExistence(timeout: 2))
+        // View Only took its menu away while it was open: the keys must not
+        // wait for that menu to close.
+        XCTAssertTrue(waitForFocus("hardwareKeys"), "Control is on again and nobody has the keys: \(log().focus ?? "nil")")
+        pick("Touch")
+        XCTAssertEqual(log().connections, 1)
+        closeItem.tap()
+        let back = app.buttons["Back to Sessions"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "the Close menu")
+        back.tap()
+        XCTAssertTrue(app.buttons["Close Monitor"].firstMatch.waitForExistence(timeout: 5), "the monitor left the list")
+        let saved = try XCTUnwrap(savedMonitorRow(), "the saved monitor's row is not in the server list")
+        saved.tap()
+        XCTAssertTrue(pill.waitForExistence(timeout: 5), "the Monitor did not open again")
+        XCTAssertTrue(keyboardItem.waitForExistence(timeout: 5), "not the monitor that was left: Control is off")
+        XCTAssertEqual(log().connections, 1, "the monitor connected again: its saved entry and its own differ")
+        XCTAssertEqual(pointerItem.value as? String, "Touch", "the saved mode")
+        XCTAssertEqual(canvas.value as? String, "Touch")
     }
 
     private static let fixedKeys = ["esc", "tab", "control", "option", "command", "shift", "left", "down", "up", "right"]

@@ -117,6 +117,8 @@ enum VNCPillChoice: Equatable, Sendable {
     case disconnect
     /// Control off.
     case viewOnly
+    /// Trackpad or Touch, saved for this monitor.
+    case pointerMode(VNCPointerMode)
     case quality(VNCQuality)
 }
 
@@ -129,6 +131,9 @@ struct VNCPillMenu: Equatable {
         /// Ticked: the one that is in effect.
         var isOn = false
         var isDestructive = false
+        /// A divider sets this entry, and the ones after it, apart from the
+        /// ones before.
+        var afterDivider = false
         var choice: VNCPillChoice
     }
 
@@ -146,10 +151,33 @@ struct VNCPillMenu: Equatable {
         ])
     }
 
-    /// The pointer item with Control on.
-    static let pointer = VNCPillMenu(title: "Pointer Mode", entries: [
-        Entry(title: "View Only", symbol: "cursorarrow.slash", choice: .viewOnly),
-    ])
+    /// The pointer item with Control on: the two pointer modes, the one in
+    /// effect ticked, and under a divider the way back to view-only.
+    static func pointer(mode: VNCPointerMode) -> VNCPillMenu {
+        VNCPillMenu(title: "Pointer Mode", entries: [
+            Entry(title: pointerTitle(.trackpad), symbol: pointerSymbol(.trackpad), isOn: mode == .trackpad,
+                  choice: .pointerMode(.trackpad)),
+            Entry(title: pointerTitle(.touch), symbol: pointerSymbol(.touch), isOn: mode == .touch,
+                  choice: .pointerMode(.touch)),
+            Entry(title: "View Only", symbol: "cursorarrow.slash", afterDivider: true, choice: .viewOnly),
+        ])
+    }
+
+    /// What a pointer mode is called, here and as the pointer item's value.
+    static func pointerTitle(_ mode: VNCPointerMode) -> String {
+        switch mode {
+        case .trackpad: "Trackpad"
+        case .touch: "Touch"
+        }
+    }
+
+    /// The pointer item's symbol with Control on.
+    static func pointerSymbol(_ mode: VNCPointerMode) -> String {
+        switch mode {
+        case .trackpad: "rectangle.and.hand.point.up.left"
+        case .touch: "hand.tap"
+        }
+    }
 
     /// Quality: the first line is the active mode and the remote screen's
     /// size, and the preset in effect is ticked.
@@ -176,6 +204,8 @@ struct VNCMonitorPill: View {
     /// The pill's state, for whoever shows it elsewhere.
     @Binding var resting: Bool
     var onKeyboard: () -> Void
+    /// One of the pill's menus opened (true) or closed.
+    var onMenu: (Bool) -> Void = { _ in }
     /// Leaves the Monitor. The session stays as it is.
     var onLeave: () -> Void
 
@@ -355,9 +385,11 @@ struct VNCMonitorPill: View {
             // tap here is the user's explicit choice to send input to the
             // host.
             if session.controlEnabled {
-                // A touch on the canvas acts where it lands, whatever
-                // pointer mode is saved for this monitor.
-                menuItem(.pointer, menu: .pointer, symbol: "hand.tap", label: "Pointer Mode")
+                // The monitor is in its saved pointer mode, and the menu
+                // changes it for this monitor from now on.
+                let mode = session.server.effectiveVNCPointerMode
+                menuItem(.pointer, menu: .pointer(mode: mode), symbol: VNCPillMenu.pointerSymbol(mode),
+                         label: "Pointer Mode", value: VNCPillMenu.pointerTitle(mode))
             } else {
                 buttonItem(.pointer, symbol: "cursorarrow.slash", label: "Enable Control") {
                     session.setControlEnabled(true)
@@ -407,6 +439,7 @@ struct VNCMonitorPill: View {
                                   openMenus.remove(item)
                                   activity += 1
                               }
+                              onMenu(open)
                           })
             .frame(width: Self.itemSide, height: Self.itemSide)
             .overlay {
@@ -425,6 +458,10 @@ struct VNCMonitorPill: View {
             onLeave()
         case .viewOnly:
             session.setControlEnabled(false)
+        case .pointerMode(let mode):
+            // The one that is in effect already: nothing to let go of.
+            guard mode != session.server.effectiveVNCPointerMode else { return }
+            vncManager.setPointerMode(mode, for: session, in: servers)
         case .quality(let quality):
             // The one that is in effect already: nothing to reconnect for.
             guard quality != session.server.effectiveVNCQuality else { return }
@@ -470,14 +507,26 @@ private struct VNCPillMenuButton: UIViewRepresentable {
         // the finger by an update that changes nothing in it.
         guard button.shown != menu else { return }
         button.shown = menu
-        button.menu = UIMenu(title: menu.title, children: menu.entries.map { entry in
-            UIAction(title: entry.title,
-                     image: entry.symbol.flatMap { UIImage(systemName: $0) },
-                     attributes: entry.isDestructive ? .destructive : [],
-                     state: entry.isOn ? .on : .off) { [weak button] _ in
+        // Each run of entries between two dividers is a group of its own;
+        // a menu with no divider is one flat list.
+        var groups: [[UIAction]] = []
+        for entry in menu.entries {
+            let action = UIAction(title: entry.title,
+                                  image: entry.symbol.flatMap { UIImage(systemName: $0) },
+                                  attributes: entry.isDestructive ? .destructive : [],
+                                  state: entry.isOn ? .on : .off) { [weak button] _ in
                 button?.onChoose?(entry.choice)
             }
-        })
+            if entry.afterDivider || groups.isEmpty {
+                groups.append([action])
+            } else {
+                groups[groups.count - 1].append(action)
+            }
+        }
+        let children: [UIMenuElement] = groups.count == 1
+            ? groups[0]
+            : groups.map { UIMenu(title: "", options: .displayInline, children: $0) }
+        button.menu = UIMenu(title: menu.title, children: children)
     }
 
     final class MenuButton: UIButton {

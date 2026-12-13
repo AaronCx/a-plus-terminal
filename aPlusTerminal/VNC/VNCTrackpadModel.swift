@@ -107,6 +107,9 @@ struct VNCTrackpadModel {
     private var speed: CGFloat = 0
     private var scrollRemainder = CGVector.zero
     private var scrolled = false
+    /// This gesture's two fingers have sent the host a wheel step: from then
+    /// on they are a scroll, and never a zoom of the canvas.
+    var isScrolling: Bool { scrolled }
     private var buttonHeld = false
     /// When the last tap lifted, while a touch may still start a drag.
     private var lastTapEnd: TimeInterval?
