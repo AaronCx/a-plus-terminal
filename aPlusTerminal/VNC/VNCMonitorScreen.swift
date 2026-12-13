@@ -31,9 +31,8 @@ struct VNCMonitorScreen: View {
     /// keyboard never comes up by surprise.
     @State private var focus = MonitorKeyboardFocus()
     @State private var showDictation = false
-    /// Text the keyboard refused as too long; the notice goes after three
-    /// seconds.
-    @State private var tooLongNotice = false
+    /// Why a text was not typed; the notice goes after a few seconds.
+    @State private var notTyped: MonitorNotTypedNotice?
     /// Whether the pill has faded to its resting state (the pill reports it).
     @State private var pillResting = false
     /// One of the pill's menus is open (the pill reports it).
@@ -102,11 +101,11 @@ struct VNCMonitorScreen: View {
         )
     }
 
-    /// Text from the system keyboard or from dictation. Text longer than
-    /// the keyboard types at all is refused whole, and the user is told.
+    /// Text from the system keyboard or from dictation. The user is told of
+    /// a text that is not typed (`MonitorNotTypedNotice`).
     private func typeOnHost(_ text: String) {
-        if !session.typeText(text) {
-            tooLongNotice = true
+        if let notice = MonitorNotTypedNotice(result: session.typeText(text), text: text) {
+            notTyped = notice
         }
     }
 
@@ -165,8 +164,8 @@ struct VNCMonitorScreen: View {
                 )
                 ZStack {
                     statusOverlay
-                    if tooLongNotice {
-                        Text("Too long to type (10,000 characters at most).")
+                    if let notTyped {
+                        Text(notTyped.message)
                             .font(.footnote)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
@@ -175,9 +174,11 @@ struct VNCMonitorScreen: View {
                             .frame(maxHeight: .infinity, alignment: .bottom)
                             .padding(.bottom, 12)
                             .transition(.opacity)
-                            .task {
-                                try? await Task.sleep(for: .seconds(3))
-                                tooLongNotice = false
+                            .accessibilityIdentifier("monitor.notTyped")
+                            .task(id: notTyped) {
+                                try? await Task.sleep(for: .seconds(notTyped.seconds))
+                                guard !Task.isCancelled else { return }
+                                self.notTyped = nil
                             }
                     }
                 }
@@ -247,7 +248,7 @@ struct VNCMonitorScreen: View {
         // user out of the app.
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .bottom)
-        .animation(.easeOut(duration: 0.2), value: tooLongNotice)
+        .animation(.easeOut(duration: 0.2), value: notTyped)
         // Who has the keys follows these five, and nothing else.
         .onChange(of: session.state) { _, state in
             if state != .connected && state != .reconnecting {
@@ -368,6 +369,43 @@ struct VNCMonitorScreen: View {
         content()
             .padding(20)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+/// Why the Monitor did not type a text, for the line that says so.
+enum MonitorNotTypedNotice: Equatable {
+    /// Longer than the keyboard types: refused whole.
+    case tooLong
+    /// The connection was not up. Only for a text of several characters: a
+    /// dictated passage would otherwise be gone without a word (the Dictate
+    /// sheet stays open while the Monitor reconnects). A single key that is
+    /// dropped meanwhile needs no notice: "Reconnecting…" is on screen.
+    case notConnected
+
+    init?(result: VNCMonitorSession.TypedText, text: String) {
+        switch result {
+        case .typed: return nil
+        case .tooLong: self = .tooLong
+        case .notSent:
+            guard text.count > 1 else { return nil }
+            self = .notConnected
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .tooLong: "Too long to type (10,000 characters at most)."
+        case .notConnected: "Not typed: the monitor was not connected."
+        }
+    }
+
+    /// How long it stays. The second comes up behind the dictation sheet,
+    /// which takes a moment to leave.
+    var seconds: TimeInterval {
+        switch self {
+        case .tooLong: 3
+        case .notConnected: 5
+        }
     }
 }
 

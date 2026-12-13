@@ -251,6 +251,9 @@ final class VNCMonitorSession: Identifiable, Hashable {
             drive { $0.pointerButtonsWillGoDown(at: $1) }
         }
         action.send(to: connection, x: Int(clamped.x), y: Int(clamped.y), held: &heldButtons)
+        if action != .move {
+            lastSentAt = inputClock.now()
+        }
         // ...and comes up after the last button has.
         if heldButtons.isEmpty, !before.isEmpty || action == .rightClick {
             drive { $0.pointerButtonsDidGoUp(at: $1) }
@@ -279,6 +282,9 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// slice of text). At most one.
     @ObservationIgnored private var wakeTask: Task<Void, Never>?
     private let inputClock: VNCInputClock
+    /// When a key, a button or a wheel step was last handed to this
+    /// connection. Nil: never.
+    @ObservationIgnored private var lastSentAt: TimeInterval?
 
     /// The key bar's modifiers that are armed or locked. A modifier that is
     /// off has no entry.
@@ -307,10 +313,11 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// key bar observes is refreshed; and the next wake-up is scheduled.
     private func drive(_ body: (inout RemoteKeyboard, TimeInterval) -> [RemoteKeyEvent]) {
         let events = body(&keyboard, inputClock.now())
-        if let connection, state == .connected {
+        if let connection, state == .connected, !events.isEmpty {
             for event in events {
                 connection.key(event.keysym, down: event.down)
             }
+            lastSentAt = inputClock.now()
         }
         refreshKeyboardMirrors()
         scheduleWake()
@@ -359,16 +366,26 @@ final class VNCMonitorSession: Identifiable, Hashable {
         drive { $0.advance(to: $1) }
     }
 
+    /// What became of a text.
+    enum TypedText: Equatable {
+        /// It is being typed.
+        case typed
+        /// Nothing of it was sent: Control is off, or the connection is not
+        /// up at the moment.
+        case notSent
+        /// Nothing of it was sent: it is longer than the keyboard types.
+        case tooLong
+    }
+
     /// Text from the system keyboard or from dictation. One character is a
     /// key press and takes the key bar's modifiers; more are typed exactly
-    /// as given. False: the text is longer than the keyboard types at all,
-    /// and nothing of it was sent.
+    /// as given.
     @discardableResult
-    func typeText(_ text: String) -> Bool {
-        guard acceptsInput else { return true }
-        guard text.count <= keyboard.configuration.maximumTextLength else { return false }
+    func typeText(_ text: String) -> TypedText {
+        guard acceptsInput else { return .notSent }
+        guard text.count <= keyboard.configuration.maximumTextLength else { return .tooLong }
         drive { $0.insertText(text, at: $1) }
-        return true
+        return .typed
     }
 
     /// A key of the key bar, or the system keyboard's delete key: pressed
@@ -434,11 +451,22 @@ final class VNCMonitorSession: Identifiable, Hashable {
         return sent || !events.isEmpty
     }
 
+    /// Input went out so shortly before now that it may not be written yet.
+    /// With nothing down that matters too: while text is typed out, nothing
+    /// is recorded as down between two characters, but the last of them are
+    /// on their way, and a connection closed between a key's down and its up
+    /// leaves that key down on the host.
+    var sentInputJustNow: Bool {
+        guard let lastSentAt else { return false }
+        return inputClock.now() - lastSentAt < VNCMonitorManager.releaseDrain
+    }
+
     /// Nothing can be sent (the connection is gone), or nothing is down (a
     /// new one has just opened).
     private func forgetInput() {
         keyboard.reset()
         heldButtons = []
+        lastSentAt = nil
         refreshKeyboardMirrors()
         scheduleWake()
     }

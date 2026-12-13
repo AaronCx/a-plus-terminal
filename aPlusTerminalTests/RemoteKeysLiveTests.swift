@@ -738,7 +738,7 @@ final class RemoteKeysLiveTests: XCTestCase {
         var seconds: TimeInterval = 0
         let events = try await record("2,000 characters", on: host) {
             let start = Date()
-            XCTAssertTrue(host.session.typeText(text))
+            XCTAssertEqual(host.session.typeText(text), .typed)
             try await wait("the text to be typed out", timeout: 60) { host.session.pendingTextCount == 0 }
             seconds = Date().timeIntervalSince(start)
         }
