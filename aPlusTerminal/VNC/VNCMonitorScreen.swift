@@ -3,11 +3,14 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
-/// Full-screen monitor of a remote screen: pinch-zoom/pan canvas, state
-/// overlays, pop-out button — plus opt-in Control mode (tap = click, drag =
-/// drag, long-press = right-click, keyboard sheet) with a client-rendered
-/// cursor. Presented as a full-screen cover so the terminal tab's
-/// NavigationStack (and its delicate tab-bar ownership) stays untouched.
+/// Full-screen monitor of a remote screen: a pinch-zoom/pan canvas that runs
+/// edge to edge, state overlays and a floating pill (the way out, the Control
+/// switch, Quality, the pop-out) — plus opt-in Control mode (tap = click,
+/// drag = drag, long-press = right-click, keyboard sheet) with a
+/// client-rendered cursor. Presented as a full-screen cover so the terminal
+/// tab's NavigationStack (and its delicate tab-bar ownership) stays
+/// untouched. It has no navigation bar of its own: the pill is the only way
+/// out, so it is always there.
 /// On an iPhone Duo in the laptop pose the remote screen sits above the fold
 /// and a trackpad (or, view-only, the connection info) below it.
 struct VNCMonitorScreen: View {
@@ -19,6 +22,8 @@ struct VNCMonitorScreen: View {
     let session: VNCMonitorSession
 
     @State private var showKeyboard = false
+    /// Whether the pill has faded to its resting state (the pill reports it).
+    @State private var pillResting = false
     /// iPhone Duo laptop mode: the fold, read as the terminal reads it
     /// (`DuoLaptopProbes`); see `laptopLayout`.
     @State private var fold = DuoFold.flat
@@ -36,121 +41,116 @@ struct VNCMonitorScreen: View {
 
     var body: some View {
         let laptop = laptopLayout
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
+        ZStack {
+            Color.black.ignoresSafeArea()
 
-                // In laptop mode it ends at the fold: the deck below is the
-                // screen's bottom inset.
-                VNCFramebufferCanvas(session: session, laptopLayout: laptop != nil)
-                    .ignoresSafeArea(edges: laptop == nil ? .bottom : [])
+            // Edge to edge: under the Dynamic Island and the home indicator,
+            // and above the keyboard. In laptop mode it ends at the fold: the
+            // deck below is the screen's bottom inset.
+            VNCFramebufferCanvas(session: session, laptopLayout: laptop != nil)
+                .ignoresSafeArea(.container, edges: laptop == nil ? .all : [])
 
-                switch session.state {
-                case .idle, .connecting:
-                    statusCard {
-                        ProgressView("Connecting to \(session.server.name)…")
-                    }
-                case .authenticating:
-                    statusCard {
-                        ProgressView("Authenticating…")
-                    }
-                case .reconnecting:
-                    statusCard {
-                        ProgressView("Reconnecting…")
-                    }
-                case .suspended:
-                    VNCStateCard(
-                        systemImage: "pause.circle.fill",
-                        title: "Monitor Paused",
-                        message: "The connection was closed while the app was in the background.",
-                        primaryLabel: "Reconnect",
-                        onPrimary: { session.retry() },
-                        onClose: { closeSession() }
-                    )
-                case .failed(let message):
-                    VNCStateCard(
-                        systemImage: "exclamationmark.triangle.fill",
-                        title: "Connection Failed",
-                        message: message,
-                        primaryLabel: "Retry",
-                        onPrimary: { session.retry() },
-                        onClose: { closeSession() }
-                    )
-                case .connected, .closed:
-                    EmptyView()
+            switch session.state {
+            case .idle, .connecting:
+                statusCard {
+                    ProgressView("Connecting to \(session.server.name)…")
                 }
+            case .authenticating:
+                statusCard {
+                    ProgressView("Authenticating…")
+                }
+            case .reconnecting:
+                statusCard {
+                    ProgressView("Reconnecting…")
+                }
+            case .suspended:
+                VNCStateCard(
+                    systemImage: "pause.circle.fill",
+                    title: "Monitor Paused",
+                    message: "The connection was closed while the app was in the background.",
+                    primaryLabel: "Reconnect",
+                    onPrimary: { session.retry() },
+                    onClose: { closeSession() }
+                )
+            case .failed(let message):
+                VNCStateCard(
+                    systemImage: "exclamationmark.triangle.fill",
+                    title: "Connection Failed",
+                    message: message,
+                    primaryLabel: "Retry",
+                    onPrimary: { session.retry() },
+                    onClose: { closeSession() }
+                )
+            case .connected, .closed:
+                EmptyView()
+            }
 
-                #if MESHYY
-                // Beta-only frame statistics, switched on in Settings →
-                // Diagnostics. Drawn over the canvas, never part of it.
-                if settings.vncTelemetryOverlay && session.state == .connected {
-                    VNCTelemetryOverlay(telemetry: session.frameTelemetry)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
-                #endif
+            #if MESHYY
+            // Beta-only frame statistics, switched on in Settings →
+            // Diagnostics. Drawn over the canvas, never part of it. Top
+            // leading, and out of the pill's way when it is parked there.
+            if settings.vncTelemetryOverlay && session.state == .connected {
+                VNCTelemetryOverlay(telemetry: session.frameTelemetry)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: settings.monitorPillCorner == .topLeading ? .topTrailing : .topLeading)
             }
-            // Laptop mode only: the band and the deck, from the fold's top
-            // edge to the bottom of the window (`DuoLaptopProbes` lets the
-            // screen run there). The canvas, the status cards and the
-            // telemetry overlay above all end at the fold.
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let laptop {
-                    VNCMonitorLaptopDeck(session: session, layout: laptop) {
-                        showKeyboard = true
-                    }
-                }
+            #endif
+
+            // The pill's room is what is left of the screen for content: the
+            // safe area, less the keyboard, and in laptop mode only what is
+            // above the fold. So it is never under the Dynamic Island, on
+            // the home indicator or on the band.
+            GeometryReader { proxy in
+                VNCMonitorPill(
+                    session: session,
+                    area: CGRect(origin: .zero, size: proxy.size),
+                    keyboardUp: showKeyboard,
+                    resting: $pillResting,
+                    onKeyboard: { showKeyboard = true },
+                    onLeave: { dismiss() }
+                )
             }
-            // The keyboard comes up only in the keyboard sheet, so the
-            // keyboard's top edge is not needed here.
-            .modifier(DuoLaptopProbes(fold: $fold, keyboardTop: .constant(nil), laptop: laptop != nil))
-            .navigationTitle(session.server.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }
-                }
-                if session.state == .connected {
-                    // Control mode: forwards your taps/keys to the host.
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            session.setControlEnabled(!session.controlEnabled)
-                        } label: {
-                            Image(systemName: session.controlEnabled
-                                ? "cursorarrow.motionlines"
-                                : "cursorarrow.slash")
-                        }
-                        .accessibilityLabel(session.controlEnabled
-                            ? "Disable Control (back to view-only)"
-                            : "Enable Control")
-                    }
-                    if session.controlEnabled {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button {
-                                showKeyboard = true
-                            } label: {
-                                Image(systemName: "keyboard")
-                            }
-                            .accessibilityLabel("Type on the Host")
-                        }
-                    }
-                }
-                if pip.isAvailable && session.state == .connected {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            pip.popOut(vnc: session)
-                        } label: {
-                            Image(systemName: "pip.enter")
-                        }
-                        .accessibilityLabel("Pop Out Monitor")
-                    }
+
+            #if DEBUG
+            if TestSeed.recordsMonitorInput {
+                MonitorInputProbe(pillResting: pillResting)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            #endif
+        }
+        // Laptop mode only: the band and the deck, from the fold's top
+        // edge to the bottom of the window (`DuoLaptopProbes` lets the
+        // screen run there). The canvas, the status cards, the telemetry
+        // overlay and the pill above all end at the fold.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let laptop {
+                VNCMonitorLaptopDeck(session: session, layout: laptop) {
+                    showKeyboard = true
                 }
             }
-            .sheet(isPresented: $showKeyboard) {
-                VNCKeyboardSheet(session: session)
-                    .presentationDetents([.height(280)])
-            }
-            .onAppear { pip.vncScreenAppeared(session) }
-            .onDisappear { pip.vncScreenDisappeared(session) }
+        }
+        // The keyboard comes up only in the keyboard sheet, so the
+        // keyboard's top edge is not needed here.
+        .modifier(DuoLaptopProbes(fold: $fold, keyboardTop: .constant(nil), laptop: laptop != nil))
+        .sheet(isPresented: $showKeyboard) {
+            VNCKeyboardSheet(session: session)
+                .presentationDetents([.height(280)])
+        }
+        // The navigation bar that sat under the status bar is gone, and its
+        // clock would sit on the remote picture.
+        .statusBarHidden(true)
+        // Asks the system to dim the home indicator and to let the first
+        // swipe up from the bottom edge only show it, so that a drag near
+        // the remote screen's lower edge (a Mac's Dock) does not throw the
+        // user out of the app.
+        .persistentSystemOverlays(.hidden)
+        .defersSystemGestures(on: .bottom)
+        .onAppear { pip.vncScreenAppeared(session) }
+        .onDisappear {
+            // "Back to Sessions" leaves the session connected: nothing may
+            // stay down on its host while nobody is looking at it.
+            session.releaseAllInput()
+            pip.vncScreenDisappeared(session)
         }
     }
 
@@ -406,6 +406,11 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         bouncesZoom = true
         showsVerticalScrollIndicator = false
         showsHorizontalScrollIndicator = false
+        // The canvas runs under the Dynamic Island and the home indicator,
+        // and the picture is fitted to all of it: no inset of the system's
+        // moves or shrinks the content.
+        contentInsetAdjustmentBehavior = .never
+        accessibilityIdentifier = "monitor.canvas"
         imageView.layer.contentsGravity = .resizeAspect
         imageView.layer.contentsScale = 1
         // Linear, not trilinear: trilinear regenerates a full mip chain for

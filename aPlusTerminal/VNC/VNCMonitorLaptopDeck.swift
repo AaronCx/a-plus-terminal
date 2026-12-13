@@ -106,7 +106,7 @@ private struct VNCMonitorTrackpad: View {
                 }
                 .buttonStyle(.bordered)
                 .padding(10)
-                // Not "Type on the Host" (the toolbar's): one label, one button.
+                // Not "Show Keyboard" (the pill's): one label, one button.
                 .accessibilityLabel("Open Keyboard")
                 .accessibilityIdentifier("monitorTrackpad.keyboard")
             }
@@ -140,7 +140,7 @@ private struct VNCMonitorConnectionInfo: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if session.state == .connected {
-                    // Its own label and identifier: the toolbar's "Enable
+                    // Its own label and identifier: the pill's "Enable
                     // Control" stays the only button by that name.
                     Button {
                         session.setControlEnabled(true)
