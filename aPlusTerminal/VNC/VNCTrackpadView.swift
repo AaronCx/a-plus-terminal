@@ -36,6 +36,9 @@ final class VNCTrackpadView: UIView {
     /// without this, one that lifted soon after would be a tap, and click.
     private var spent: Set<Int> = []
 
+    /// How many fingers are down on this view.
+    var fingerCount: Int { fingers.count }
+
     /// The two fingers that are down have already sent the host a wheel step.
     var isScrolling: Bool { model.isScrolling }
 

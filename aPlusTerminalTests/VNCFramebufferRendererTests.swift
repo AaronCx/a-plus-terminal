@@ -1047,7 +1047,9 @@ final class VNCCanvasGeometryTests: XCTestCase {
         XCTAssertEqual(canvas.imageView.frame, CGRect(x: 0, y: 0, width: 669, height: 835))
     }
 
-    /// Any phone rotating while zoomed keeps today's Monitor: the zoom stays.
+    /// Any phone rotating while zoomed: the zoom stays, and the picture is
+    /// laid out for the new width. (It used to keep the layout of the old
+    /// one: a strip with black around it until it was pinched back.)
     func testARotationWhileZoomedKeepsTheZoom() {
         let canvas = VNCCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 402, height: 780))
         canvas.layoutIfNeeded()
@@ -1058,8 +1060,15 @@ final class VNCCanvasGeometryTests: XCTestCase {
         canvas.frame = CGRect(x: 0, y: 0, width: 874, height: 340)
         canvas.layoutIfNeeded()
         XCTAssertEqual(canvas.zoomScale, 3, accuracy: 1e-6)
-        XCTAssertEqual(canvas.imageView.bounds.size, CGSize(width: 402, height: 780),
-                       "laid out as before the rotation, as today")
+        XCTAssertEqual(canvas.imageView.bounds.size, CGSize(width: 874, height: 340))
+        XCTAssertEqual(canvas.contentSize, CGSize(width: 874 * 3, height: 340 * 3))
+
+        // A new height alone (the keyboard) is no rotation: nothing is laid
+        // out again.
+        canvas.frame = CGRect(x: 0, y: 0, width: 874, height: 200)
+        canvas.layoutIfNeeded()
+        XCTAssertEqual(canvas.zoomScale, 3, accuracy: 1e-6)
+        XCTAssertEqual(canvas.imageView.bounds.size, CGSize(width: 874, height: 340))
     }
 }
 

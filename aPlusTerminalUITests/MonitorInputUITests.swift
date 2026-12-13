@@ -448,6 +448,33 @@ final class MonitorInputUITests: XCTestCase {
         XCTAssertEqual(seen.keysLeftDown, [])
     }
 
+    /// Touch mode: a finger held still for about a second is one right click.
+    /// It was a left click too when it lifted, on the menu the right click
+    /// had just opened. A quick tap is still a left click.
+    func testAHeldPressInTouchModeIsOneRightClickAndNothingElse() throws {
+        launchMonitor()
+        pointerItem.tap()
+        XCTAssertTrue(keyboardItem.waitForExistence(timeout: 2), "Control did not come on")
+        pick("Touch")
+        XCTAssertEqual(canvas.value as? String, "Touch")
+        let place = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+
+        var count = 0
+        for duration in [0.7, 0.9, 1.3] {
+            place.press(forDuration: duration)
+            _ = logWith(words: count + 3)
+            // Whatever the lifted finger would still send.
+            usleep(600_000)
+            let sent = Array(log().pointers.dropFirst(count))
+            XCTAssertEqual(sent.map(\.buttons), [0, 4, 0], "a press of \(duration) s: \(log().words)")
+            count += sent.count
+        }
+        place.tap()
+        _ = logWith(words: count + 3)
+        usleep(600_000)
+        XCTAssertEqual(log().pointers.dropFirst(count).map(\.buttons), [0, 1, 0], "a tap: \(log().words)")
+    }
+
     /// The pill's pointer menu, opened, and one of its entries chosen.
     private func pick(_ entry: String, file: StaticString = #filePath, line: UInt = #line) {
         pointerItem.tap()

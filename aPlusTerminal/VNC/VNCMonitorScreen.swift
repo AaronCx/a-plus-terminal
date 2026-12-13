@@ -553,8 +553,8 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     /// The bounds size the content was last fitted to.
     private var fittedSize: CGSize = .zero
     /// iPhone Duo laptop mode (the canvas ends at the fold). Folding into or
-    /// out of it while zoomed refits the whole remote screen; any other size
-    /// change (a rotation) keeps today's behaviour.
+    /// out of it while zoomed refits the whole remote screen; a rotation
+    /// keeps the zoom, and the keyboard changes nothing but the visible part.
     var laptopLayout = false {
         didSet {
             guard laptopLayout != oldValue else { return }
@@ -570,6 +570,11 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     /// The bounds size at the last layout pass: a new one is a new visible
     /// part (the keyboard came or went, a rotation, a fold).
     private var laidOutSize: CGSize = .zero
+    /// What was in the middle of the visible part at the last layout pass,
+    /// in `imageView`'s own coordinates. Kept for `fitKeepingZoom`: when the
+    /// bounds change their size, the scroll view has already moved the offset
+    /// to one the new size allows.
+    private var visibleMiddle = CGPoint.zero
     private var controlEnabled = false
     /// True between our leftDown and leftUp — the release must fire exactly
     /// once even across off-content exits and gesture cancellation.
@@ -725,6 +730,8 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
             // flag's setter asks for this layout pass again.
             setZoomScale(minimumZoomScale, animated: false)
             contentOffset = .zero
+        } else if contentSizeSet, bounds.width != fittedSize.width, zoomScale != minimumZoomScale, !isZooming {
+            fitKeepingZoom()
         }
         if !contentSizeSet || zoomScale == minimumZoomScale {
             // All of the canvas, from the content's origin: after a pinch back
@@ -749,6 +756,39 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
             // canvas: bring the pointer back into what is left to see.
             followPointer(.viewportChanged)
         }
+        visibleMiddle = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: imageView)
+    }
+
+    /// The canvas changed its width while it was zoomed (a rotation): the
+    /// picture is fitted to the new size, at the same zoom and around the
+    /// place of the remote screen that was in the middle. Laid out for the
+    /// old width it would be a strip with black around it, and in Trackpad
+    /// mode the surface, which is as large as the layout, would leave a part
+    /// of the canvas that no finger can use.
+    private func fitKeepingZoom() {
+        let zoom = zoomScale
+        let middle = visibleMiddle
+        let old = VNCPointMapping.fittedRect(content: framebufferSize, in: imageView.bounds.size)
+        // The place as a fraction of the picture; in the margin beside it,
+        // the nearest edge.
+        let place = old.width > 0
+            ? CGPoint(x: min(max((middle.x - old.minX) / old.width, 0), 1),
+                      y: min(max((middle.y - old.minY) / old.height, 0), 1))
+            : CGPoint(x: 0.5, y: 0.5)
+
+        setZoomScale(minimumZoomScale, animated: false)
+        imageView.frame = CGRect(origin: .zero, size: bounds.size)
+        contentSize = bounds.size
+        fittedSize = bounds.size
+        fittedForLaptopLayout = laptopLayout
+        setZoomScale(zoom, animated: false)
+
+        let new = VNCPointMapping.fittedRect(content: framebufferSize, in: bounds.size)
+        let target = new.width > 0
+            ? CGPoint(x: (new.minX + place.x * new.width) * zoom, y: (new.minY + place.y * new.height) * zoom)
+            : CGPoint(x: contentSize.width / 2, y: contentSize.height / 2)
+        contentOffset = CGPoint(x: min(max(target.x - bounds.width / 2, 0), max(0, contentSize.width - bounds.width)),
+                                y: min(max(target.y - bounds.height / 2, 0), max(0, contentSize.height - bounds.height)))
     }
 
     /// In `imageView`'s own (unzoomed) coordinates, like the cursor layer,
@@ -1075,11 +1115,19 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         }
     }
 
+    /// How many fingers are down on the canvas: the trackpad surface counts
+    /// its own touches, and in Touch mode the three-finger pan, which waits
+    /// for that many, knows of every one of them.
+    private var fingerCount: Int {
+        trackpadModeActive ? trackpadSurface.fingerCount : panGestureRecognizer.numberOfTouches
+    }
+
     /// What `VNCCanvasGesture.mayBegin` is asked with, now.
     private var beginMoment: VNCCanvasGesture.Moment {
         VNCCanvasGesture.Moment(controlEnabled: controlEnabled,
                                 pointerMode: input.pointerMode,
                                 hostScrolled: hostScrollActive,
+                                fingerCount: fingerCount,
                                 fingers: trackpadSurface.intent,
                                 canvasZooming: isZooming,
                                 zoomedIn: zoomScale > minimumZoomScale)

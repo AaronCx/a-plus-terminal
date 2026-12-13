@@ -575,7 +575,8 @@ final class VNCCanvasInputTests: XCTestCase {
         XCTAssertTrue(canvas.pinchMayBegin())
 
         var moment = VNCCanvasGesture.Moment(controlEnabled: true, pointerMode: .touch, hostScrolled: false,
-                                             fingers: VNCTwoFingerIntent(), canvasZooming: false, zoomedIn: false)
+                                             fingerCount: 2, fingers: VNCTwoFingerIntent(), canvasZooming: false,
+                                             zoomedIn: false)
         XCTAssertEqual(VNCCanvasGesture.canvasPinch.mayBegin(at: moment), true)
         moment.hostScrolled = true
         XCTAssertEqual(VNCCanvasGesture.canvasPinch.mayBegin(at: moment), false, "the scroll began first")
@@ -603,7 +604,7 @@ final class VNCCanvasInputTests: XCTestCase {
         together.update(touches: [CGPoint(x: 100, y: 300), CGPoint(x: 200, y: 300)])
         together.update(touches: [CGPoint(x: 100, y: 200), CGPoint(x: 200, y: 200)])
         var moment = VNCCanvasGesture.Moment(controlEnabled: true, pointerMode: .trackpad, hostScrolled: false,
-                                             fingers: apart, canvasZooming: false, zoomedIn: false)
+                                             fingerCount: 2, fingers: apart, canvasZooming: false, zoomedIn: false)
         XCTAssertEqual(VNCCanvasGesture.canvasPinch.mayBegin(at: moment), true)
         moment.hostScrolled = true
         XCTAssertEqual(VNCCanvasGesture.canvasPinch.mayBegin(at: moment), false)
@@ -612,11 +613,58 @@ final class VNCCanvasInputTests: XCTestCase {
         XCTAssertEqual(VNCCanvasGesture.canvasPinch.mayBegin(at: moment), false)
     }
 
+    /// Three fingers pan the canvas in Control mode. Fingers that land one
+    /// after the other look like a pinch on the way, so a pinch may not
+    /// begin once there are three, in either mode and whatever two of them
+    /// have done; one or two may. In view-only nothing is refused.
+    func testAPinchMayNotBeginWithThreeFingersDownInControlMode() {
+        var apart = VNCTwoFingerIntent()
+        apart.update(touches: [CGPoint(x: 100, y: 300), CGPoint(x: 200, y: 300)])
+        apart.update(touches: [CGPoint(x: 60, y: 300), CGPoint(x: 240, y: 300)])
+        for mode in VNCPointerMode.allCases {
+            for fingers in [VNCTwoFingerIntent(), apart] {
+                var moment = VNCCanvasGesture.Moment(controlEnabled: true, pointerMode: mode, hostScrolled: false,
+                                                     fingerCount: 2, fingers: fingers, canvasZooming: false,
+                                                     zoomedIn: true)
+                XCTAssertEqual(VNCCanvasGesture.canvasPinch.mayBegin(at: moment), true, "\(mode)")
+                moment.fingerCount = 3
+                XCTAssertEqual(VNCCanvasGesture.canvasPinch.mayBegin(at: moment), false, "\(mode)")
+                XCTAssertEqual(VNCCanvasGesture.canvasPan.mayBegin(at: moment), true, "the pan is theirs: \(mode)")
+                moment.controlEnabled = false
+                XCTAssertEqual(VNCCanvasGesture.canvasPinch.mayBegin(at: moment), true, "view-only: \(mode)")
+            }
+        }
+    }
+
+    /// The same on the canvas, in Trackpad mode, where the surface counts:
+    /// two fingers land and move apart, then a third lands beside them.
+    func testTheTrackpadSurfaceCountsTheFingersForThePinch() throws {
+        let canvas = makeCanvas(control: true, mode: .trackpad, cursor: CGPoint(x: 960, y: 540))
+        let pinch = try XCTUnwrap(canvas.pinchGestureRecognizer)
+        let surface = canvas.trackpadSurface
+        XCTAssertEqual(surface.fingerCount, 0)
+        surface.touchesChanged(to: [1: CGPoint(x: 150, y: 400), 2: CGPoint(x: 250, y: 400)], at: 0)
+        surface.touchesChanged(to: [1: CGPoint(x: 140, y: 400), 2: CGPoint(x: 260, y: 400)], at: 0.02)
+        XCTAssertEqual(surface.fingerCount, 2)
+        XCTAssertTrue(canvas.gestureRecognizerShouldBegin(pinch))
+        let three = [1: CGPoint(x: 140, y: 400), 2: CGPoint(x: 260, y: 400), 3: CGPoint(x: 330, y: 400)]
+        surface.touchesChanged(to: three, at: 0.1)
+        XCTAssertEqual(surface.fingerCount, 3)
+        XCTAssertFalse(canvas.gestureRecognizerShouldBegin(pinch))
+        XCTAssertFalse(surface.gestureRecognizerShouldBegin(pinch), "one answer, whichever view UIKit asks")
+        // A finger that was down when the mode changed does nothing more,
+        // and is still a finger on the canvas.
+        surface.cancel()
+        XCTAssertEqual(surface.fingerCount, 3)
+        surface.touchesCancelled([], with: nil)
+        XCTAssertEqual(surface.fingerCount, 0)
+    }
+
     func testTheScrollIsRefusedWhileTheCanvasZoomsAndThePanAtMinimumZoom() {
         for mode in VNCPointerMode.allCases {
             for control in [true, false] {
                 var moment = VNCCanvasGesture.Moment(controlEnabled: control, pointerMode: mode, hostScrolled: false,
-                                                     fingers: VNCTwoFingerIntent(), canvasZooming: false,
+                                                     fingerCount: 2, fingers: VNCTwoFingerIntent(), canvasZooming: false,
                                                      zoomedIn: false)
                 XCTAssertEqual(VNCCanvasGesture.twoFingerScroll.mayBegin(at: moment), true)
                 // Three fingers in Control mode; in view-only the pan is
@@ -652,10 +700,14 @@ final class VNCCanvasInputTests: XCTestCase {
     }
 
     /// The pairs of the design's table, written out here and not read from
-    /// the code, and one more that the simulator asked for: a pinch on the
-    /// zooming view is a two-finger tap to a recognizer on that view, so
-    /// those two never run together either.
+    /// the code, and three more that the simulator asked for. A pinch on the
+    /// zooming view is a two-finger tap to a recognizer on that view. A press
+    /// held for about a second is a long press, and a tap too when it lifts:
+    /// one finger, one click. And a pinch whose first finger moved before the
+    /// second landed is a drag that has begun.
     private static let neverTogether: [(VNCCanvasGesture, VNCCanvasGesture)] = [
+        (.tap, .longPress),
+        (.drag, .canvasPinch),
         (.drag, .canvasPan),
         (.twoFingerScroll, .drag),
         (.twoFingerScroll, .canvasPinch),
@@ -683,8 +735,9 @@ final class VNCCanvasInputTests: XCTestCase {
                 if !answer { refused += 1 }
             }
         }
-        XCTAssertEqual(refused, 20, "ten pairs, each in both orders")
-        XCTAssertTrue(VNCCanvasGesture.mayRunTogether(.tap, .longPress))
+        XCTAssertEqual(refused, 24, "twelve pairs, each in both orders")
+        XCTAssertFalse(VNCCanvasGesture.mayRunTogether(.tap, .longPress), "a held press is one right click")
+        XCTAssertTrue(VNCCanvasGesture.mayRunTogether(.longPress, .drag), "the long press ends the drag itself")
         XCTAssertTrue(VNCCanvasGesture.mayRunTogether(.canvasPan, .canvasPinch))
         for gesture in VNCCanvasGesture.allCases {
             XCTAssertTrue(VNCCanvasGesture.mayRunTogether(gesture, .other), "\(gesture)")
@@ -916,6 +969,74 @@ final class VNCCanvasInputTests: XCTestCase {
             XCTAssertEqual(shown.height, size.height, accuracy: 0.01, "\(size), animated \(animated)")
             canvas.removeFromSuperview()
         }
+    }
+
+    /// Zoomed in, the phone turns: the picture is laid out for the new width
+    /// at the same zoom, around what was in the middle, and the trackpad is
+    /// the whole canvas again. Laid out for the old width, the surface would
+    /// end at 1000 of these 874 points at 2.5 times, and at 603 at 1.5.
+    func testARotationWhileZoomedFitsThePictureAndTheTrackpadToTheNewWidth() throws {
+        for mode in VNCPointerMode.allCases {
+            for zoom in [1.5, 2.5] as [CGFloat] {
+                let canvas = VNCCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+                canvas.layoutIfNeeded()
+                canvas.input = VNCCanvasScrollView.InputState(pointerMode: mode, keyboardUp: false)
+                show(nil, on: canvas, control: true)
+                canvas.setZoomScale(zoom, animated: false)
+                canvas.layoutIfNeeded()
+                // The middle of the screen is put in the middle of the canvas.
+                let middlePixel = CGPoint(x: 960, y: 540)
+                let middle = contentPoint(of: middlePixel, in: canvas)
+                canvas.contentOffset = CGPoint(x: middle.x - 201, y: middle.y - 437)
+                canvas.layoutIfNeeded()
+
+                for size in [CGSize(width: 874, height: 402), CGSize(width: 402, height: 874)] {
+                    canvas.frame = CGRect(origin: .zero, size: size)
+                    canvas.layoutIfNeeded()
+                    let label = "\(mode), zoom \(zoom), \(size)"
+                    XCTAssertEqual(canvas.zoomScale, zoom, accuracy: 1e-6, "the zoom stays: \(label)")
+                    XCTAssertEqual(canvas.imageView.bounds.size, size, label)
+                    XCTAssertEqual(canvas.contentSize.width, size.width * zoom, accuracy: 0.01, label)
+                    XCTAssertEqual(canvas.contentSize.height, size.height * zoom, accuracy: 0.01, label)
+                    XCTAssertEqual(canvas.metalView.frame, VNCPointMapping.fittedRect(content: canvas.presentedContentSize, in: size))
+                    let shown = contentPoint(of: middlePixel, in: canvas)
+                    XCTAssertEqual(shown.x - canvas.contentOffset.x, size.width / 2, accuracy: 0.5, "still in the middle: \(label)")
+                    XCTAssertEqual(shown.y - canvas.contentOffset.y, size.height / 2, accuracy: 0.5, "still in the middle: \(label)")
+                    // Every corner of what is visible is a trackpad, in
+                    // Trackpad mode.
+                    for corner in [CGPoint(x: 2, y: 2), CGPoint(x: size.width - 2, y: 2),
+                                   CGPoint(x: 2, y: size.height - 2), CGPoint(x: size.width - 2, y: size.height - 2)] {
+                        let point = CGPoint(x: canvas.contentOffset.x + corner.x, y: canvas.contentOffset.y + corner.y)
+                        let hit = canvas.hitTest(point, with: nil)
+                        XCTAssertTrue(hit === (mode == .trackpad ? canvas.trackpadSurface : canvas.imageView),
+                                      "\(corner) of \(label): \(String(describing: hit))")
+                    }
+                }
+            }
+        }
+    }
+
+    /// What was in the middle near an edge of the remote screen, or in the
+    /// margin beside it: the nearest place that can be in view.
+    func testARotationWhileZoomedNearACornerStaysInsideThePicture() {
+        let canvas = VNCCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        canvas.layoutIfNeeded()
+        show(nil, on: canvas, control: true)
+        canvas.setZoomScale(2, animated: false)
+        canvas.layoutIfNeeded()
+        // The top left of the canvas: black margin above the picture.
+        canvas.contentOffset = .zero
+        canvas.layoutIfNeeded()
+        canvas.frame = CGRect(x: 0, y: 0, width: 874, height: 402)
+        canvas.layoutIfNeeded()
+        XCTAssertEqual(canvas.zoomScale, 2, accuracy: 1e-6)
+        XCTAssertGreaterThanOrEqual(canvas.contentOffset.x, 0)
+        XCTAssertGreaterThanOrEqual(canvas.contentOffset.y, 0)
+        XCTAssertLessThanOrEqual(canvas.contentOffset.x, 874 + 0.01)
+        XCTAssertLessThanOrEqual(canvas.contentOffset.y, 402 + 0.01)
+        // The picture's top edge is in view, and it fills the height.
+        let top = contentPoint(of: .zero, in: canvas)
+        XCTAssertLessThanOrEqual(top.y - canvas.contentOffset.y, 1)
     }
 
     /// The keyboard comes up over the place that was touched last: the
