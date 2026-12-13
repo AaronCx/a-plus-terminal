@@ -7,10 +7,16 @@ public struct RemoteUpdateStats: Sendable, Equatable {
     /// How each rectangle of the update was encoded, one entry per
     /// rectangle, in the numbering of the backend's protocol (an RFB backend
     /// passes RFB encoding numbers). Empty when the protocol has no such
-    /// notion.
+    /// notion. A rectangle that carries no pixels is not listed (RFB has
+    /// such rectangles for a pointer shape or a change of size).
     public var rectangleEncodings: [Int32]
 
-    /// Seconds from the update's first byte to its last decoded pixel.
+    /// Seconds from the update's first byte to its last decoded pixel. A
+    /// backend that decodes parts of an update on other threads adds the
+    /// time those threads spent on it, so that `duration` less `readWait`
+    /// less `callbackTime` is always the decoding work the update cost. With
+    /// such a backend the durations of one second's updates can add up to
+    /// more than a second.
     public var duration: TimeInterval
 
     /// The part of `duration` spent waiting for bytes from the host.

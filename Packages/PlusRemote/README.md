@@ -6,7 +6,7 @@ dependencies beyond Apple's system frameworks. MIT licensed.
 | Product | What it is | State |
 |---|---|---|
 | `RemoteCore` | The interface every backend is written against: connection state, input events, keysyms, the keyboard layer, frame surfaces, statistics. | In use by a+Terminal. |
-| `PlusRFB` | Our own RFB (VNC) client. | Being built from `docs/protocol/rfb.md`. Its first internal pieces exist; it has no public API yet and no app can use it. |
+| `PlusRFB` | Our own RFB (VNC) client. | A whole client, written from `docs/protocol/rfb.md`, that no app uses yet. It has: no login or the VNC password; Raw, CopyRect, Hextile and ZRLE; pointer shapes; changes of size; the clipboard. Still to come: the account login of a Mac, Tight with JPEG, continuous updates, and asking a host for a size. |
 | `PlusARD` | Our own Apple Screen Sharing client. | Placeholder. Not started. |
 
 The package stands alone. It builds and tests with nothing else checked out,
@@ -35,9 +35,11 @@ Requirements: Swift 6.2 or later, the macOS 26 or iOS 26 SDK or later.
 
 ## API
 
-Everything public is in `RemoteCore`. Every public type has a documentation
-comment that states its contract. This is the list: every public type, one
-list item each, with its members.
+`RemoteCore` holds the interface that every client is written against, and
+almost everything public is there. A client adds two types and no more: the
+one that makes it, and that type's configuration. Every public type has a
+documentation comment that states its contract. This is the list: every
+public type, one list item each, with its members.
 
 **The backend**
 
@@ -167,6 +169,28 @@ host, so that no user-interface framework is needed to describe either.
 
 RemoteCore collects nothing and sends nothing anywhere: statistics go to the
 sink the app supplies and no further.
+
+**The RFB (VNC) client**
+
+In the module `PlusRFB`:
+
+- `PlusRFBBackend` (class, main actor): a `RemoteDesktopBackend` that speaks
+  RFB. One object is one connection. `init(configuration:)`, and the
+  interface's own members and no others: `connect()`, `disconnect()`,
+  `key(_:down:)`, `pointer(x:y:buttons:)`, `scroll(x:y:dx:dy:)`,
+  `sendClipboard(_:)` (false for a text of more than 1 MiB),
+  `requestDisplay(size:)` (always false: this client does not ask a host for
+  a size yet), `delegate`, `capabilities` (`updateStatistics` from the start,
+  `clipboardSend` and `clipboardReceive` as well while the connection is up),
+  `frameSink` and `statsSink`. It never calls
+  `backend(_:didMovePointerTo:)`: section 8.5 of `docs/protocol/rfb.md` says
+  why.
+- `PlusRFBConfiguration`: where the connection goes and what the host is asked
+  for. `init(host:port:quality:)`, with port 5900 and the balanced quality as
+  defaults, and `host`, `port` and `quality`. Its
+  `PlusRFBConfiguration.Quality` is `sharp`, `balanced` or `fast`; its
+  `rawValue` is a `String`, and `allCases` lists them. The credential is not
+  part of it: the delegate is asked for one when the host wants it.
 
 ## Where the protocol knowledge comes from
 

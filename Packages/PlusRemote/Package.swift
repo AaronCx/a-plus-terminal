@@ -24,8 +24,7 @@ let package = Package(
         // The backend interface every client is written against: connection
         // state, input events, keysyms, frame surfaces, statistics.
         .library(name: "RemoteCore", targets: ["RemoteCore"]),
-        // Our own RFB (VNC) client, being built from docs/protocol/rfb.md. No
-        // public API yet.
+        // Our own RFB (VNC) client, written from docs/protocol/rfb.md.
         .library(name: "PlusRFB", targets: ["PlusRFB"]),
         // Our own Apple Screen Sharing client. Placeholder; not started.
         .library(name: "PlusARD", targets: ["PlusARD"]),

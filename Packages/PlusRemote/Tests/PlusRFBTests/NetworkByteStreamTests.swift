@@ -1,4 +1,5 @@
 import Network
+import RemoteCore
 import Synchronization
 import XCTest
 @testable import PlusRFB
@@ -123,6 +124,45 @@ final class NetworkByteStreamTests: XCTestCase {
         }
         XCTAssertNotNil(NetworkByteStream(host: loopback, port: 1))
         XCTAssertNotNil(NetworkByteStream(host: loopback, port: 65_535))
+    }
+
+    // MARK: The client over a real connection
+
+    @MainActor
+    func testTheClientOverTheSystemsTCP() throws {
+        // Through the public initialiser, the one way an app has: a host
+        // that sends a whole session and closes, and then a port where
+        // nobody listens.
+        let server = try XCTUnwrap(LoopbackServer(.sendThenClose(
+            ServerBytes.handshake(width: 4, height: 4) + ServerBytes.wholeUpdate(1, width: 4, height: 4))))
+        defer { server.stop() }
+        // The backend is held until the last frame has been looked at: one
+        // that is let go stops its decoder.
+        func play(port: Int) -> (RecordingDelegate, RecordingSink, PlusRFBBackend) {
+            let backend = PlusRFBBackend(configuration: PlusRFBConfiguration(host: loopback, port: port, quality: .sharp))
+            let delegate = RecordingDelegate()
+            let sink = RecordingSink()
+            backend.delegate = delegate
+            backend.frameSink = sink
+            backend.connect()
+            let deadline = Date().addingTimeInterval(20)
+            while !delegate.hasEnded, Date() < deadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+            return (delegate, sink, backend)
+        }
+        let (delegate, sink, backend) = play(port: server.port)
+        XCTAssertEqual(delegate.events, [
+            .state(.connecting), .size(width: 4, height: 4), .state(.connected), .state(.disconnected(nil)),
+        ])
+        let deadline = Date().addingTimeInterval(20)
+        while sink.endCount < 1, Date() < deadline { usleep(1_000) }
+        XCTAssertEqual(sink.picturesAtEnd, [[UInt32](repeating: ServerBytes.colour(ofUpdate: 1), count: 16)])
+        XCTAssertNil(backend.link, "the connection is over")
+
+        let (refused, _, _) = play(port: 1)
+        XCTAssertEqual(refused.events, [
+            .state(.connecting),
+            .state(.disconnected(RemoteBackendError(.connection, message: "Nothing is listening at 127.0.0.1, port 1."))),
+        ])
     }
 
     // MARK: Reading
