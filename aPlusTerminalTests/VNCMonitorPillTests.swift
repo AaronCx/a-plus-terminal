@@ -1,0 +1,347 @@
+import CoreGraphics
+import RemoteCore
+import XCTest
+@testable import aPlusTerminal
+
+/// The Monitor's floating pill as values: where it is parked, which items it
+/// shows, and when it rests. The view itself is driven by the UI tests.
+final class VNCMonitorPillTests: XCTestCase {
+    private let pill = CGSize(width: 167, height: 44)
+    /// An iPhone's safe area in portrait: below the Dynamic Island, above the
+    /// home indicator.
+    private let area = CGRect(x: 0, y: 62, width: 402, height: 778)
+
+    // MARK: - Placement
+
+    func testEachCornerParksThePillTwelvePointsInsideTheArea() {
+        XCTAssertEqual(VNCPillCorner.margin, 12)
+        XCTAssertEqual(VNCPillCorner.topLeading.frame(pill: pill, in: area),
+                       CGRect(x: 12, y: 74, width: 167, height: 44))
+        XCTAssertEqual(VNCPillCorner.topTrailing.frame(pill: pill, in: area),
+                       CGRect(x: 223, y: 74, width: 167, height: 44))
+        XCTAssertEqual(VNCPillCorner.bottomLeading.frame(pill: pill, in: area),
+                       CGRect(x: 12, y: 784, width: 167, height: 44))
+        XCTAssertEqual(VNCPillCorner.bottomTrailing.frame(pill: pill, in: area),
+                       CGRect(x: 223, y: 784, width: 167, height: 44))
+        for corner in VNCPillCorner.allCases {
+            let frame = corner.frame(pill: pill, in: area)
+            XCTAssertTrue(area.contains(frame), "\(corner) leaves the area: \(frame)")
+            XCTAssertEqual(frame.size, pill, "\(corner) resizes the pill")
+        }
+    }
+
+    func testADragSnapsToTheQuadrantThatHoldsThePillsCentre() {
+        // The area's middle is (201, 451).
+        XCTAssertEqual(VNCPillCorner.nearest(to: CGPoint(x: 100, y: 200), in: area), .topLeading)
+        XCTAssertEqual(VNCPillCorner.nearest(to: CGPoint(x: 300, y: 200), in: area), .topTrailing)
+        XCTAssertEqual(VNCPillCorner.nearest(to: CGPoint(x: 100, y: 700), in: area), .bottomLeading)
+        XCTAssertEqual(VNCPillCorner.nearest(to: CGPoint(x: 300, y: 700), in: area), .bottomTrailing)
+        // A flick can carry the centre outside the area: still a quadrant.
+        XCTAssertEqual(VNCPillCorner.nearest(to: CGPoint(x: -500, y: 2000), in: area), .bottomLeading)
+        XCTAssertEqual(VNCPillCorner.nearest(to: CGPoint(x: 900, y: -40), in: area), .topTrailing)
+        // Exactly on a middle line: the trailing and the bottom side.
+        XCTAssertEqual(VNCPillCorner.nearest(to: CGPoint(x: 201, y: 451), in: area), .bottomTrailing)
+        // Every corner's own frame snaps back to that corner.
+        for corner in VNCPillCorner.allCases {
+            let frame = corner.frame(pill: pill, in: area)
+            XCTAssertEqual(VNCPillCorner.nearest(to: CGPoint(x: frame.midX, y: frame.midY), in: area), corner)
+        }
+    }
+
+    func testABottomCornerRidesAboveTheKeyboard() {
+        // The keyboard takes the lower 336 points of the area.
+        let above = CGRect(x: 0, y: 62, width: 402, height: 442)
+        for corner in [VNCPillCorner.bottomLeading, .bottomTrailing] {
+            let frame = corner.frame(pill: pill, in: above)
+            XCTAssertEqual(frame.maxY, above.maxY - 12, "\(corner) sits 12 points above the keyboard's top edge")
+            XCTAssertLessThan(frame.maxY, VNCPillCorner.bottomLeading.frame(pill: pill, in: area).maxY)
+        }
+        // A top corner does not move when the keyboard comes up.
+        XCTAssertEqual(VNCPillCorner.topTrailing.frame(pill: pill, in: above),
+                       VNCPillCorner.topTrailing.frame(pill: pill, in: area))
+    }
+
+    func testABottomCornerRidesAboveTheFoldInTheLaptopPose() throws {
+        // The iPhone Duo simulator's band in the laptop pose (iOS 27.2), as
+        // `VNCMonitorLaptopLayoutTests` has it.
+        let window = CGRect(x: 0, y: 0, width: 669, height: 951)
+        let band = CGRect(x: 0, y: 455.5, width: 669, height: 40)
+        let fold = DuoFold.reading(regions: [band], localOrigin: .zero, window: window, contentTop: 102)
+        let layout = try XCTUnwrap(VNCMonitorLaptopLayout(fold: fold, enabled: true))
+        // The pill's area in that pose is the remote screen's: what is above the fold.
+        for corner in VNCPillCorner.allCases {
+            let frame = corner.frame(pill: pill, in: layout.screen)
+            XCTAssertTrue(layout.screen.contains(frame), "\(corner): \(frame)")
+            XCTAssertFalse(frame.intersects(layout.split.band), "\(corner) is on the band")
+            XCTAssertFalse(frame.intersects(layout.split.input), "\(corner) is on the deck")
+        }
+        XCTAssertEqual(VNCPillCorner.bottomTrailing.frame(pill: pill, in: layout.screen).maxY, band.minY - 12)
+    }
+
+    func testTheRawValuesAreWhatIsStored() {
+        XCTAssertEqual(VNCPillCorner.allCases.map(\.rawValue),
+                       ["topLeading", "topTrailing", "bottomLeading", "bottomTrailing"])
+    }
+
+    func testTheCornerSurvivesANewAppSettingsOnTheSameDefaults() throws {
+        let name = "VNCMonitorPillTests"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        XCTAssertEqual(AppSettings(defaults: defaults).monitorPillCorner, .topTrailing, "nothing stored: top trailing")
+        for corner in VNCPillCorner.allCases {
+            AppSettings(defaults: defaults).monitorPillCorner = corner
+            XCTAssertEqual(defaults.string(forKey: "monitorPillCorner"), corner.rawValue)
+            XCTAssertEqual(AppSettings(defaults: defaults).monitorPillCorner, corner)
+        }
+    }
+
+    func testAnUnknownStoredCornerIsTopTrailing() throws {
+        let name = "VNCMonitorPillTests.unknown"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        defaults.set("middle", forKey: "monitorPillCorner")
+        XCTAssertEqual(AppSettings(defaults: defaults).monitorPillCorner, .topTrailing)
+        // Not a string at all, as another build might have written it.
+        defaults.set(3, forKey: "monitorPillCorner")
+        XCTAssertEqual(AppSettings(defaults: defaults).monitorPillCorner, .topTrailing)
+    }
+
+    // MARK: - Items
+
+    func testConnectedAndViewOnlyShowsCloseTheControlSwitchAndQuality() {
+        XCTAssertEqual(VNCPillItems.visible(state: .connected, controlEnabled: false, pipAvailable: false),
+                       [.close, .pointer, .quality])
+        XCTAssertEqual(VNCPillItems.visible(state: .connected, controlEnabled: false, pipAvailable: true),
+                       [.close, .pointer, .quality, .popOut])
+    }
+
+    func testControlOnAddsTheKeyboard() {
+        XCTAssertEqual(VNCPillItems.visible(state: .connected, controlEnabled: true, pipAvailable: false),
+                       [.close, .keyboard, .pointer, .quality])
+        XCTAssertEqual(VNCPillItems.visible(state: .connected, controlEnabled: true, pipAvailable: true),
+                       [.close, .keyboard, .pointer, .quality, .popOut])
+        XCTAssertEqual(VNCPillItems.visible(state: .connected, controlEnabled: true, pipAvailable: true),
+                       VNCPillItem.allCases, "every item, in the order the pill lays them out")
+    }
+
+    func testReconnectingKeepsTheKeyboardAndDropsWhatNeedsAConnection() {
+        XCTAssertEqual(VNCPillItems.visible(state: .reconnecting, controlEnabled: true, pipAvailable: true),
+                       [.close, .keyboard])
+        XCTAssertEqual(VNCPillItems.visible(state: .reconnecting, controlEnabled: false, pipAvailable: true),
+                       [.close])
+    }
+
+    func testCloseIsThereInEveryStateAndAloneWhenNotConnected() {
+        let notConnected: [VNCMonitorSessionState] = [
+            .idle, .connecting, .authenticating, .suspended, .failed("The host closed the connection."), .closed,
+        ]
+        for state in notConnected {
+            for control in [false, true] {
+                XCTAssertEqual(VNCPillItems.visible(state: state, controlEnabled: control, pipAvailable: true),
+                               [.close], "\(state), Control \(control)")
+            }
+        }
+        let every: [VNCMonitorSessionState] = notConnected + [.connected, .reconnecting]
+        for state in every {
+            for control in [false, true] {
+                for pip in [false, true] {
+                    let items = VNCPillItems.visible(state: state, controlEnabled: control, pipAvailable: pip)
+                    XCTAssertEqual(items.first, .close, "the only way out is missing: \(state)")
+                    XCTAssertEqual(items, VNCPillItem.allCases.filter(items.contains), "out of order: \(state)")
+                }
+            }
+        }
+    }
+
+    // MARK: - Menus
+
+    func testCloseIsAMenuTitledWithTheMonitorsNameAndNeverDisconnectsFirst() {
+        let menu = VNCPillMenu.close(name: "Studio Mac", state: .connected)
+        XCTAssertEqual(menu.title, "Studio Mac")
+        XCTAssertEqual(menu.entries.map(\.title), ["Back to Sessions", "Disconnect"])
+        XCTAssertEqual(menu.entries.map(\.choice), [.backToSessions, .disconnect])
+        XCTAssertEqual(menu.entries.map(\.isDestructive), [false, true])
+        // Every state with a connection or an attempt to end.
+        for state in [VNCMonitorSessionState.connecting, .authenticating, .reconnecting] {
+            XCTAssertEqual(VNCPillMenu.close(name: "Studio Mac", state: state).entries.last?.title, "Disconnect")
+        }
+    }
+
+    func testTheSecondEntryReadsCloseWhenThereIsNothingToDisconnect() {
+        for state in [VNCMonitorSessionState.failed("Connection closed."), .suspended, .idle] {
+            let menu = VNCPillMenu.close(name: "Studio Mac", state: state)
+            XCTAssertEqual(menu.entries.map(\.title), ["Back to Sessions", "Close"], "\(state)")
+            XCTAssertEqual(menu.entries.last?.choice, .disconnect, "it still ends the monitor: \(state)")
+            XCTAssertEqual(menu.entries.last?.isDestructive, true)
+        }
+    }
+
+    func testThePointerMenuTurnsControlOff() {
+        XCTAssertEqual(VNCPillMenu.pointer.title, "Pointer Mode")
+        XCTAssertEqual(VNCPillMenu.pointer.entries.map(\.title), ["View Only"])
+        XCTAssertEqual(VNCPillMenu.pointer.entries.map(\.choice), [.viewOnly])
+    }
+
+    func testTheQualityMenuSaysTheModeAndTheSizeAndTicksThePresetInEffect() {
+        let menu = VNCPillMenu.quality(current: .balanced, framebufferSize: CGSize(width: 2560, height: 1440))
+        XCTAssertEqual(menu.title, "VNC · 2560 × 1440")
+        XCTAssertEqual(menu.entries.map(\.title), ["Sharp", "Balanced", "Fast"])
+        XCTAssertEqual(menu.entries.map(\.isOn), [false, true, false])
+        XCTAssertEqual(menu.entries.map(\.choice), [.quality(.sharp), .quality(.balanced), .quality(.fast)])
+        XCTAssertEqual(menu.entries.filter(\.isDestructive).count, 0)
+
+        XCTAssertEqual(VNCPillMenu.quality(current: .fast, framebufferSize: CGSize(width: 1280, height: 800))
+            .entries.map(\.isOn), [false, false, true])
+        // Before the host has said how large its screen is.
+        XCTAssertEqual(VNCPillMenu.quality(current: .sharp, framebufferSize: .zero).title, "VNC")
+    }
+
+    // MARK: - Rest
+
+    func testThePillRestsThreeSecondsAfterTheLastThingThatWokeIt() {
+        let rest = VNCPillRest(connected: true)
+        XCTAssertEqual(VNCPillRest.delay, 3)
+        XCTAssertFalse(rest.keptAwake)
+        XCTAssertFalse(rest.isResting(idleFor: 0))
+        XCTAssertFalse(rest.isResting(idleFor: 2.99))
+        XCTAssertTrue(rest.isResting(idleFor: 3))
+        XCTAssertTrue(rest.isResting(idleFor: 600))
+    }
+
+    func testThePillNeverRestsWithVoiceOverAnOpenMenuADragOrNoConnection() {
+        let kept: [(String, VNCPillRest)] = [
+            ("VoiceOver or Switch Control", VNCPillRest(connected: true, assistiveTechnology: true)),
+            ("an open menu", VNCPillRest(connected: true, menuOpen: true)),
+            ("a drag", VNCPillRest(connected: true, dragging: true)),
+            ("not connected", VNCPillRest(connected: false)),
+        ]
+        for (name, rest) in kept {
+            XCTAssertTrue(rest.keptAwake, name)
+            XCTAssertFalse(rest.isResting(idleFor: 3), name)
+            XCTAssertFalse(rest.isResting(idleFor: 600), name)
+        }
+    }
+
+    func testRestingIsAGhostAndNeverInvisible() {
+        XCTAssertEqual(VNCPillRest.opacity(resting: false, increasedContrast: false), 1)
+        XCTAssertEqual(VNCPillRest.opacity(resting: false, increasedContrast: true), 1)
+        XCTAssertEqual(VNCPillRest.opacity(resting: true, increasedContrast: false), 0.35)
+        XCTAssertEqual(VNCPillRest.opacity(resting: true, increasedContrast: true), 0.6)
+    }
+}
+
+/// The Debug-only backend the UI tests of the Monitor's input stand on: it
+/// has to come up like a connection, and its words are what those tests read.
+@MainActor
+final class DebugRecordingBackendTests: XCTestCase {
+    /// Collects what a backend tells its owner.
+    private final class Owner: RemoteDesktopBackendDelegate {
+        var states: [RemoteConnectionState] = []
+        var sizes: [CGSize] = []
+
+        func backend(_ backend: any RemoteDesktopBackend, didChangeState state: RemoteConnectionState) {
+            states.append(state)
+        }
+
+        func backend(_ backend: any RemoteDesktopBackend, didRequest request: RemoteCredentialRequest,
+                     completion: @escaping @MainActor (RemoteCredential?) -> Void) {
+            completion(nil)
+        }
+
+        func backend(_ backend: any RemoteDesktopBackend, didChangeFramebufferSize size: CGSize) {
+            sizes.append(size)
+        }
+
+        func backend(_ backend: any RemoteDesktopBackend, didUpdateCursorShape shape: CGImage?, hotspot: CGPoint) {}
+        func backend(_ backend: any RemoteDesktopBackend, didMovePointerTo position: CGPoint) {}
+    }
+
+    func testItComesUpOnTheNextTurnAndReportsItsEnd() async {
+        let log = DebugMonitorInputLog()
+        let backend = DebugRecordingBackend(log: log)
+        let owner = Owner()
+        backend.delegate = owner
+
+        backend.connect()
+        XCTAssertEqual(owner.states, [], "nothing before connect() returns")
+        XCTAssertEqual(log.connections, 1)
+        await settle { owner.states.count == 2 }
+        XCTAssertEqual(owner.states, [.connecting, .connected])
+        XCTAssertEqual(owner.sizes, [CGSize(width: 1280, height: 800)])
+
+        backend.disconnect()
+        await settle { owner.states.count == 3 }
+        XCTAssertEqual(owner.states.last, .disconnected(nil))
+        backend.disconnect()
+        await Task.yield()
+        XCTAssertEqual(owner.states.count, 3, "one end per connection")
+    }
+
+    func testAnOwnerThatStoppedListeningHearsNothing() async {
+        let backend = DebugRecordingBackend(log: DebugMonitorInputLog())
+        let owner = Owner()
+        backend.delegate = owner
+        backend.connect()
+        backend.delegate = nil
+        backend.disconnect()
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertEqual(owner.states, [])
+    }
+
+    func testEveryCallIsOneWordInOrder() {
+        let log = DebugMonitorInputLog()
+        let backend = DebugRecordingBackend(log: log)
+        backend.key(.shiftLeft, down: true)
+        backend.key(RemoteKeysym(rawValue: 0x48), down: true)
+        backend.key(RemoteKeysym(rawValue: 0x48), down: false)
+        backend.key(.shiftLeft, down: false)
+        backend.pointer(x: 640, y: 400, buttons: [.left])
+        backend.pointer(x: 640, y: 400, buttons: [])
+        backend.pointer(x: 1, y: 2, buttons: [.left, .right])
+        backend.scroll(x: 640, y: 400, dx: 0, dy: 1)
+        backend.scroll(x: 3, y: 4, dx: -2, dy: 0)
+        XCTAssertEqual(log.words, ["K+ffe1", "K+48", "K-48", "K-ffe1", "P640,400,1", "P640,400,0", "P1,2,5",
+                                   "S640,400,0,1", "S3,4,-2,0"])
+        XCTAssertEqual(MonitorInputProbe.value(pillResting: false, connections: 1, words: ["K+ffe1", "K-ffe1"]),
+                       "pill=visible connections=1 | K+ffe1 K-ffe1")
+        XCTAssertEqual(MonitorInputProbe.value(pillResting: true, connections: 2, words: []),
+                       "pill=resting connections=2 | ")
+    }
+
+    func testTheLogKeepsTheNewestFourHundredWords() {
+        let log = DebugMonitorInputLog()
+        let backend = DebugRecordingBackend(log: log)
+        for x in 0..<450 {
+            backend.pointer(x: x, y: 0, buttons: [])
+        }
+        XCTAssertEqual(DebugMonitorInputLog.limit, 400)
+        XCTAssertEqual(log.words.count, 400)
+        XCTAssertEqual(log.words.first, "P50,0,0")
+        XCTAssertEqual(log.words.last, "P449,0,0")
+    }
+
+    func testASessionOnItConnectsAndRecordsOnlyWithControlOn() async {
+        let log = DebugMonitorInputLog()
+        let session = VNCMonitorSession(
+            server: Server(name: "Recorder", host: "127.0.0.1", port: 5900, username: "", kind: .vncMonitor,
+                           vncAuthMethod: .ard),
+            passwords: PasswordStore(secrets: InMemorySecretStore()),
+            makeConnection: { _ in DebugRecordingBackend(log: log) }
+        )
+        session.connect()
+        await settle { session.state == .connected && session.framebufferSize.width > 0 }
+        XCTAssertEqual(session.state, .connected)
+        XCTAssertEqual(session.framebufferSize, CGSize(width: 1280, height: 800))
+
+        session.sendTap(at: CGPoint(x: 640, y: 400))
+        XCTAssertEqual(log.words, [], "a monitor opens view-only")
+        session.setControlEnabled(true)
+        session.sendTap(at: CGPoint(x: 640, y: 400))
+        XCTAssertEqual(log.words, ["P640,400,0", "P640,400,1", "P640,400,0"])
+        session.close()
+    }
+}

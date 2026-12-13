@@ -283,6 +283,10 @@ targets:
       # keys), shared with the unit bundle's live key tests: the live UI
       # tests of the remote keyboard read the same record.
       - path: aPlusTerminalTests/KeyRecorderClient.swift
+      # What the Monitor's Debug probe reports (monitor.inputLog), folded into
+      # what was typed: shared with the App Store UI test, which checks the
+      # same input in the App Store candidate.
+      - path: aPlusTerminalAppStoreUITests/MonitorInputLog.swift
     dependencies:
       - target: aPlusTerminal
   # UI tests against the App Store candidate (TEST_TARGET_NAME =

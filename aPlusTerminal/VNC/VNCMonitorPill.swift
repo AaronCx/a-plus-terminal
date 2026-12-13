@@ -1,0 +1,502 @@
+import SwiftUI
+import UIKit
+
+/// The corner of the Monitor its floating pill is parked in. One value for
+/// every monitor (`AppSettings.monitorPillCorner`): it is a preference of
+/// the hand. The raw values are what is stored.
+enum VNCPillCorner: String, CaseIterable, Sendable {
+    case topLeading, topTrailing, bottomLeading, bottomTrailing
+
+    static let margin: CGFloat = 12
+
+    /// Where the pill's frame goes for this corner, inside `area` (the safe
+    /// area less the keyboard, and above the fold in the laptop pose).
+    func frame(pill: CGSize, in area: CGRect) -> CGRect {
+        let inner = area.insetBy(dx: Self.margin, dy: Self.margin)
+        let leading = self == .topLeading || self == .bottomLeading
+        let top = self == .topLeading || self == .topTrailing
+        return CGRect(x: leading ? inner.minX : inner.maxX - pill.width,
+                      y: top ? inner.minY : inner.maxY - pill.height,
+                      width: pill.width, height: pill.height)
+    }
+
+    /// The corner a drag that ends with the pill's centre at `point` snaps to.
+    static func nearest(to point: CGPoint, in area: CGRect) -> VNCPillCorner {
+        let leading = point.x < area.midX
+        let top = point.y < area.midY
+        switch (top, leading) {
+        case (true, true): return .topLeading
+        case (true, false): return .topTrailing
+        case (false, true): return .bottomLeading
+        case (false, false): return .bottomTrailing
+        }
+    }
+
+    /// What VoiceOver calls the action that parks the pill here.
+    var moveActionName: String {
+        switch self {
+        case .topLeading: "Move to top left"
+        case .topTrailing: "Move to top right"
+        case .bottomLeading: "Move to bottom left"
+        case .bottomTrailing: "Move to bottom right"
+        }
+    }
+}
+
+/// One item of the pill. The cases are in the order the pill lays them out.
+enum VNCPillItem: String, CaseIterable, Sendable {
+    /// The way out of the Monitor: a menu, so nothing disconnects on one tap.
+    case close
+    case keyboard
+    /// The Control switch: "Enable Control" while view-only, a menu after.
+    case pointer
+    case quality
+    case popOut
+}
+
+enum VNCPillItems {
+    /// The items the pill shows, in order. An item whose action cannot work
+    /// is not shown. Close always is: with no navigation bar, the pill is
+    /// the only way out of the Monitor.
+    static func visible(state: VNCMonitorSessionState, controlEnabled: Bool, pipAvailable: Bool) -> [VNCPillItem] {
+        let connected = state == .connected
+        var items: [VNCPillItem] = [.close]
+        if controlEnabled, connected || state == .reconnecting {
+            items.append(.keyboard)
+        }
+        if connected {
+            items.append(.pointer)
+            items.append(.quality)
+            if pipAvailable {
+                items.append(.popOut)
+            }
+        }
+        return items
+    }
+}
+
+/// When the pill rests: three seconds after the last thing that woke it, it
+/// fades to a ghost that stays where it is and still acts on the first tap.
+/// Every touch on the canvas belongs to the host, so no gesture is left that
+/// could bring back a control nobody can see: it never disappears.
+struct VNCPillRest: Equatable {
+    /// How long the pill stays fully visible after the last thing that woke it.
+    static let delay: TimeInterval = 3
+    static let fadeToRest: TimeInterval = 0.35
+    static let wake: TimeInterval = 0.15
+
+    /// False: the way out stays plain beside a status card.
+    var connected: Bool
+    /// VoiceOver or Switch Control is on.
+    var assistiveTechnology = false
+    /// One of the pill's menus is open.
+    var menuOpen = false
+    var dragging = false
+
+    var keptAwake: Bool {
+        !connected || assistiveTechnology || menuOpen || dragging
+    }
+
+    /// Whether the pill rests `idle` seconds after the last thing that woke it.
+    func isResting(idleFor idle: TimeInterval) -> Bool {
+        !keptAwake && idle >= Self.delay
+    }
+
+    /// How strongly the pill is drawn: fully, or as a ghost.
+    static func opacity(resting: Bool, increasedContrast: Bool) -> Double {
+        guard resting else { return 1 }
+        return increasedContrast ? 0.6 : 0.35
+    }
+}
+
+/// What choosing an entry of one of the pill's menus does.
+enum VNCPillChoice: Equatable, Sendable {
+    /// Leaves the Monitor and keeps the monitor connected in the list.
+    case backToSessions
+    /// Ends the monitor and leaves.
+    case disconnect
+    /// Control off.
+    case viewOnly
+    case quality(VNCQuality)
+}
+
+/// One of the pill's menus as a value: a first line that cannot be chosen,
+/// and the entries under it.
+struct VNCPillMenu: Equatable {
+    struct Entry: Equatable {
+        var title: String
+        var symbol: String?
+        /// Ticked: the one that is in effect.
+        var isOn = false
+        var isDestructive = false
+        var choice: VNCPillChoice
+    }
+
+    var title: String
+    var entries: [Entry]
+
+    /// Close: titled with the monitor's name, which no navigation bar shows
+    /// any more. Nothing here disconnects on the tap that opens it.
+    static func close(name: String, state: VNCMonitorSessionState) -> VNCPillMenu {
+        VNCPillMenu(title: name, entries: [
+            Entry(title: "Back to Sessions", symbol: "rectangle.stack", choice: .backToSessions),
+            // Failed or paused, there is nothing left to disconnect.
+            Entry(title: state.isActiveConnection ? "Disconnect" : "Close", symbol: "xmark.circle",
+                  isDestructive: true, choice: .disconnect),
+        ])
+    }
+
+    /// The pointer item with Control on.
+    static let pointer = VNCPillMenu(title: "Pointer Mode", entries: [
+        Entry(title: "View Only", symbol: "cursorarrow.slash", choice: .viewOnly),
+    ])
+
+    /// Quality: the first line is the active mode and the remote screen's
+    /// size, and the preset in effect is ticked.
+    static func quality(current: VNCQuality, framebufferSize size: CGSize) -> VNCPillMenu {
+        let mode = size.width > 0 && size.height > 0
+            ? "VNC · \(Int(size.width)) × \(Int(size.height))"
+            : "VNC"
+        return VNCPillMenu(title: mode, entries: VNCQuality.allCases.map { quality in
+            Entry(title: quality.title, isOn: quality == current, choice: .quality(quality))
+        })
+    }
+}
+
+/// The Monitor's floating toolbar: the way out, the keyboard, the Control
+/// switch, Quality and the pop-out, in a capsule that rests after three
+/// seconds and can be dragged by its grip to any corner.
+struct VNCMonitorPill: View {
+    let session: VNCMonitorSession
+    /// The space the pill may use, in the coordinates of the view it is
+    /// placed in: the safe area less the keyboard, and above the fold in the
+    /// laptop pose.
+    var area: CGRect
+    var keyboardUp: Bool
+    /// The pill's state, for whoever shows it elsewhere.
+    @Binding var resting: Bool
+    var onKeyboard: () -> Void
+    /// Leaves the Monitor. The session stays as it is.
+    var onLeave: () -> Void
+
+    @Environment(VNCMonitorManager.self) private var vncManager
+    @Environment(ServerStore.self) private var servers
+    @Environment(PiPCoordinator.self) private var pip
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    /// Measured; the first guess is three items.
+    @State private var size = CGSize(width: 167, height: VNCMonitorPill.height)
+    /// The finger's travel while it drags the pill. Goes back to nil by
+    /// itself however the drag ends, a cancelled one included.
+    @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.3)))
+    private var dragTranslation: CGSize?
+    /// Reduce Motion: where the pill was let go, while it fades out there.
+    @State private var letGoAt: CGSize?
+    @State private var fadedForMove = false
+    /// The three seconds are up.
+    @State private var idle = false
+    /// Counts what wakes the pill and is no state of the session.
+    @State private var activity = 0
+    @State private var openMenus: Set<VNCPillItem> = []
+
+    static let height: CGFloat = 44
+    static let gripWidth: CGFloat = 20
+    private static let itemSide: CGFloat = 44
+
+    /// What wakes the pill when it changes.
+    private struct Wake: Equatable {
+        var activity: Int
+        var state: VNCMonitorSessionState
+        var controlEnabled: Bool
+        var keyboardUp: Bool
+    }
+
+    var body: some View {
+        let items = VNCPillItems.visible(state: session.state, controlEnabled: session.controlEnabled,
+                                         pipAvailable: pip.isAvailable)
+        let rest = VNCPillRest(connected: session.state == .connected,
+                               assistiveTechnology: voiceOver || switchControl,
+                               // Of an item that is still there.
+                               menuOpen: !openMenus.isDisjoint(with: items),
+                               dragging: dragTranslation != nil)
+        let isResting = rest.isResting(idleFor: idle ? VNCPillRest.delay : 0)
+        let home = settings.monitorPillCorner.frame(pill: size, in: area)
+        let offset = dragTranslation ?? letGoAt ?? .zero
+        // The ghost is drawn by its styles, not by the view's opacity: a
+        // view at 35 percent opacity takes no touches (seen on iOS 26.5: at
+        // 60 percent it still does), and a resting pill acts on the first tap.
+        let strength = VNCPillRest.opacity(resting: isResting, increasedContrast: contrast == .increased)
+        HStack(spacing: 0) {
+            grip(home: home)
+            ForEach(items, id: \.self) { item in
+                itemView(item)
+                if item == .close, items.count > 1 {
+                    // Keeps the way out apart from the rest.
+                    Color(.separator).opacity(strength)
+                        .frame(width: 1, height: 20)
+                        .padding(.horizontal, 4)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .padding(.trailing, 6)
+        .frame(height: Self.height)
+        .foregroundStyle(.primary.opacity(strength))
+        .background(.regularMaterial.opacity(strength), in: Capsule())
+        // Without it the capsule's edge is lost over a dark remote desktop.
+        .overlay(Capsule().strokeBorder(.white.opacity((contrast == .increased ? 0.35 : 0.14) * strength),
+                                        lineWidth: 0.5))
+        .contentShape(Capsule())
+        // The Monitor is black whatever the app's theme.
+        .environment(\.colorScheme, .dark)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+        .simultaneousGesture(TapGesture().onEnded { activity += 1 })
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("monitor.pill")
+        .accessibilityLabel("Monitor Controls")
+        .accessibilityValue(isResting ? "resting" : "visible")
+        // What a drag does, for whoever cannot drag.
+        .accessibilityActions {
+            ForEach(VNCPillCorner.allCases, id: \.self) { corner in
+                Button(corner.moveActionName) { park(at: corner, letGoAt: .zero) }
+            }
+        }
+        .scaleEffect(dragTranslation == nil ? 1 : 1.04)
+        .opacity(fadedForMove ? 0 : 1)
+        .animation(.easeOut(duration: isResting ? VNCPillRest.fadeToRest : VNCPillRest.wake), value: isResting)
+        .position(x: home.midX + offset.width, y: home.midY + offset.height)
+        .task(id: Wake(activity: activity, state: session.state, controlEnabled: session.controlEnabled,
+                       keyboardUp: keyboardUp)) {
+            idle = false
+            try? await Task.sleep(for: .seconds(VNCPillRest.delay))
+            guard !Task.isCancelled else { return }
+            idle = true
+        }
+        .onChange(of: isResting, initial: true) { _, now in
+            resting = now
+        }
+        .onChange(of: items) { _, now in
+            // An item that went away while its menu was open never says
+            // that the menu closed.
+            openMenus.formIntersection(now)
+        }
+    }
+
+    // MARK: - Moving
+
+    /// Where the pill is held to be dragged: twenty points at its leading
+    /// end. A drag cannot start on an item, because an item that opens a
+    /// menu opens it the moment it is touched (seen on iOS 26.5: the pill
+    /// stayed where it was and the menu came up).
+    private func grip(home: CGRect) -> some View {
+        Capsule()
+            .fill(.tertiary)
+            .frame(width: 4, height: 18)
+            .frame(width: Self.gripWidth, height: Self.height)
+            .contentShape(Rectangle())
+            .gesture(drag(from: home))
+            .accessibilityHidden(true)
+    }
+
+    private func drag(from home: CGRect) -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .updating($dragTranslation) { value, translation, _ in
+                translation = value.translation
+            }
+            .onEnded { value in
+                // Where a flick would carry the pill's centre.
+                let end = CGPoint(x: home.midX + value.predictedEndTranslation.width,
+                                  y: home.midY + value.predictedEndTranslation.height)
+                park(at: VNCPillCorner.nearest(to: end, in: area), letGoAt: value.translation)
+            }
+    }
+
+    /// Parks the pill at `corner` and saves it. `letGoAt` is how far from
+    /// its corner the finger left it.
+    private func park(at corner: VNCPillCorner, letGoAt translation: CGSize) {
+        guard reduceMotion else {
+            withAnimation(.snappy(duration: 0.3)) {
+                settings.monitorPillCorner = corner
+            }
+            activity += 1
+            return
+        }
+        // Reduce Motion: the pill does not travel. It fades out where it is
+        // and in at the new corner.
+        letGoAt = translation
+        withAnimation(.easeOut(duration: 0.15)) { fadedForMove = true }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(0.15))
+            settings.monitorPillCorner = corner
+            letGoAt = nil
+            withAnimation(.easeOut(duration: 0.15)) { fadedForMove = false }
+            activity += 1
+        }
+    }
+
+    // MARK: - Items
+
+    @ViewBuilder
+    private func itemView(_ item: VNCPillItem) -> some View {
+        switch item {
+        case .close:
+            menuItem(.close, menu: .close(name: session.server.name, state: session.state),
+                     symbol: "xmark", label: "Close")
+        case .keyboard:
+            let name = keyboardUp ? "keyboard.chevron.compact.down" : "keyboard"
+            buttonItem(.keyboard, symbol: name, label: keyboardUp ? "Hide Keyboard" : "Show Keyboard",
+                       action: onKeyboard)
+        case .pointer:
+            // The Control switch. A monitor opens view-only, and the first
+            // tap here is the user's explicit choice to send input to the
+            // host.
+            if session.controlEnabled {
+                // A touch on the canvas acts where it lands, whatever
+                // pointer mode is saved for this monitor.
+                menuItem(.pointer, menu: .pointer, symbol: "hand.tap", label: "Pointer Mode")
+            } else {
+                buttonItem(.pointer, symbol: "cursorarrow.slash", label: "Enable Control") {
+                    session.setControlEnabled(true)
+                }
+            }
+        case .quality:
+            let current = session.server.effectiveVNCQuality
+            menuItem(.quality, menu: .quality(current: current, framebufferSize: session.framebufferSize),
+                     symbol: "dial.medium", label: "Quality and Mode", value: current.title)
+        case .popOut:
+            buttonItem(.popOut, symbol: "pip.enter", label: "Pop Out Monitor") {
+                pip.popOut(vnc: session)
+            }
+        }
+    }
+
+    private func symbol(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 17, weight: .medium))
+            .frame(width: Self.itemSide, height: Self.itemSide)
+            .contentShape(Rectangle())
+    }
+
+    /// An item that acts on a tap.
+    private func buttonItem(_ item: VNCPillItem, symbol name: String, label: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            symbol(name)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("monitor.pill.\(item.rawValue)")
+        .accessibilityShowsLargeContentViewer { Label(label, systemImage: name) }
+    }
+
+    /// An item that opens a menu: the symbol, over the button that owns the
+    /// menu. An open menu keeps the pill awake, and closing it wakes it.
+    private func menuItem(_ item: VNCPillItem, menu: VNCPillMenu, symbol name: String, label: String,
+                          value: String? = nil) -> some View {
+        VNCPillMenuButton(menu: menu, symbol: name, label: label, value: value,
+                          identifier: "monitor.pill.\(item.rawValue)",
+                          onChoose: perform,
+                          onOpenChange: { open in
+                              if open {
+                                  openMenus.insert(item)
+                              } else {
+                                  openMenus.remove(item)
+                                  activity += 1
+                              }
+                          })
+            .frame(width: Self.itemSide, height: Self.itemSide)
+            .overlay {
+                symbol(name)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+    }
+
+    private func perform(_ choice: VNCPillChoice) {
+        switch choice {
+        case .backToSessions:
+            onLeave()
+        case .disconnect:
+            vncManager.disconnect(session)
+            onLeave()
+        case .viewOnly:
+            session.setControlEnabled(false)
+        case .quality(let quality):
+            // The one that is in effect already: nothing to reconnect for.
+            guard quality != session.server.effectiveVNCQuality else { return }
+            vncManager.setQuality(quality, for: session, in: servers)
+        }
+    }
+}
+
+/// The button behind a pill item that opens a menu. It draws nothing: the
+/// pill draws the symbol over it.
+///
+/// UIKit's button and not SwiftUI's `Menu`, because the pill has to know for
+/// how long a menu is open (it does not rest meanwhile). `Menu` only tells
+/// when one opens: its content's `onDisappear` arrives long after the menu
+/// has closed (seen on iOS 26.5).
+private struct VNCPillMenuButton: UIViewRepresentable {
+    var menu: VNCPillMenu
+    /// For the large content viewer.
+    var symbol: String
+    var label: String
+    var value: String?
+    var identifier: String
+    var onChoose: (VNCPillChoice) -> Void
+    var onOpenChange: (Bool) -> Void
+
+    func makeUIView(context: Context) -> MenuButton {
+        let button = MenuButton(frame: .zero)
+        button.showsMenuAsPrimaryAction = true
+        button.showsLargeContentViewer = true
+        button.addInteraction(UILargeContentViewerInteraction())
+        return button
+    }
+
+    func updateUIView(_ button: MenuButton, context: Context) {
+        button.onChoose = onChoose
+        button.onOpenChange = onOpenChange
+        button.accessibilityLabel = label
+        button.accessibilityValue = value
+        button.accessibilityIdentifier = identifier
+        button.largeContentTitle = label
+        button.largeContentImage = UIImage(systemName: symbol)
+        // Only when it changed: a menu that is open is not replaced under
+        // the finger by an update that changes nothing in it.
+        guard button.shown != menu else { return }
+        button.shown = menu
+        button.menu = UIMenu(title: menu.title, children: menu.entries.map { entry in
+            UIAction(title: entry.title,
+                     image: entry.symbol.flatMap { UIImage(systemName: $0) },
+                     attributes: entry.isDestructive ? .destructive : [],
+                     state: entry.isOn ? .on : .off) { [weak button] _ in
+                button?.onChoose?(entry.choice)
+            }
+        })
+    }
+
+    final class MenuButton: UIButton {
+        var shown: VNCPillMenu?
+        var onChoose: ((VNCPillChoice) -> Void)?
+        var onOpenChange: ((Bool) -> Void)?
+
+        override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                             willDisplayMenuFor configuration: UIContextMenuConfiguration,
+                                             animator: (any UIContextMenuInteractionAnimating)?) {
+            super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+            onOpenChange?(true)
+        }
+
+        override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                             willEndFor configuration: UIContextMenuConfiguration,
+                                             animator: (any UIContextMenuInteractionAnimating)?) {
+            super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+            onOpenChange?(false)
+        }
+    }
+}

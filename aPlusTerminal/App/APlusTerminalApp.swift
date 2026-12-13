@@ -79,7 +79,15 @@ struct APlusTerminalApp: App {
             router.selectedTab = .terminal
             router.targetSessionID = sessionID
         }
+        #if DEBUG
+        // UI tests of the Monitor's input: a backend that connects to nothing
+        // and records what it is asked to send (`TestSeed+Monitor.swift`).
+        // Nil without its launch variable, which is every normal run.
+        let vncMonitors = VNCMonitorManager(passwords: passwords, keyStore: keys, serverStore: servers,
+                                            makeConnection: TestSeed.recordingBackendFactory)
+        #else
         let vncMonitors = VNCMonitorManager(passwords: passwords, keyStore: keys, serverStore: servers)
+        #endif
         _vncMonitors = State(initialValue: vncMonitors)
         // While a pop-out is live, the background wind-down must not kill
         // the sessions it is monitoring…

@@ -16,6 +16,11 @@ enum TestSeed {
         /// "fast"), so a perf run can pick a preset. Omitted = Balanced, also
         /// for a monitor an earlier run seeded with another one.
         let quality: VNCQuality?
+        /// VNC seeds only: how the monitor signs in ("ard", "vncPassword" or
+        /// "none"), which is also what its input defaults follow, so a test
+        /// can seed a PC-style monitor. Omitted = the Mac login, also for a
+        /// monitor an earlier run seeded with another one.
+        let auth: VNCAuthMethod?
     }
 
     /// VNC live QA: seed a monitor server (credentials via env, Keychain-
@@ -30,7 +35,8 @@ enum TestSeed {
               let seed = try? JSONDecoder().decode(SeedServer.self, from: Data(json.utf8)) else { return }
         var server = servers.servers.first(where: { $0.name == seed.name && $0.kind == .vncMonitor })
             ?? Server(name: seed.name, host: seed.host, port: seed.port, username: seed.username,
-                      kind: .vncMonitor, vncAuthMethod: .ard)
+                      kind: .vncMonitor)
+        server.vncAuthMethod = seed.auth ?? .ard
         server.vncQuality = seed.quality
         // The credential is read from a file inside this app's own container,
         // not from the environment. `xcodebuild` echoes every build setting it

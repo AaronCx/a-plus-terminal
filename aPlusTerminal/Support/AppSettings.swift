@@ -141,6 +141,13 @@ final class AppSettings {
     }
     #endif
 
+    /// The corner the Monitor's floating pill is parked in: one value for
+    /// every monitor, because it is a preference of the hand. It has no row
+    /// in Settings: dragging the pill is the setting.
+    var monitorPillCorner: VNCPillCorner {
+        didSet { defaults.set(monitorPillCorner.rawValue, forKey: Keys.monitorPillCorner) }
+    }
+
     /// The one-time "how to get notified" card has been shown (it raises the
     /// first time Claude Code is detected; Settings keeps it reachable).
     var notificationSetupCardShown: Bool {
@@ -191,6 +198,9 @@ final class AppSettings {
         self.vncTelemetryOverlay = defaults.bool(forKey: Keys.vncTelemetryOverlay)
         #endif
         self.laptopLayoutWhenHalfFolded = defaults.object(forKey: Keys.laptopLayoutWhenHalfFolded) as? Bool ?? true
+        // A missing value, or one this build does not know: the default corner.
+        self.monitorPillCorner = defaults.string(forKey: Keys.monitorPillCorner)
+            .flatMap(VNCPillCorner.init(rawValue:)) ?? .topTrailing
         self.notificationSetupCardShown = defaults.bool(forKey: Keys.notificationSetupCardShown)
     }
 
@@ -214,6 +224,7 @@ final class AppSettings {
         #endif
         static let notificationSetupCardShown = "notificationSetupCardShown"
         static let laptopLayoutWhenHalfFolded = "laptopLayoutWhenHalfFolded"
+        static let monitorPillCorner = "monitorPillCorner"
         // Legacy keys, read-only for migration.
         static let legacyAutoReattachTmux = "autoReattachTmux"
         static let legacyTmuxMouseHintShown = "tmuxMouseHintShown"
