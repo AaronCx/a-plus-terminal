@@ -62,7 +62,9 @@ comment that states its contract; this is the list.
 - `RemoteCredentialRequest`: what the host wants. Its `form` (a
   `RemoteCredentialRequest.Form`) is `password` or `usernameAndPassword`.
 - `RemoteCredential`: `password(_:)` or `usernamePassword(username:password:)`.
-  It never prints what it holds.
+  It never shows what it holds: `description` and `debugDescription` give
+  the name of the case and nothing else, and `customMirror` has no children,
+  so `dump` and `Mirror` show no more.
 
 **Input**
 
