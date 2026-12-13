@@ -6,7 +6,7 @@ it came from. If a fact is not here, the code may not rely on it.
 
 | File | Covers | State |
 |---|---|---|
-| `rfb.md` | RFB, the protocol VNC uses | Only the values of the four keys `RemoteCore` names today. The rest is written before the code that needs it. |
+| `rfb.md` | RFB, the protocol VNC uses | Key and pointer events: how they are carried, the value of every key and character `RemoteCore` sends, what the RFC asks of a client, and what one real server was seen to do. The handshake and the encodings are written before the code that needs them. |
 | `ard.md` | Apple Screen Sharing | Not written. Waits for a decision on sources (see `CLAUDE.md` at the root of the package). |
 
 ## How to write a fact
