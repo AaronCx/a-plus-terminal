@@ -127,6 +127,71 @@ final class RemoteKeyRepeatTests: RemoteKeyboardTestCase {
         XCTAssertEqual(held, "Super_L")
     }
 
+    /// Command and Z held, and Command let go of first: the repeat stops.
+    /// Going on would type a plain "z" into the document. The key stays
+    /// down until it comes up, as the host sees a real keyboard's.
+    func testAShortcutStopsRepeatingWhenItsModifierComesUp() throws {
+        XCTAssertEqual(keyDown(hardwareKey(0xE3, "", "", [.command]), at: 0), "Super_L↓")
+        XCTAssertEqual(keyDown(hardwareKey(0x1D, "z", "z", [.command]), at: 0), "z↓")
+        XCTAssertEqual(advance(to: try XCTUnwrap(keyboard.nextDeadline)), "z↑ z↓")
+        XCTAssertEqual(advance(to: try XCTUnwrap(keyboard.nextDeadline)), "z↑ z↓")
+        XCTAssertEqual(keyUp(0xE3, at: 0.55), "Super_L↑")
+        XCTAssertEqual(advance(to: 0.65), "")
+        XCTAssertNil(keyboard.nextDeadline, "and nothing asks to be woken for it")
+        XCTAssertEqual(advance(to: 5), "")
+        XCTAssertEqual(held, "z")
+        XCTAssertEqual(keyUp(0x1D, at: 6), "z↑")
+    }
+
+    /// The other way round: a letter held for text does not turn into a
+    /// shortcut when a modifier goes down beside it (W and then Command
+    /// would close a window). From every source of a modifier.
+    func testAHeldLetterStopsRepeatingWhenAModifierGoesDown() {
+        let w = hardwareKey(0x1A, "w", "w")
+        XCTAssertEqual(keyDown(w, at: 0), "w↓")
+        XCTAssertEqual(keyDown(hardwareKey(0xE3, "", "", [.command]), at: 0.2), "Super_L↓")
+        XCTAssertEqual(advance(to: 0.4), "")
+        XCTAssertNil(keyboard.nextDeadline)
+        XCTAssertEqual(held, "w Super_L")
+
+        // Locked on a key bar.
+        keyboard = RemoteKeyboard()
+        XCTAssertEqual(keyDown(w, at: 0), "w↓")
+        XCTAssertEqual(lock(.control, at: 0.1), "Control_L↓")
+        XCTAssertEqual(advance(to: 0.4), "")
+        XCTAssertNil(keyboard.nextDeadline)
+
+        // Armed, and taken down by a click made meanwhile.
+        keyboard = RemoteKeyboard()
+        XCTAssertEqual(keyDown(w, at: 0), "w↓")
+        XCTAssertEqual(tapModifier(.command, at: 0.1), "")
+        XCTAssertEqual(keyText(keyboard.pointerButtonsWillGoDown(at: 0.3)), "Super_L↓")
+        XCTAssertEqual(advance(to: 0.4), "")
+        XCTAssertNil(keyboard.nextDeadline)
+        XCTAssertEqual(keyText(keyboard.pointerButtonsDidGoUp(at: 0.5)), "Super_L↑")
+        XCTAssertEqual(keyUp(0x1A, at: 0.6), "w↑")
+    }
+
+    /// What does not stop it: Shift, which is part of what a key types and
+    /// not a shortcut, and a modifier that was down all along, also when a
+    /// second source takes it over or it is taken up for text meanwhile.
+    func testWhatDoesNotStopARepeat() throws {
+        let arrow = hardwareKey(0x4F)
+        XCTAssertEqual(keyDown(arrow, at: 0), "Right↓")
+        XCTAssertEqual(keyDown(hardwareKey(0xE1, "", "", [.shift]), at: 0.1), "Shift_L↓")
+        XCTAssertEqual(advance(to: 0.4), "Right↑ Right↓")
+        XCTAssertEqual(keyUp(0xE1, at: 0.45), "Shift_L↑")
+        XCTAssertEqual(advance(to: try XCTUnwrap(keyboard.nextDeadline)), "Right↑ Right↓")
+
+        keyboard = RemoteKeyboard()
+        XCTAssertEqual(keyDown(hardwareKey(0xE3, "", "", [.command]), at: 0), "Super_L↓")
+        XCTAssertEqual(keyDown(hardwareKey(0x1D, "z", "z", [.command]), at: 0.3), "z↓")
+        XCTAssertEqual(lock(.command, at: 0.31), "")
+        XCTAssertEqual(keyUp(0xE3, at: 0.52), "", "the lock still holds it")
+        XCTAssertEqual(insert("hi", at: 0.6), "Super_L↑ h↓ h↑ i↓ i↑ Super_L↓")
+        XCTAssertEqual(advance(to: try XCTUnwrap(keyboard.nextDeadline)), "z↑ z↓")
+    }
+
     /// R9. With repeat switched off nothing repeats and nothing asks to be
     /// woken.
     func testRepeatCanBeSwitchedOff() {

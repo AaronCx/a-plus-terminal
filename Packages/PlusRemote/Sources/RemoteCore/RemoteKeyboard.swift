@@ -66,7 +66,13 @@ public struct RemoteKeyboard: Sendable {
     private var engaged: [RemoteModifier] = []
     private var oneShotHolder = OneShotHolder.none
     private var capsLock = false
-    private var repeating: (id: RemoteKeyPress.ID, nextFire: TimeInterval)?
+    /// The accent key a hardware keyboard pressed last went to the host as
+    /// an Option chord, so the host puts the accent on the next letter, and
+    /// what the system composes from the two is not typed.
+    private var hostHasAccent = false
+    /// The held key that repeats, and the chord modifiers it was pressed
+    /// under: it repeats under those and no others.
+    private var repeating: (id: RemoteKeyPress.ID, nextFire: TimeInterval, chord: Set<RemoteKeysym>)?
     private var queue: [Operation] = []
     private var queueHead = 0
     private var textBudget: Int
@@ -261,8 +267,10 @@ public struct RemoteKeyboard: Sendable {
         for id in ids where RemoteKeyLayout.modifier(forUsage: id.usage) != nil { release(id, &out) }
         if source == .hardware {
             dropFlagModifiers(&out)
-            // The keyboard whose light this was is gone.
+            // The keyboard whose light this was is gone, and with it the
+            // system's half of an accent.
             capsLock = false
+            hostHasAccent = false
         }
         return out
     }
@@ -288,6 +296,7 @@ public struct RemoteKeyboard: Sendable {
     public mutating func reset() {
         forget()
         capsLock = false
+        hostHasAccent = false
     }
 
     /// Takes a new configuration. Everything is released first, because what
@@ -536,39 +545,64 @@ public struct RemoteKeyboard: Sendable {
         // Decided with the armed modifiers counted as down, because they are
         // about to be: an armed Shift makes "a" an "A", an armed Command makes
         // the key a shortcut.
-        guard let (stroke, inShortcut) = stroke(for: press) else {
+        let decision = decision(for: press)
+        if id.source == .hardware { noteAccent(press) }
+        guard let decision else {
             pressed[id] = .nothing
             return
         }
         if engageOneShots(&out) { oneShotHolder = .press(id) }
-        self.press(stroke, hold: id, &out)
-        pressed[id] = inShortcut ? .shortcutKeys(stroke, press) : .keys(stroke)
-        repeating = configuration.repeatsHeldKeys ? (id, clock + configuration.repeatDelay) : nil
+        if let accent = decision.accent { self.press(accent, hold: nil, &out) }
+        self.press(decision.stroke, hold: id, &out)
+        pressed[id] = decision.inShortcut ? .shortcutKeys(decision.stroke, press) : .keys(decision.stroke)
+        repeating = configuration.repeatsHeldKeys ? (id, clock + configuration.repeatDelay, chordsDown) : nil
     }
 
-    /// What a physical key types, decided when it goes down, and whether it
-    /// is a hardware key in a shortcut.
-    private func stroke(for press: RemoteKeyPress) -> (RemoteKeyLayout.Stroke, inShortcut: Bool)? {
+    /// An Option accent is an Option chord to the host, which then has the
+    /// accent: an accent key is one with a character of its own that reports
+    /// none. A second one in a row keeps the host waiting. Every other key
+    /// ends it, an accent key without Option included: that one sends
+    /// nothing, so the system composes it.
+    private mutating func noteAccent(_ press: RemoteKeyPress) {
+        guard press.modifiers.contains(.option) else {
+            hostHasAccent = false
+            return
+        }
+        if press.characters.isEmpty, !press.charactersIgnoringModifiers.isEmpty { hostHasAccent = true }
+    }
+
+    /// What a physical key types, decided when it goes down.
+    private struct Decision {
+        var stroke: RemoteKeyLayout.Stroke
+        /// A hardware key in a shortcut.
+        var inShortcut = false
+        /// An accent typed just before the key, with which it did not combine.
+        var accent: RemoteKeyLayout.Stroke?
+    }
+
+    private func decision(for press: RemoteKeyPress) -> Decision? {
         let usage = press.id.usage
         let pending = pendingOneShots
         let shift = shiftDown || pending.contains(.shift)
         let chord = chordDown || pending.contains { $0 == .control || $0 == .option || $0 == .command || $0 == .windows }
         if functionLayerOn, let key = RemoteKeyLayout.functionLayerKey(forUsage: usage) {
-            return (RemoteKeyLayout.Stroke(keysyms: [key.keysym], wantShift: nil), false)
+            return Decision(stroke: RemoteKeyLayout.Stroke(keysyms: [key.keysym], wantShift: nil))
         }
         if let named = RemoteKeyLayout.namedKey(forUsage: usage) {
-            return resolved(.named(named)).map { ($0, false) }
+            return resolved(.named(named)).map { Decision(stroke: $0) }
         }
         if press.id.source == .hardware, chord {
-            return shortcutStroke(for: press, shift: shift).map { ($0, true) }
+            return shortcutStroke(for: press, shift: shift).map { Decision(stroke: $0, inShortcut: true) }
         }
         var character: Character
+        var accent: Character?
         var shiftIsInCharacter = false
         if press.id.source == .hardware {
             // Plain typing: the system's own answer for the user's layout.
-            // Nothing usable (a dead key, an unknown key) types nothing.
-            guard let reported = RemoteKeyLayout.typeable(press.characters) else { return nil }
-            character = reported
+            // Nothing usable (an accent key, an unknown key) types nothing.
+            guard let typed = typedCharacter(for: press) else { return nil }
+            character = typed.character
+            accent = typed.accent
             shiftIsInCharacter = press.modifiers.contains(.shift)
         } else {
             // A drawn key: the US character at its position.
@@ -578,7 +612,29 @@ public struct RemoteKeyboard: Sendable {
         }
         if capsLock, !chord { character = RemoteKeyLayout.capital(character) }
         if shift, !shiftIsInCharacter { character = RemoteKeyLayout.shifted(character) }
-        return RemoteKeyLayout.stroke(for: character).map { ($0, false) }
+        return RemoteKeyLayout.stroke(for: character).map {
+            Decision(stroke: $0, accent: accent.flatMap(RemoteKeyLayout.stroke(for:)))
+        }
+    }
+
+    /// The character a hardware key types outside a shortcut: what the
+    /// system reported, with the user's Shift applied. After an accent key
+    /// the system reports the composed letter, or, for a key the accent does
+    /// not go with, the accent and the key's own character together.
+    ///
+    /// When the accent went to the host (`hostHasAccent`), the host composes,
+    /// and typing what the system composed as well would give the accent
+    /// twice. The key's own character goes out instead: the letter without
+    /// its accent, a space for the bare accent, the second of two.
+    private func typedCharacter(for press: RemoteKeyPress) -> (accent: Character?, character: Character)? {
+        let reported = press.characters.map { RemoteKeyLayout.typeable(String($0)) }
+        guard reported.count == 1 || reported.count == 2, let last = reported[reported.count - 1],
+              let first = reported[0] else { return nil }
+        guard hostHasAccent else { return (reported.count == 2 ? first : nil, last) }
+        if let own = RemoteKeyLayout.typeable(press.charactersIgnoringModifiers), own.isLetter || own == " " {
+            return (nil, press.modifiers.contains(.shift) ? RemoteKeyLayout.shifted(own) : own)
+        }
+        return (nil, last)
     }
 
     /// A hardware key pressed while Control, Alt or Super is down, or about
@@ -588,22 +644,26 @@ public struct RemoteKeyboard: Sendable {
     /// Lock does not apply.
     ///
     /// The key is what the user's own layout gives for it. Without Shift
-    /// that is the key's character with no modifier (the US character at
-    /// its position when the system reported nothing usable). With Shift it
-    /// is the capital of a letter, or the US pair of any other key. Where
-    /// the user's own Shift is held and the system reported for the press a
-    /// usable character that is not the plain key in either case, it is
-    /// that character instead, unless Option (which makes other characters)
-    /// is held. A Shift from a key bar has no layout to ask.
+    /// that is the key's character with no modifier; or the US character at
+    /// its position, when the system reported nothing usable, and when it
+    /// is a letter that is not a Latin one, because a host's shortcuts are
+    /// named after Latin letters. With Shift it is the capital of a letter,
+    /// or the US pair of any other key. Where the key is no letter, the
+    /// user's own Shift is held and the system reported for the press a
+    /// usable character that is not the plain key, it is that character
+    /// instead, unless Option (which makes other characters) is held. For a
+    /// letter such a character is the letter with an accent on it, which is
+    /// no part of a shortcut. A Shift from a key bar has no layout to ask.
     private func shortcutStroke(for press: RemoteKeyPress, shift: Bool) -> RemoteKeyLayout.Stroke? {
-        guard let base = RemoteKeyLayout.typeable(press.charactersIgnoringModifiers)
-            ?? RemoteKeyLayout.plainCharacter(forUsage: press.id.usage) else { return nil }
+        let position = RemoteKeyLayout.plainCharacter(forUsage: press.id.usage)
+        var own = RemoteKeyLayout.typeable(press.charactersIgnoringModifiers)
+        if position != nil, let letter = own, RemoteKeyLayout.isLetterOutsideLatin(letter) { own = nil }
+        guard let base = own ?? position else { return nil }
         var character = RemoteKeyLayout.small(base)
         if shift {
             character = RemoteKeyLayout.shifted(character)
-            if press.modifiers.contains(.shift), !press.modifiers.contains(.option),
-               let reported = RemoteKeyLayout.typeable(press.characters),
-               reported.lowercased() != base.lowercased() {
+            if let own, !own.isLetter, press.modifiers.contains(.shift), !press.modifiers.contains(.option),
+               let reported = RemoteKeyLayout.typeable(press.characters), reported != own {
                 character = reported
             }
         }
@@ -636,6 +696,14 @@ public struct RemoteKeyboard: Sendable {
     }
 
     private mutating func repeatKey(_ id: RemoteKeyPress.ID, _ out: inout [RemoteKeyEvent]) {
+        // Control, Alt or Super went down or came up since the key did: it
+        // would now be another combination, which nobody pressed (a "z" typed
+        // after Command-Z, a Command-W after a held "w"). The repeat is over;
+        // the key stays down until it comes up.
+        guard let chord = repeating?.chord, chord == chordsDown else {
+            repeating = nil
+            return
+        }
         switch pressed[id] {
         case .keys(let stroke)?:
             repeatStroke(stroke, &out)
@@ -658,7 +726,7 @@ public struct RemoteKeyboard: Sendable {
             repeating = nil
             return
         }
-        repeating = (id, clock + configuration.repeatInterval)
+        repeating = (id, clock + configuration.repeatInterval, chord)
     }
 
     /// Up, then down again: one more press, with nothing in it that the
@@ -788,9 +856,12 @@ public struct RemoteKeyboard: Sendable {
 
     private static let oneShotOrder: [RemoteModifier] = [.control, .option, .shift, .command, .windows, .function]
 
-    private static let modifierKeysyms: Set<RemoteKeysym> = [
-        .shiftLeft, .shiftRight, .controlLeft, .controlRight, .altLeft, .altRight, .superLeft, .superRight,
+    /// The modifiers that make a key a shortcut.
+    private static let chordKeysyms: Set<RemoteKeysym> = [
+        .controlLeft, .controlRight, .altLeft, .altRight, .superLeft, .superRight,
     ]
+
+    private static let modifierKeysyms: Set<RemoteKeysym> = chordKeysyms.union([.shiftLeft, .shiftRight])
 
     /// The keysym a modifier sends. Nil for fn, which sends nothing.
     private func keysym(for modifier: RemoteModifier, right: Bool) -> RemoteKeysym? {
@@ -810,11 +881,13 @@ public struct RemoteKeyboard: Sendable {
         held.isDown(.shiftLeft) || held.isDown(.shiftRight)
     }
 
-    /// Control, Alt or Super is down on the host: the next key is a shortcut.
-    private var chordDown: Bool {
-        [RemoteKeysym.controlLeft, .controlRight, .altLeft, .altRight, .superLeft, .superRight]
-            .contains { held.isDown($0) }
+    /// The Control, Alt and Super keys that are down on the host.
+    private var chordsDown: Set<RemoteKeysym> {
+        Self.chordKeysyms.intersection(held.downKeysyms)
     }
+
+    /// One of them is down: the next key is a shortcut.
+    private var chordDown: Bool { !chordsDown.isEmpty }
 
     private var functionLayerOn: Bool {
         (sticky[.function] ?? .off) != .off
