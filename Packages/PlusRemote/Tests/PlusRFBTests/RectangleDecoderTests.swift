@@ -165,14 +165,25 @@ final class RectangleDecoderTests: DecoderTestCase {
         XCTAssertEqual(guarded.pixels(), guarded.baseline)
     }
 
-    func testAnEncodingWithoutADecoderIsAFaultOfTheClient() throws {
-        // Nothing decodes ZRLE yet, so nothing may list it; a plan for it
-        // can only come from a list that was wrong.
-        let guarded = try makeCanvas(width: 4, height: 4)
+    func testZRLERectanglesShareOneStreamFromTheFirstToTheLast() throws {
+        // The connection's one zlib stream is made at the first ZRLE
+        // rectangle and lives on: the second rectangle's bytes begin in
+        // the middle of it.
+        let guarded = try makeCanvas(width: 4, height: 2)
         var decoder = try RectangleDecoder(format: .bits32)
-        XCTAssertEqual(thrownFailure { try decoder.begin(self.header(0, 0, 1, 1, 16), .zrle(compressed: 4), on: guarded.framebuffer) },
-                       .internalError)
-        XCTAssertFalse(decoder.isOpen)
+        let server = ZRLEStream(.stored)
+        for (x, tile, colour) in [(0, "01 00 00 ff", UInt32(0xffff_0000)), (2, "01 ff 00 00", 0xff00_00ff)] {
+            let data = server.compress(hex(tile))
+            try decoder.begin(header(x, 0, 2, 2, 16), .zrle(compressed: data.count), on: guarded.framebuffer)
+            try feed(&decoder, Array(data.prefix(3)))
+            try feed(&decoder, Array(data.dropFirst(3)))
+            XCTAssertEqual(try decoder.finish(), .pixels(PixelRect(x: x, y: 0, width: 2, height: 2)))
+            XCTAssertEqual(guarded.pixel(x, 0), colour)
+            XCTAssertEqual(guarded.pixel(x + 1, 1), colour)
+        }
+        // An end before the last of the bytes the plan announced.
+        try decoder.begin(header(0, 0, 1, 1, 16), .zrle(compressed: 9), on: guarded.framebuffer)
+        XCTAssertEqual(thrownFailure { _ = try decoder.finish() }, .internalError)
         guarded.framebuffer.endWriting()
     }
 

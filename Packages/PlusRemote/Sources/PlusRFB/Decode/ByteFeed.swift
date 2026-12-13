@@ -1,6 +1,7 @@
 /// The memory the decoders of one connection work in besides the surface:
-/// the colour table of the pixel format, and the buffer in which a unit of
-/// input that arrived in pieces is put together.
+/// the colour table of the pixel format, the buffer in which a unit of
+/// input that arrived in pieces is put together, and what ZRLE decompresses
+/// into.
 ///
 /// Everything is allocated once, when the connection's format is known, at
 /// a size that is a proven maximum, and nothing is allocated again while
@@ -21,6 +22,12 @@ final class DecodeScratch {
     let layout: PixelLayout
     /// Where a unit that a chunk boundary cut is completed.
     let unit: UnsafeMutableRawBufferPointer
+    /// Where ZRLE's decompressed bytes land: twice the largest tile of
+    /// this format (rfb.md 7.6), so that a whole tile is always in one
+    /// piece and never more than that is decompressed ahead.
+    let inflated: UnsafeMutableRawBufferPointer
+    /// Room for a ZRLE tile's palette: 127 colours at most.
+    let palette: UnsafeMutablePointer<UInt32>
     /// How many times this object asked the system for memory.
     private(set) var allocations = 0
 
@@ -47,8 +54,18 @@ final class DecodeScratch {
             bytes.deallocate()
             return nil
         }
+        // At most 2 * 20,481 bytes, for a CPIXEL of 4.
+        let tiles = UnsafeMutableRawBufferPointer.allocate(
+            byteCount: 2 * ZRLETile.largestByteCount(cpixel: layout.cpixelBytes), alignment: 16)
+        tiles.initializeMemory(as: UInt8.self, repeating: 0)
+        requests += 1
+        let colours = UnsafeMutablePointer<UInt32>.allocate(capacity: 128)
+        colours.initialize(repeating: 0, count: 128)
+        requests += 1
         table = words
         unit = bytes
+        inflated = tiles
+        palette = colours
         self.layout = layout
         allocations = requests
     }
@@ -56,6 +73,8 @@ final class DecodeScratch {
     deinit {
         table?.deallocate()
         unit.deallocate()
+        inflated.deallocate()
+        palette.deallocate()
     }
 }
 

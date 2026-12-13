@@ -335,5 +335,10 @@ final class PixelCanvasTests: DecoderTestCase {
         XCTAssertEqual(PixelFault.outsideInput.failure("Hextile"), .internalError)
         XCTAssertEqual(PixelFault.hextileSubrectangle(x: 2, y: 0, width: 1, height: 3, tileWidth: 16, tileHeight: 2).failure("Hextile"),
                        .protocolError("Hextile: subrectangle 2,0 1x3 outside its 16x2 tile"))
+        XCTAssertEqual(PixelFault.zrleSubencoding(17).failure("ZRLE"), .protocolError("ZRLE: subencoding 17"))
+        XCTAssertEqual(PixelFault.zrlePaletteIndex(index: 7, size: 3).failure("ZRLE"),
+                       .protocolError("ZRLE: palette index 7 in a palette of 3"))
+        XCTAssertEqual(PixelFault.zrleRun(length: 19, left: 18).failure("ZRLE"),
+                       .protocolError("ZRLE: a run of 19 pixels where 18 are left in its tile"))
     }
 }
