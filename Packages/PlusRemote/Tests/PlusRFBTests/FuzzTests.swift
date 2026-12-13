@@ -42,7 +42,7 @@ final class FuzzTests: FuzzTestCase {
 
     private static let all: [String] = ["handshake", "handshake-bytes", "framer", "framer-edges", "framer-bytes"]
         + targets("raw") + targets("copyrect") + targets("hextile") + targets("zrle") + targets("cursor") + targets("mixed")
-        + ["zrle-tile", "hextile-length", "inflate", "cut-text", "client"]
+        + ["recording", "zrle-tile", "hextile-length", "inflate", "cut-text", "client"]
 
     func testTheNamedTargetExists() {
         // A name with a slip in it would otherwise run nothing and pass.
@@ -493,6 +493,73 @@ final class FuzzTests: FuzzTestCase {
         one.check(whole.cursors.map(DecoderTestCase.words) == expected.cursors.map { $0?.words }, "another shape")
         one.check(whole.cutTexts == expected.cutTexts.map { Array($0.prefix(Self.limits.cutTextKeptBytes)) }, "another text")
         one.check(whole.hextileViolations == expected.hextileViolations, "another count of colours not given")
+    }
+
+    // MARK: What a real server sent
+
+    /// The recordings in `Captures`, changed: their tiles and their zlib
+    /// stream are a real server's and not our encoders'.
+    func testRecordings() throws {
+        try skipUnlessNamed(["recording"])
+        var recordings: [(format: DecoderTestCase.NamedFormat, stream: FuzzStream, scratch: DecodeScratch)] = []
+        for (format, bits) in zip(DecoderTestCase.clientFormats, [32, 16, 8]) {
+            let stream = try Self.session(of: CaptureFile.named("tigervnc-raw-hextile-zrle-\(bits)"), format: format.reference)
+            recordings.append((format, stream, try XCTUnwrap(DecodeScratch(format: format.format))))
+        }
+        fuzz("recording", cases: 600, weight: 0.02) { one in
+            let (format, recorded, scratch) = recordings[one.number % recordings.count]
+            var stream = recorded
+            one.about = stream.mutate(splicing: recorded.bytes, using: &one.generator)
+            checkDecoding(stream.bytes, width: 128, height: 64, format: format, scratch, one)
+            if one.about == "unchanged" { one.check(one.wasAccepted == true, "a server's own stream was refused") }
+        }
+    }
+
+    /// The updates of a recording, without those that hold Raw pixels, which
+    /// are most of its bytes, and with every rectangle moved to the corner
+    /// of a framebuffer that is no larger than it.
+    private static func session(of capture: CaptureFile, format: ReferenceDecoder.Format) throws -> FuzzStream {
+        let server = capture.server
+        let handshake = ReferenceHandshake(server, order: [1], highest: 8, hasCredential: false, limits: .standard)
+        guard case .finished(let width, let height, _, let rest) = handshake.end else {
+            throw CaptureFile.Damage(reason: "no whole handshake")
+        }
+        let framed = ReferenceFramer(Array(server.suffix(rest)), width: width, height: height, format: format,
+                                     listed: DecodeHarness.listed, limits: .standard)
+        var whole = FuzzStream()
+        var update = FuzzStream()
+        var hasRaw = false
+        for item in framed.items {
+            switch item {
+            case .updateBegin:
+                update = FuzzStream()
+                hasRaw = false
+                update.control(0)
+                update.append([0])
+                // Announced as the server did it, and ended by a LastRect.
+                update.number(0xffff, size: 2, bound: 2)
+            case .rectBegin(let header, let plan):
+                update.number(0, size: 2, bound: 0)
+                update.number(0, size: 2, bound: 0)
+                update.number(header.width, size: 2, bound: 128)
+                update.number(header.height, size: 2, bound: 64)
+                update.encoding(header.encoding)
+                if case .zrle(let length) = plan { update.number(length, size: 4, bound: length) }
+                hasRaw = hasRaw || header.encoding == RFBNumbers.Encoding.raw
+            case .payload(let bytes):
+                update.append(bytes)
+            case .cursor(_, _, let width, let height):
+                for value in [0, 0, width, height] { update.number(value, size: 2, bound: limits.cursorSide) }
+                update.encoding(RFBNumbers.PseudoEncoding.cursor)
+            case .updateEnd:
+                update.append([0, 0, 0, 0, 0, 0, 0, 0])
+                update.encoding(RFBNumbers.PseudoEncoding.lastRect)
+                if !hasRaw { whole.append(update) }
+            case .rectEnd, .resize, .cutText, .shutdown:
+                break
+            }
+        }
+        return whole
     }
 
     // MARK: One ZRLE tile

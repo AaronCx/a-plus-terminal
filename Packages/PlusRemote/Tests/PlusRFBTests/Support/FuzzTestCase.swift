@@ -201,7 +201,8 @@ final class FuzzWatchdog: Sendable {
 /// Three variables of the environment change a run:
 ///
 /// - `PLUSRFB_FUZZ_CASES=500000`: so many cases for each target (the
-///   target that runs the whole client takes a hundredth of it);
+///   target that runs the whole client takes a hundredth of it, and the one
+///   that changes recordings a fiftieth);
 /// - `PLUSRFB_FUZZ_ONLY=<target>:<seed>:<case>`: that one case, with its
 ///   input printed. The other targets are skipped and say so;
 /// - both reach a test in the simulator with `TEST_RUNNER_` in front.

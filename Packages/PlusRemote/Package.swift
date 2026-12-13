@@ -53,6 +53,9 @@ let package = Package(
         .testTarget(
             name: "PlusRFBTests",
             dependencies: ["PlusRFB"],
+            // Recorded connections to real servers, each with its note, and
+            // copied as they are: rule 8 of CLAUDE.md.
+            resources: [.copy("Captures")],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(

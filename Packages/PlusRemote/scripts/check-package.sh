@@ -15,7 +15,9 @@
 #   4. the public interface: the API section of README.md names every public
 #      declaration this script can see;
 #   5. nothing personal or machine-specific in any file;
-#   6. nothing in the tree that a host repository would ignore or reject.
+#   6. nothing in the tree that a host repository would ignore or reject;
+#   7. recorded connections: each has a note that describes this very file,
+#      none is large, and nothing else lies among them.
 #
 # Usage: scripts/check-package.sh   (from anywhere; it finds its own folder)
 #
@@ -251,6 +253,50 @@ while IFS= read -r link; do
     if [[ -z "$link" ]]; then continue; fi
     report "$link is a symbolic link: the package may not point outside its folder."
 done <<<"$links"
+
+# 7. Recorded connections to real servers (CLAUDE.md, rule 8). A recording
+#    is a file named .rfbcap in a folder named Captures. Git keeps every
+#    version of it for good, so it is made once, it is small, and the note
+#    beside it says what is in it. The note carries the recording's SHA-256,
+#    so it cannot describe an older one.
+capture_limit=131072
+captures_limit=2097152
+among_captures=$(printf '%s\n' "$files" | grep -E '(^|/)Captures/|\.rfbcap$' || true)
+captures_size=0
+while IFS= read -r file; do
+    if [[ -z "$file" ]]; then continue; fi
+    case "$file" in
+        */Captures/*.rfbcap)
+            size=$(wc -c < "$file" | tr -d ' ')
+            captures_size=$((captures_size + size))
+            [[ $size -le $capture_limit ]] \
+                || report "$file is $size bytes; a recording is at most $capture_limit. Record a smaller region or a shorter session."
+            [[ "$(head -c 8 "$file")" == RFBCAP01 ]] \
+                || report "$file does not begin as a recording of scripts/rfbcap.swift."
+            note="${file%.rfbcap}.md"
+            if [[ ! -f "$note" ]]; then
+                report "$file has no note: $note has to say what was recorded and how (scripts/rfbcap.swift note <file> prints its beginning)."
+                continue
+            fi
+            digest=$(shasum -a 256 "$file" | cut -d' ' -f1)
+            [[ "$(grep -E '^sha256:' "$note" || true)" == "sha256: $digest" ]] \
+                || report "$note does not describe $file as it is: its one 'sha256:' line has to be 'sha256: $digest'."
+            [[ "$(grep -E '^size:' "$note" || true)" == "size: $size" ]] \
+                || report "$note does not describe $file as it is: its one 'size:' line has to be 'size: $size'."
+            ;;
+        */Captures/*.md)
+            [[ -f "${file%.md}.rfbcap" ]] || report "$file describes no recording: there is no ${file%.md}.rfbcap."
+            ;;
+        *.rfbcap)
+            report "$file: a recording lives in a folder named Captures, with its note."
+            ;;
+        *)
+            report "$file: a Captures folder holds recordings (.rfbcap) and their notes (.md), and nothing else."
+            ;;
+    esac
+done <<<"$among_captures"
+[[ $captures_size -le $captures_limit ]] \
+    || report "the recordings are $captures_size bytes together; at most $captures_limit."
 
 if [[ $fail -eq 0 ]]; then
     echo "OK: PlusRemote keeps its own rules ($(printf '%s\n' "$swift_files" | grep -c . || true) Swift files)."
