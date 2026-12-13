@@ -6,6 +6,22 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: the framebuffer and the first decoders, all internal to the
+  package. `RFBFramebuffer` is the remote screen as one IOSurface in exactly
+  the layout `RemoteFrameSurface` asks for, with its size checked against
+  `docs/protocol/rfb.md`, section 19, row 5, before anything is allocated.
+  It starts as opaque black, and every pixel is stored with 255 in its
+  fourth byte, because a reader that goes through Core Image takes that byte
+  for alpha. `PixelCanvas` is the only code that stores into pixel memory: a
+  decoder asks it for a row, a fill or a move inside its own rectangle, and
+  the numbers are checked before memory is touched. Raw, CopyRect and
+  Hextile decode straight into the surface from bytes that arrive in pieces
+  of any size, at 32, 16 and 8 bits a pixel, and the Cursor rectangle
+  becomes a premultiplied picture; each decoder counts what it consumed
+  against what the framer passed on. The loops that touch pixels carry the
+  compiler's own no-allocation annotation, so a loop that allocates does not
+  build. Nothing drives the decoders yet outside the tests, which compare
+  them, pixel for pixel, with a second decoder written from the notes alone.
 - `PlusRFB`: what stands between the socket and the decoders, all internal
   to the package. The framer finds where each of the server's messages ends:
   it reads type bytes, headers, counts and lengths, checks every one against
