@@ -56,10 +56,15 @@ device may still differ.
 ### Also seen
 
 - **Command-period.** iOS reports it as the period key with the characters of
-  Escape and **without the Command flag**. The keyboard layer then takes
-  Command for released and has nothing to type for the key: the host gets
-  Command down and up, and neither a period nor Escape. Nothing was changed
-  for it.
+  Escape and **without the Command flag**; with Shift held too, only
+  `charactersIgnoringModifiers` names Escape. Handed on like that, the
+  keyboard layer takes Command for released: the host got Command down and
+  up, and neither a period nor Escape. The app now gives the press its period
+  and its Command back (`RemoteKeyPress.hardware`). Posted again as hardware
+  keys, on 26.5 and on 27.2 and in both key views, Command-period sent Command
+  down, period down, period up, Command up; with Shift it sent the period
+  key's shifted character under both; held, it repeated. The Escape key and a
+  plain period arrived as before.
 - **Caps Lock's dot.** Because the Caps Lock key's own press still carries the
   flag when it switches off, the dot on the bar's Shift key stays on until the
   next hardware key.

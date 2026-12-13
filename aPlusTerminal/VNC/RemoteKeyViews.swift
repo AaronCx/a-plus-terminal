@@ -336,8 +336,33 @@ extension RemoteKeyPress {
         if reported.contains(.alternate) { flags.insert(.option) }
         if reported.contains(.command) { flags.insert(.command) }
         if reported.contains(.numericPad) { flags.insert(.numericPad) }
-        self.init(source: .hardware, usage: key.keyCode.rawValue, characters: key.characters,
-                  charactersIgnoringModifiers: key.charactersIgnoringModifiers, modifiers: flags)
+        self = .hardware(usage: key.keyCode.rawValue, characters: key.characters,
+                         charactersIgnoringModifiers: key.charactersIgnoringModifiers, modifiers: flags)
+    }
+
+    /// The key the user pressed, from what iOS reported of it: the same,
+    /// except for one combination. iOS takes Command-period for Escape (the
+    /// Mac's old way to say "cancel"): it reports the period key without the
+    /// Command flag and with the characters of Escape, in both strings, or
+    /// with Shift held in `charactersIgnoringModifiers` alone (seen on iOS
+    /// 26.5 and 27.2). Handed on like that, the keyboard layer would take
+    /// Command for released, and the host would get neither a Command-period
+    /// nor Escape. What the combination means is for the host to say, so the
+    /// press gets its period and its Command back. The other flags are as
+    /// reported, and so is the Escape key itself, which is another key.
+    @MainActor
+    static func hardware(usage: Int, characters: String, charactersIgnoringModifiers: String,
+                         modifiers: RemoteModifierFlags) -> RemoteKeyPress {
+        var press = RemoteKeyPress(source: .hardware, usage: usage, characters: characters,
+                                   charactersIgnoringModifiers: charactersIgnoringModifiers, modifiers: modifiers)
+        let escape = UIKeyCommand.inputEscape
+        if usage == UIKeyboardHIDUsage.keyboardPeriod.rawValue,
+           characters == escape || charactersIgnoringModifiers == escape {
+            press.characters = "."
+            press.charactersIgnoringModifiers = "."
+            press.modifiers.insert(.command)
+        }
+        return press
     }
 }
 

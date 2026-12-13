@@ -288,6 +288,80 @@ final class RemoteKeyViewTests: XCTestCase {
         XCTAssertNil(focus.barTop)
     }
 
+    // MARK: - Command-period
+
+    /// What iOS reports for the Escape key, and for Command-period.
+    private let escape = UIKeyCommand.inputEscape
+
+    private func reported(_ usage: Int, _ characters: String, _ flags: RemoteModifierFlags = []) -> RemoteKeyPress {
+        .hardware(usage: usage, characters: characters, charactersIgnoringModifiers: characters, modifiers: flags)
+    }
+
+    /// Shift, Command and the period key, as iOS reports that.
+    private var shiftCommandPeriod: RemoteKeyPress {
+        .hardware(usage: 0x37, characters: ".", charactersIgnoringModifiers: escape, modifiers: [.shift])
+    }
+
+    func testThePeriodKeyWithEscapesCharactersIsCommandPeriod() {
+        XCTAssertEqual(reported(0x37, escape),
+                       RemoteKeyPress(source: .hardware, usage: 0x37, characters: ".",
+                                      charactersIgnoringModifiers: ".", modifiers: [.command]))
+        // With Shift held iOS says "." and names Escape in the other string
+        // only. The other flags are as reported.
+        XCTAssertEqual(shiftCommandPeriod,
+                       RemoteKeyPress(source: .hardware, usage: 0x37, characters: ".",
+                                      charactersIgnoringModifiers: ".", modifiers: [.shift, .command]))
+        XCTAssertEqual(reported(0x37, escape, [.capsLock, .option]).modifiers, [.capsLock, .option, .command])
+        // Were iOS ever to report the flag too, the press is the same.
+        XCTAssertEqual(reported(0x37, escape, [.command]), reported(0x37, escape))
+    }
+
+    func testEveryOtherKeyIsAsReported() {
+        XCTAssertEqual(reported(0x29, escape),
+                       RemoteKeyPress(source: .hardware, usage: 0x29, characters: escape,
+                                      charactersIgnoringModifiers: escape), "the Escape key itself")
+        XCTAssertEqual(reported(0x29, escape, [.command]).modifiers, [.command])
+        XCTAssertEqual(reported(0x37, "."),
+                       RemoteKeyPress(source: .hardware, usage: 0x37, characters: ".",
+                                      charactersIgnoringModifiers: "."), "a plain period")
+        let shifted = RemoteKeyPress.hardware(usage: 0x37, characters: ">", charactersIgnoringModifiers: ".",
+                                              modifiers: [.shift])
+        XCTAssertEqual(shifted.characters, ">")
+        XCTAssertEqual(shifted.modifiers, [.shift])
+        XCTAssertEqual(reported(0x06, "c", [.command]).characters, "c")
+    }
+
+    /// Through the keyboard layer: Command goes down once and comes up once,
+    /// when the user lets go of it, and the period is typed under it.
+    func testCommandPeriodReachesTheHostAsPressed() {
+        func sent(_ events: [RemoteKeyEvent]) -> String {
+            keyText(events.map { (keysym: $0.keysym, down: $0.down) })
+        }
+        var keyboard = RemoteKeyboard()
+        XCTAssertEqual(sent(keyboard.keyDown(reported(0xE3, "", [.command]), at: 1)), "Super_L↓")
+        XCTAssertEqual(sent(keyboard.keyDown(reported(0x37, escape), at: 1.1)), ".↓",
+                       "Command stays down and the period is typed")
+        XCTAssertEqual(sent(keyboard.keyUp(hardwareKeyID(0x37), at: 1.2)), ".↑")
+        XCTAssertEqual(sent(keyboard.keyUp(hardwareKeyID(0xE3), at: 1.3)), "Super_L↑")
+
+        // With Shift, the same key under the same modifiers the user holds.
+        XCTAssertEqual(sent(keyboard.keyDown(reported(0xE1, "", [.shift]), at: 2)), "Shift_L↓")
+        XCTAssertEqual(sent(keyboard.keyDown(reported(0xE3, "", [.shift, .command]), at: 2.1)), "Super_L↓")
+        XCTAssertEqual(sent(keyboard.keyDown(shiftCommandPeriod, at: 2.2)), ">↓")
+        XCTAssertEqual(sent(keyboard.keyUp(hardwareKeyID(0x37), at: 2.3)), ">↑")
+        XCTAssertEqual(sent(keyboard.keyUp(hardwareKeyID(0xE3), at: 2.4)), "Super_L↑")
+        XCTAssertEqual(sent(keyboard.keyUp(hardwareKeyID(0xE1), at: 2.5)), "Shift_L↑")
+
+        // A host that takes Command for Control.
+        var pc = RemoteKeyboard.Configuration()
+        pc.commandSendsControl = true
+        _ = keyboard.setConfiguration(pc, at: 3)
+        XCTAssertEqual(sent(keyboard.keyDown(reported(0xE3, "", [.command]), at: 3.1)), "Control_L↓")
+        XCTAssertEqual(sent(keyboard.keyDown(reported(0x37, escape), at: 3.2)), ".↓")
+        XCTAssertEqual(sent(keyboard.keyUp(hardwareKeyID(0x37), at: 3.3)), ".↑")
+        XCTAssertEqual(sent(keyboard.keyUp(hardwareKeyID(0xE3), at: 3.4)), "Control_L↑")
+    }
+
     // MARK: - A11, a key command and its press
 
     func testAPressThenItsCommandIsOneKeystrokeByThePress() {
