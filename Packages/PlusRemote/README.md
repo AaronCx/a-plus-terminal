@@ -6,7 +6,7 @@ dependencies beyond Apple's system frameworks. MIT licensed.
 | Product | What it is | State |
 |---|---|---|
 | `RemoteCore` | The interface every backend is written against: connection state, input events, keysyms, the keyboard layer, frame surfaces, statistics. | In use by a+Terminal. |
-| `PlusRFB` | Our own RFB (VNC) client. | Placeholder. No code yet. |
+| `PlusRFB` | Our own RFB (VNC) client. | Being built from `docs/protocol/rfb.md`. Its first internal pieces exist; it has no public API yet and no app can use it. |
 | `PlusARD` | Our own Apple Screen Sharing client. | Placeholder. Not started. |
 
 The package stands alone. It builds and tests with nothing else checked out,
