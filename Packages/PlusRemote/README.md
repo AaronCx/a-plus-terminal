@@ -36,7 +36,8 @@ Requirements: Swift 6.2 or later, the macOS 26 or iOS 26 SDK or later.
 ## API
 
 Everything public is in `RemoteCore`. Each declaration has a documentation
-comment that states its contract; this is the list.
+comment that states its contract. This is the list: every public type, one
+list item each, with its members.
 
 **The backend**
 
@@ -44,23 +45,29 @@ comment that states its contract; this is the list.
   remote desktop. `connect()`, `disconnect()`, `key(_:down:)`,
   `pointer(x:y:buttons:)`, `scroll(x:y:dx:dy:)`, `sendClipboard(_:)`,
   `requestDisplay(size:)`, and the properties `delegate`, `capabilities`,
-  `frameSink` and `statsSink`.
+  `frameSink` and `statsSink`. `sendClipboard(_:)` and
+  `requestDisplay(size:)` have default implementations that return false.
 - `RemoteDesktopBackendDelegate` (protocol, main actor): the connection's
-  events. State changes, a credential request, the framebuffer's size, the
-  pointer's shape and position, clipboard text.
-- `RemoteBackendCapabilities` (option set): the optional things a backend can
-  do. `clipboardSend`, `clipboardReceive`, `displaySizeRequest`,
-  `updateStatistics`. A backend without a capability returns false from the
-  matching call and sends nothing.
+  events. `backend(_:didChangeState:)`, `backend(_:didRequest:completion:)`
+  (a credential request, answered through `completion`),
+  `backend(_:didChangeFramebufferSize:)`,
+  `backend(_:didUpdateCursorShape:hotspot:)`, `backend(_:didMovePointerTo:)`
+  and `backend(_:didReceiveClipboard:)`, which has a default implementation
+  that ignores the text.
+- `RemoteBackendCapabilities` (option set, its `rawValue` a `UInt32`): the
+  optional things a backend can do. `clipboardSend`, `clipboardReceive`,
+  `displaySizeRequest`, `updateStatistics`. A backend without a capability
+  returns false from the matching call and sends nothing.
 
 **State, errors and credentials**
 
 - `RemoteConnectionState`: `connecting`, `connected`, `disconnecting`,
   `disconnected(RemoteBackendError?)`.
-- `RemoteBackendError`: a `category` (a `RemoteBackendError.Category`:
-  `authentication` or `connection`) and a `message` a person can read.
-- `RemoteCredentialRequest`: what the host wants. Its `form` (a
-  `RemoteCredentialRequest.Form`) is `password` or `usernameAndPassword`.
+- `RemoteBackendError` (an `Error`): `init(_:message:)`, a `category` (a
+  `RemoteBackendError.Category`: `authentication` or `connection`) and a
+  `message` a person can read, which is also its `errorDescription`.
+- `RemoteCredentialRequest`: what the host wants. `init(form:)`; its `form`
+  (a `RemoteCredentialRequest.Form`) is `password` or `usernameAndPassword`.
 - `RemoteCredential`: `password(_:)` or `usernamePassword(username:password:)`.
   It never shows what it holds: `description` and `debugDescription` give
   the name of the case and nothing else, and `customMirror` has no children,
@@ -68,23 +75,33 @@ comment that states its contract; this is the list.
 
 **Input**
 
-- `RemoteKeysym`: an X11 keysym, with the constants `backspace`, `tab`,
-  `return` and `escape`.
-- `RemotePointerButtons` (option set): `left`, `middle`, `right`.
+- `RemoteKeysym`: an X11 keysym. `rawValue` (a `UInt32`), `init(rawValue:)`,
+  `init(_:)`, and the constants `backspace`, `tab`, `return` and `escape`.
+- `RemotePointerButtons` (option set, its `rawValue` a `UInt8`): `left`,
+  `middle`, `right`.
 
 **Frames**
 
 - `RemoteFrameSurface` (protocol): the pixels of the remote screen, 32-bit
-  BGRA, rows top-down.
+  BGRA, rows top-down. `pixelWidth`, `pixelHeight`, `ioSurface` and
+  `withReadAccess(_:)`.
 - `RemoteFrameSink` (protocol): takes a backend's frames and puts them on
-  screen. The frame calls come from the backend's decoding thread; a frame on
-  screen is always one whole update.
-- `RemotePixelSize`: a size in whole pixels.
+  screen. `attach(source:)`, `framebufferDidChange(_:source:)`,
+  `framebufferDidUpdate(_:x:y:width:height:source:)`,
+  `framebufferUpdateDidEnd(source:)` and `detach(source:)`. The frame calls
+  come from the backend's decoding thread; a frame on screen is always one
+  whole update.
+- `RemotePixelSize`: a size in whole pixels. `init(width:height:)`, `width`
+  and `height`.
 
 **Statistics**
 
 - `RemoteUpdateStats`: what a backend measured for one update.
-- `RemoteStatsSink` (protocol): receives them, one call per update.
+  `rectangleEncodings`, `duration`, `readWait`, `callbackTime`, `byteCount`
+  and `framebufferSize`, all set through
+  `init(rectangleEncodings:duration:readWait:callbackTime:byteCount:framebufferSize:)`.
+- `RemoteStatsSink` (protocol): receives them, one call per update, as
+  `backendDidFinishUpdate(_:)`.
 
 RemoteCore collects nothing and sends nothing anywhere: statistics go to the
 sink the app supplies and no further.
