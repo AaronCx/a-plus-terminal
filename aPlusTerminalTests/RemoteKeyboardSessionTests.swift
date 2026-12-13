@@ -149,7 +149,7 @@ final class RemoteKeyboardSessionTests: XCTestCase {
     func testLongTextIsTypedInSlicesAsTimePasses() {
         let session = makeConnectedSession()
         let text = String(repeating: "abcdefghij", count: 10)
-        XCTAssertTrue(session.typeText(text))
+        XCTAssertEqual(session.typeText(text), .typed)
         XCTAssertEqual(factory.latest.keys.count, 32, "16 characters at once, a down and an up each")
         session.advanceKeyboard()
         XCTAssertEqual(factory.latest.keys.count, 32, "nothing more until time has passed")
@@ -194,13 +194,36 @@ final class RemoteKeyboardSessionTests: XCTestCase {
 
     func testTextLongerThanTheLimitIsRefusedWhole() {
         let session = makeConnectedSession()
-        XCTAssertFalse(session.typeText(String(repeating: "a", count: 10_001)), "the screen tells the user")
+        XCTAssertEqual(session.typeText(String(repeating: "a", count: 10_001)), .tooLong, "the screen tells the user")
         XCTAssertEqual(factory.latest.text, "", "nothing of it is typed")
         XCTAssertEqual(session.pendingTextCount, 0)
 
-        XCTAssertTrue(session.typeText(String(repeating: "a", count: 10_000)))
+        XCTAssertEqual(session.typeText(String(repeating: "a", count: 10_000)), .typed)
         XCTAssertEqual(factory.latest.keys.count, 32)
         XCTAssertEqual(session.pendingTextCount, 9_984)
+    }
+
+    /// A dictated passage that is inserted while the Monitor reconnects is
+    /// not typed, and the caller is told so: the screen then says it. A
+    /// single key that is dropped meanwhile is not worth a notice.
+    func testTextThatCannotBeSentIsReportedAndThePassageGetsANotice() {
+        let session = makeConnectedSession()
+        factory.latest.emit(.disconnected(RemoteBackendError(.connection, message: "gone")))
+        XCTAssertEqual(session.state, .reconnecting)
+        let passage = "Twenty seconds of speech."
+        XCTAssertEqual(session.typeText(passage), .notSent)
+        XCTAssertEqual(session.pendingTextCount, 0, "and it is not typed later by surprise")
+        XCTAssertEqual(factory.latest.text, "")
+
+        XCTAssertEqual(MonitorNotTypedNotice(result: .notSent, text: passage), .notConnected)
+        XCTAssertNil(MonitorNotTypedNotice(result: .notSent, text: "a"))
+        XCTAssertEqual(MonitorNotTypedNotice(result: .tooLong, text: passage), .tooLong)
+        XCTAssertNil(MonitorNotTypedNotice(result: .typed, text: passage))
+        XCTAssertEqual(MonitorNotTypedNotice.notConnected.message, "Not typed: the monitor was not connected.")
+        XCTAssertEqual(MonitorNotTypedNotice.tooLong.message, "Too long to type (10,000 characters at most).")
+
+        factory.latest.comeUp()
+        XCTAssertEqual(session.typeText("ok"), .typed)
     }
 
     // MARK: Repeat

@@ -148,8 +148,9 @@ class RemoteKeyCaptureView: UIView {
     // does not turn the same key into insertText as well (seen on iOS 26.5
     // and 27.2: only the press arrives). That goes for an accent key (a dead
     // key) too: it reports no character, and the key after it reports the
-    // composed letter, so the keyboard layer types that letter and nothing
-    // has to be left to the system.
+    // composed letter, so nothing has to be left to the system. The keyboard
+    // layer decides who composes: an accent made with Option has gone to the
+    // host as Alt and its key, so the letter after it is sent as itself.
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var toSystem: Set<UIPress> = []

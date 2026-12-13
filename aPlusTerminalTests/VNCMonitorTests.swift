@@ -843,7 +843,7 @@ final class VNCControlModeTests: XCTestCase {
     /// armed) for the moment Control is switched on.
     func testLiveKeysAreDroppedUntilControlEnabled() {
         let session = makeConnectedSession()
-        XCTAssertTrue(session.typeText("hi"), "dropped, not refused as too long")
+        XCTAssertEqual(session.typeText("hi"), .notSent, "dropped, not refused as too long")
         session.tapKey(.named(.return))
         session.keyDown(RemoteKeyPress(source: .hardware, usage: 0x04, characters: "a", charactersIgnoringModifiers: "a"))
         session.tapModifier(.command)
@@ -874,7 +874,7 @@ final class VNCControlModeTests: XCTestCase {
         let session = VNCMonitorSession(server: server, passwords: passwords, makeConnection: factory.make)
         session.setControlEnabled(true)
         session.connect()
-        session.typeText("a")
+        XCTAssertEqual(session.typeText("a"), .notSent)
         session.tapKey(.named(.escape))
         session.tapModifier(.shift)
         XCTAssertTrue(factory.latest.keyEvents.isEmpty, "connecting is not connected")
@@ -885,7 +885,7 @@ final class VNCControlModeTests: XCTestCase {
         XCTAssertEqual(keyText(factory.latest.keyEvents), "a↓ a↑")
 
         session.suspend()
-        session.typeText("b")
+        XCTAssertEqual(session.typeText("b"), .notSent)
         session.tapKey(.named(.escape))
         session.perform(RemoteShortcut([.control], .character("c")))
         XCTAssertEqual(keyText(factory.latest.keyEvents), "a↓ a↑", "nothing on a dead connection")
@@ -1580,6 +1580,61 @@ final class VNCMonitorManagerTests: XCTestCase {
         XCTAssertTrue(manager.sessions.isEmpty)
         XCTAssertEqual(factory.latest.text, "")
         XCTAssertEqual(clock.sleeping, [])
+    }
+
+    /// While text is typed out nothing is recorded as down between two
+    /// characters, but the last of them were handed over a moment ago: a
+    /// connection closed between a key's down and its up leaves it down on
+    /// the host. So the wait is for what was sent, too.
+    func testDisconnectInTheMiddleOfTextWaitsForWhatWasJustSent() async {
+        let factory = RecordingBackendFactory()
+        let clock = TestInputClock()
+        defer { clock.cancelSleeps() }
+        let (manager, session) = openInputMonitor(factory, clock: clock)
+        let backend = factory.latest
+        clock.now = 1
+        XCTAssertEqual(session.typeText(String(repeating: "A", count: 40)), .typed)
+        clock.now = 1.016
+        session.advanceKeyboard()
+        XCTAssertEqual(session.pendingTextCount, 16)
+        XCTAssertEqual(backend.keys.count, 24 * 4)
+        clock.now = 1.017
+
+        manager.disconnect(session)
+        XCTAssertEqual(session.pendingTextCount, 0, "the rest is not typed")
+        await settle { clock.sleeping == [VNCMonitorManager.releaseDrain] }
+        XCTAssertEqual(backend.disconnectCalls, 0, "what was sent last has time to be written")
+        XCTAssertEqual(backend.keys.count, 24 * 4, "nothing was down, so nothing more is sent")
+        clock.releaseSleeps()
+        await settle { backend.disconnectCalls == 1 }
+        XCTAssertEqual(backend.disconnectCalls, 1)
+        XCTAssertEqual(session.state, .closed)
+    }
+
+    /// The same for the last key, click or wheel step before a disconnect;
+    /// and once the time has passed there is nothing left to wait for.
+    func testDisconnectWaitsForTheLastKeyClickOrWheelStepAndNoLonger() async {
+        let sources: [(String, @MainActor (VNCMonitorSession) -> Void)] = [
+            ("a key", { $0.tapKey(.named(.escape)) }),
+            ("a click", { $0.sendTap(at: CGPoint(x: 10, y: 10)) }),
+            ("a right click", { $0.sendPointer(.rightClick, at: CGPoint(x: 10, y: 10)) }),
+            ("a wheel step", { $0.sendPointer(.scroll(.down), at: CGPoint(x: 10, y: 10)) }),
+        ]
+        for (name, act) in sources {
+            for (passed, waits) in [(0.05, true), (0.2, false)] {
+                let factory = RecordingBackendFactory()
+                let clock = TestInputClock()
+                defer { clock.cancelSleeps() }
+                let (manager, session) = openInputMonitor(factory, clock: clock)
+                clock.now = 5
+                act(session)
+                clock.now = 5 + passed
+                manager.disconnect(session)
+                await settle { waits ? !clock.sleeping.isEmpty : factory.latest.disconnectCalls == 1 }
+                XCTAssertEqual(factory.latest.disconnectCalls, waits ? 0 : 1, "\(name), \(passed) s before")
+                XCTAssertEqual(clock.sleeping, waits ? [VNCMonitorManager.releaseDrain] : [], "\(name), \(passed) s before")
+            }
+        }
     }
 
     /// A Quality change from the open monitor reconnects, which is a

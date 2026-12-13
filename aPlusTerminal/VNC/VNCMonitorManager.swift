@@ -161,10 +161,12 @@ final class VNCMonitorManager {
     static let releaseDrain: TimeInterval = 0.1
 
     /// Releases what is down on `session`'s host, then runs `action` once
-    /// the releases have had time to be written. With nothing down, `action`
-    /// runs at once.
+    /// the releases have had time to be written, and so has whatever was sent
+    /// in the moment before. With nothing down and nothing on its way,
+    /// `action` runs at once.
     func afterReleasingInput(of session: VNCMonitorSession, _ action: @escaping @MainActor () -> Void) {
-        guard session.releaseAllInput() else { return action() }
+        let released = session.releaseAllInput()
+        guard released || session.sentInputJustNow else { return action() }
         let sleep = inputClock.sleep
         Task { @MainActor in
             try? await sleep(Self.releaseDrain)
