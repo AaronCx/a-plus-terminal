@@ -71,6 +71,15 @@ packages:
   Meshyy:
     url: https://github.com/AaronCx/meshyy.git
     exactVersion: "0.1.22"
+  # Aaron's own remote desktop stack, in this repo until its interfaces
+  # settle: RemoteCore (the backend interface the Monitor talks to) and, as
+  # placeholders for now, PlusRFB and PlusARD (our own VNC and Apple Screen
+  # Sharing clients, which will replace RoyalVNCKit). MIT, zero dependencies,
+  # with its own rules: read Packages/PlusRemote/CLAUDE.md before touching it.
+  # A local package, so it never appears in Package.resolved. When it moves
+  # to its own repo this entry becomes url + exactVersion, like Meshyy.
+  PlusRemote:
+    path: Packages/PlusRemote
 # The app target's body lives in a template so the App Store candidate can be
 # the SAME app minus meshyy (brief 1.0.4 §1: App Review tests the uploaded
 # binary, and guideline 2.3.1 forbids dormant features, so a runtime "off"
@@ -102,6 +111,11 @@ targetTemplates:
       - package: Citadel
       - package: SwiftTerm
       - package: RoyalVNCKit
+      # Only RemoteCore: PlusRFB and PlusARD have no code yet. A product
+      # listed here is linked into BOTH app targets, so a beta-only backend
+      # belongs in aPlusTerminal's own list instead, like Meshyy.
+      - package: PlusRemote
+        product: RemoteCore
     settings:
       base:
         # Locks into App Store Connect at first upload — do not rename after that.
@@ -237,6 +251,12 @@ targets:
         product: MeshyyKit
       - package: Meshyy
         product: MeshyyCore
+        link: false
+      # Compile against RemoteCore, resolve its symbols from the host app at
+      # run time: one copy of its types in the test process (the Citadel
+      # pattern above).
+      - package: PlusRemote
+        product: RemoteCore
         link: false
   aPlusTerminalUITests:
     type: bundle.ui-testing
