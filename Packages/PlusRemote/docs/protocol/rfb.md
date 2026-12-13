@@ -1387,6 +1387,15 @@ extension. We do not (section 14.3).
 - A whole message is written before the next begins: messages from different
   parts of the client (input, requests) must never interleave their bytes.
   [inferred from section 2.4]
+- On a link that cannot keep up, a move of the pointer that has not been
+  handed to the transport gives way to the next move: every PointerEvent
+  carries the whole state (section 5.5), so the position in between is one
+  nobody will see. A move here is a message whose mask is that of the
+  PointerEvent written before it, and it gives way only while it is still the
+  last message that waits. A press, a release and both halves of a wheel step
+  change the mask, so none of them is ever left out or put somewhere else,
+  and a key or any other message between two moves keeps both.
+  [our choice; inferred from section 5.5 for why it is safe]
 
 ## 6. Messages the client receives
 
@@ -3883,6 +3892,12 @@ Observed on TigerVNC 1.13.1, with the extended clipboard not listed:
   result goes out as ClientCutText. Sending UTF-8 in this message is wrong:
   the observed server turns it into wrong characters.
   [RFC 6143, section 7.5.6; own observation, 2026-12-12, TigerVNC 1.13.1; the question mark is our choice]
+  "A character" is what a person calls one. A letter that the text spells as
+  a letter and a separate accent is sent as the one byte Latin-1 has for the
+  two together, and an emoji made of several code points is one question
+  mark. `cafe` followed by the combining acute accent (U+0301) goes out as
+  `63 61 66 e9`.
+  [our choice]
 - **In.** The bytes of a ServerCutText are read as Latin-1, which cannot
   fail, and handed to the delegate as `didReceiveClipboard`.
   [RFC 6143, section 7.6.4; `Sources/RemoteCore/RemoteDesktopBackend.swift`, lines 136-138]
