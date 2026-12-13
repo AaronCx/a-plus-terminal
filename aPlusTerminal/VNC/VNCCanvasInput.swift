@@ -1,0 +1,165 @@
+import CoreGraphics
+
+// The pure rules the Monitor's canvas applies to touches: whether two fingers
+// scroll the host or zoom the canvas, which of its gesture recognizers may
+// run together, and when the canvas moves its content to show the pointer.
+// No UIKit here, so every rule is tested without a view.
+
+/// Two fingers on the canvas are either a scroll for the host or a pinch for
+/// the canvas. The answer is asked once per gesture, at the moment UIKit's
+/// pinch wants to begin: allowing it cancels the touches the pointer model
+/// has, refusing it fails the pinch until every finger is up.
+struct VNCTwoFingerIntent: Equatable {
+    private var startSpread: CGFloat?
+    private var startMiddle = CGPoint.zero
+    private(set) var spreadChange: CGFloat = 0
+    private(set) var travel: CGFloat = 0
+
+    /// The fingers that are down, in points that do not move with the
+    /// canvas (window coordinates). Any number but two starts over.
+    mutating func update(touches: [CGPoint]) {
+        guard touches.count == 2 else {
+            self = VNCTwoFingerIntent()
+            return
+        }
+        let spread = hypot(touches[0].x - touches[1].x, touches[0].y - touches[1].y)
+        let middle = CGPoint(x: (touches[0].x + touches[1].x) / 2, y: (touches[0].y + touches[1].y) / 2)
+        guard let startSpread else {
+            self.startSpread = spread
+            startMiddle = middle
+            return
+        }
+        spreadChange = abs(spread - startSpread)
+        travel = hypot(middle.x - startMiddle.x, middle.y - startMiddle.y)
+    }
+
+    /// True: the fingers have moved apart or together at least as far as they
+    /// have travelled together, and the host has not been scrolled yet.
+    func prefersPinch(hostScrolled: Bool) -> Bool {
+        !hostScrolled && spreadChange >= travel
+    }
+}
+
+/// Which two of the canvas's gesture recognizers may run at the same time.
+/// UIKit asks the delegate of each recognizer of a pair, and one "yes" lets
+/// both run (UIGestureRecognizer.h: "returning YES is guaranteed to allow
+/// simultaneous recognition. returning NO is not guaranteed to prevent"), so
+/// the answer must not depend on the order of the two. Pure.
+enum VNCCanvasGesture: Hashable, Sendable, CaseIterable {
+    /// Touch mode's recognizers, which act on the host.
+    case tap, longPress, drag, twoFingerTap, twoFingerScroll
+    /// The scroll view's own, which move and zoom the canvas.
+    case canvasPan, canvasPinch
+    /// Anything else (a recognizer UIKit or SwiftUI added).
+    case other
+
+    /// The pairs that never run together. Every other pair may, as before.
+    private static let exclusive: [Set<VNCCanvasGesture>] = [
+        [.drag, .canvasPan],                // the old rule, now in both orders
+        [.drag, .twoFingerScroll],          // a scroll must not also drag
+        [.drag, .twoFingerTap],
+        [.twoFingerScroll, .canvasPinch],   // scroll or zoom, never both
+        [.twoFingerScroll, .canvasPan],
+        [.twoFingerScroll, .longPress],
+        [.twoFingerScroll, .twoFingerTap],
+        [.twoFingerTap, .tap],
+        [.twoFingerTap, .longPress],
+        // The tap recognizer sits on the view the pinch zooms, where two
+        // pinching fingers hardly move: without this pair every pinch ended
+        // in a right click on the host (seen in the simulator).
+        [.twoFingerTap, .canvasPinch],
+    ]
+
+    static func mayRunTogether(_ first: VNCCanvasGesture, _ second: VNCCanvasGesture) -> Bool {
+        !exclusive.contains([first, second])
+    }
+
+    /// What the canvas knows at the moment one of its recognizers asks to
+    /// begin.
+    struct Moment: Equatable {
+        var controlEnabled: Bool
+        var pointerMode: VNCPointerMode
+        /// A two-finger scroll of this touch sequence has already reached
+        /// the host.
+        var hostScrolled: Bool
+        /// Trackpad mode: what the two fingers on the surface have done.
+        var fingers: VNCTwoFingerIntent
+        /// The canvas's own pinch is zooming it.
+        var canvasZooming: Bool
+        /// There is somewhere to pan to.
+        var zoomedIn: Bool
+    }
+
+    /// Whether this recognizer may begin. A refusal fails it for the rest
+    /// of the touch sequence. Nil: not the canvas's to decide.
+    ///
+    /// - The canvas's pinch: always in view-only. In Trackpad mode the
+    ///   fingers decide, once (more spread than travel is a pinch, unless
+    ///   the host was scrolled already). In Touch mode whichever of the
+    ///   scroll and the pinch began first wins.
+    /// - The two-finger scroll: not while the canvas zooms, so a zoom is not
+    ///   turned into a scroll half way.
+    /// - The canvas's pan, which takes three fingers in Control mode: only
+    ///   when the canvas is zoomed in.
+    func mayBegin(at moment: Moment) -> Bool? {
+        switch self {
+        case .canvasPinch:
+            guard moment.controlEnabled else { return true }
+            switch moment.pointerMode {
+            case .trackpad: return moment.fingers.prefersPinch(hostScrolled: moment.hostScrolled)
+            case .touch: return !moment.hostScrolled
+            }
+        case .twoFingerScroll:
+            return !moment.canvasZooming
+        case .canvasPan:
+            return moment.controlEnabled ? moment.zoomedIn : nil
+        case .tap, .longPress, .drag, .twoFingerTap, .other:
+            return nil
+        }
+    }
+}
+
+/// "While the keyboard is up, the view follows the remote pointer."
+enum VNCPointerFollow {
+    /// Why the canvas asks.
+    enum Trigger: Sendable, CaseIterable {
+        /// The cursor's position changed.
+        case pointerMoved
+        /// The keyboard came up, or the canvas changed size.
+        case viewportChanged
+    }
+
+    /// Whether the canvas moves its content to show the pointer.
+    ///
+    /// In Touch mode a change of the cursor's position is never followed:
+    /// every position the app sends is under a finger, so following it would
+    /// move the content under that finger, which moves the pointer again,
+    /// and a tap near an edge would shift the picture under the second tap
+    /// of a double click. There the view follows only when the visible part
+    /// changes while the keyboard is up.
+    static func follows(_ trigger: Trigger, zoomed: Bool, controlEnabled: Bool, touchMode: Bool,
+                        keyboardUp: Bool, userMovingCanvas: Bool) -> Bool {
+        guard zoomed, controlEnabled, !userMovingCanvas else { return false }
+        switch trigger {
+        case .pointerMoved: return !touchMode
+        case .viewportChanged: return keyboardUp || !touchMode
+        }
+    }
+
+    /// The content offset that brings `point` (in the scroll view's content
+    /// coordinates, zoom applied) at least `margin` inside the visible part,
+    /// moving no further than needed and never beyond the content. Nil when
+    /// it already is inside.
+    static func offset(toShow point: CGPoint, from offset: CGPoint, viewport: CGSize, content: CGSize,
+                       margin: CGFloat = 48) -> CGPoint? {
+        let inset = min(margin, viewport.width / 4, viewport.height / 4)
+        var next = offset
+        if point.x < offset.x + inset { next.x = point.x - inset }
+        if point.x > offset.x + viewport.width - inset { next.x = point.x - viewport.width + inset }
+        if point.y < offset.y + inset { next.y = point.y - inset }
+        if point.y > offset.y + viewport.height - inset { next.y = point.y - viewport.height + inset }
+        next.x = min(max(next.x, 0), max(0, content.width - viewport.width))
+        next.y = min(max(next.y, 0), max(0, content.height - viewport.height))
+        return next == offset ? nil : next
+    }
+}

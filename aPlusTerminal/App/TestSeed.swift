@@ -21,6 +21,11 @@ enum TestSeed {
         /// can seed a PC-style monitor. Omitted = the Mac login, also for a
         /// monitor an earlier run seeded with another one.
         let auth: VNCAuthMethod?
+        /// VNC seeds only: the monitor's pointer mode ("trackpad" or
+        /// "touch"). Omitted = the default for how the monitor signs in
+        /// (Trackpad for the Mac login, Touch otherwise), also for a monitor
+        /// an earlier run left in another one.
+        let pointer: VNCPointerMode?
     }
 
     /// VNC live QA: seed a monitor server (credentials via env, Keychain-
@@ -38,6 +43,7 @@ enum TestSeed {
                       kind: .vncMonitor)
         server.vncAuthMethod = seed.auth ?? .ard
         server.vncQuality = seed.quality
+        server.vncPointerMode = seed.pointer
         // The credential is read from a file inside this app's own container,
         // not from the environment. `xcodebuild` echoes every build setting it
         // is given into the build log — command-line AND xcconfig alike
