@@ -43,6 +43,23 @@ final class CopyRectTests: DecoderTestCase {
         XCTAssertEqual(run.updatesEnded, 2)
     }
 
+    func testTheWorkedExampleInTheOtherTwoFormats() throws {
+        // The same picture and the same copy with the PIXELs of 16 and of
+        // 32 bits: red, green, blue, white, black and yellow.
+        let pictures: [(RFBPixelFormat, String)] = [
+            (.bits16, "00 f8  e0 07  1f 00  ff ff   00 00  e0 ff  1f 00  00 f8"),
+            (.bits32, "00 00 ff 00  00 ff 00 00  ff 00 00 00  ff ff ff 00   00 00 00 00  00 ff ff 00  ff 00 00 00  00 00 ff 00"),
+        ]
+        let red: UInt32 = 0xffff_0000, green: UInt32 = 0xff00_ff00, blue: UInt32 = 0xff00_00ff
+        let black: UInt32 = 0xff00_0000, yellow: UInt32 = 0xffff_ff00
+        for (format, picture) in pictures {
+            let paint = hex("00 00 00 01  00 00 00 00 00 04 00 02 00 00 00 00") + hex(picture)
+            let copyRect = hex("00 00 00 01  00 01 00 00 00 03 00 01  00 00 00 01  00 00 00 00")
+            let run = try XCTUnwrap(assertDecodes(paint + copyRect, width: 4, height: 2, format: format))
+            XCTAssertEqual(run.canvas.pixels(), [red, red, green, blue, black, yellow, blue, red], "\(format.bitsPerPixel) bits")
+        }
+    }
+
     // MARK: Overlap in every direction
 
     func testACopyThatOverlapsItsSourceInEveryDirection() {
