@@ -71,6 +71,21 @@
 //     upstream's compressionLevelN case is RFB level N - 1). The app's
 //     per-monitor Quality setting picks them (SDK/Connection/Settings.swift,
 //     SDK/Connection/VNCConnection.swift).
+//   * A lock on the send queue: Queue (Extensions/Queue.swift) is a class
+//     with a lock, where upstream has a struct around an array with none,
+//     and VNCConnection.clientToServerMessageQueue is a `let`
+//     (SDK/Connection/VNCConnection.swift). The app adds key and pointer
+//     events on the main thread (keyDown, keyUp and the mouse calls) while
+//     the send task removes them (VNCConnection+Send.swift), and the
+//     handshake empties the queue once from its own task
+//     (VNCConnection+Handshake.swift): unsynchronised access to one array,
+//     which the thread sanitizer reports as a Swift access race. With live
+//     key and pointer input that overlap lasts for as long as a finger
+//     moves, a key repeats or text is typed. The queue's five members keep
+//     their names and meanings, so its four call sites are unchanged. The
+//     lock is NSLock on Apple platforms and the kit's own Spinlock
+//     elsewhere, as in VNCFramebufferMallocAllocator. The app's
+//     RoyalVNCSendQueueTests pin it.
 // Non-manifest trims: Design/, Bindings/, android scripts (no code targets).
 
 import PackageDescription
