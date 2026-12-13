@@ -6,6 +6,17 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `RemoteCore`: `RemoteKeyboard`, the keyboard layer, with
+  `RemoteKeyboard.Configuration`. It turns text, key bar taps, sticky
+  modifiers, shortcuts and physical keys (a hardware keyboard, or keys an app
+  draws) into key events with real timing: a character is sent the way a US
+  keyboard sends it, with Shift made to agree with it; Caps Lock is applied
+  and never sent; a held key repeats as an up and a down (a setting); text of
+  several characters is typed literally and at a pace; armed and locked
+  modifiers, a click under an armed modifier, and releasing everything. A
+  value with no clock: every call takes the time, and `nextDeadline` says
+  when to call `advance(to:)`. `docs/keyboard.md` gives its rules. Rule 5 of
+  `CLAUDE.md` now names the keyboard layer among what is public.
 - `RemoteCore`: the keysym table and the values of a keyboard.
   `RemoteKeysym` gains `insert`, `forwardDelete`, `home`, `end`, `pageUp`,
   `pageDown`, `leftArrow`, `upArrow`, `rightArrow`, `downArrow`, and the

@@ -5,7 +5,7 @@ dependencies beyond Apple's system frameworks. MIT licensed.
 
 | Product | What it is | State |
 |---|---|---|
-| `RemoteCore` | The interface every backend is written against: connection state, input events, keysyms, frame surfaces, statistics. | In use by a+Terminal. |
+| `RemoteCore` | The interface every backend is written against: connection state, input events, keysyms, the keyboard layer, frame surfaces, statistics. | In use by a+Terminal. |
 | `PlusRFB` | Our own RFB (VNC) client. | Placeholder. No code yet. |
 | `PlusARD` | Our own Apple Screen Sharing client. | Placeholder. Not started. |
 
@@ -118,6 +118,25 @@ host, so that no user-interface framework is needed to describe either.
 - `RemoteShortcut`: a key combination sent as one action. `init(_:_:)`,
   `modifiers` and `key`, which is nil for the modifiers alone.
 
+**The keyboard layer**
+
+- `RemoteKeyboard`: turns what a person does on a keyboard into key events
+  for the host, with real timing. A value with no clock and no timer: every
+  call takes the time and returns the `RemoteKeyEvent`s to send, in order.
+  `init(configuration:)` and `configuration`. The sources:
+  `insertText(_:at:)`, `tap(_:at:)`, `keyDown(_:at:)`, `keyUp(_:at:)`,
+  `tapModifier(_:at:)` and `perform(_:at:)`. Around a click:
+  `pointerButtonsWillGoDown(at:)` and `pointerButtonsDidGoUp(at:)`. Time:
+  `nextDeadline` (when to call `advance(to:)` next, or nil) and
+  `advance(to:)`. Letting go: `releaseKeys(from:at:)`, `releaseAll(at:)`,
+  `reset()` and `setConfiguration(_:at:)`. What a key bar shows:
+  `state(of:)`, `isCapsLockOn` and `pendingTextCount`. Its
+  `RemoteKeyboard.Configuration` holds `commandSendsControl`,
+  `repeatsHeldKeys`, `repeatDelay`, `repeatInterval`, `doubleTapWindow`,
+  `textBurst`, `textSlice`, `textInterval` and `maximumTextLength`, and has
+  `init()` for the defaults. `docs/keyboard.md` gives its rules and the
+  reasons for them.
+
 **Frames**
 
 - `RemoteFrameSurface` (protocol): the pixels of the remote screen, 32-bit
@@ -147,8 +166,9 @@ sink the app supplies and no further.
 ## Where the protocol knowledge comes from
 
 `docs/protocol/` holds every protocol fact the code relies on, in our own
-words, each with its source. The rules about which sources may be read are in
-`CLAUDE.md`. They are strict, and they apply to every contributor.
+words, each with its source. `docs/keyboard.md` gives the rules of the
+keyboard layer that rest on them. The rules about which sources may be read
+are in `CLAUDE.md`. They are strict, and they apply to every contributor.
 
 ## Licence
 

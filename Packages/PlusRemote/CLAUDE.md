@@ -85,8 +85,9 @@ host's own names) and says how in its own documents, never in these.
    and the code uses nothing newer than Swift 6.2 and the macOS 26 and
    iOS 26 SDKs, until every CI toolchain that builds it has moved on. A
    newer Xcode on your machine will not warn you.
-5. **Public API is deliberate.** Only the backend interface, input events,
-   frames and statistics are `public`. Everything else is `internal` or
+5. **Public API is deliberate.** Only the backend interface, input events
+   and the keyboard layer that produces them, frames and statistics are
+   `public`. Everything else is `internal` or
    `package`. When the public API changes, the API section of `README.md`
    and `CHANGELOG.md` change in the same commit. That section gives every
    public type a list item of its own, with its members. The script finds a
