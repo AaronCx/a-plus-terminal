@@ -12,8 +12,8 @@
 #      each forbidden source;
 #   3. imports: Apple frameworks and the package's own modules only, each
 #      one on the list below;
-#   4. the public interface: README.md names every public declaration this
-#      script can see;
+#   4. the public interface: the API section of README.md names every public
+#      declaration this script can see;
 #   5. nothing personal or machine-specific in any file;
 #   6. nothing in the tree that a host repository would ignore or reject.
 #
@@ -109,30 +109,70 @@ while IFS= read -r line; do
     report "$line, which is not on the allowed list (Apple frameworks and this package's own modules only)."
 done <<<"$bad_imports"
 
-# 4. The public interface is deliberate: README.md names every public
-#    declaration found here, so a new one cannot arrive unannounced. Found:
-#    types, type aliases, functions, variables and constants declared at the
-#    top level of a file, and types and type aliases nested in a type or an
-#    extension. Not found: a public member (a property, a method, an
-#    initializer) added to a type that is already public, and an operator.
-#    Those are for the reviewer to see.
+# 4. The public interface is deliberate: the API section of README.md (the
+#    text from the "## API" heading to the next heading of that level) names
+#    every public declaration found here, so a new one cannot arrive
+#    unannounced. Found:
+#      - a type, a type alias, a function, a variable or a constant declared
+#        at the top level of a file. Its name must start a list item of its
+#        own ("- `Name` ..."): a name the section holds for another reason,
+#        as a member of some type, does not count;
+#      - a type or a type alias nested in a type or an extension. Its name
+#        must stand in backticks, on its own or after its outer type's name
+#        and a dot.
+#    Refused, because no line pattern could check what they add: a public
+#    extension of a type that Sources/ does not declare, and `public` or
+#    `open` at the end of a line with its declaration on the next.
+#    Not found: a public member (a property, a method, an initializer) added
+#    to a type that is already public, a member made public inside a plain
+#    extension of a type from elsewhere, and an operator. Those are for the
+#    reviewer to see.
 if [[ -f README.md ]]; then
+    api=$(awk '/^## API([[:space:]]|$)/ { inside = 1; next } inside && /^## / { inside = 0 } inside' README.md)
     attributes='(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*'
     top_level="^${attributes}(public|open)[[:space:]]+((final|indirect|nonisolated)[[:space:]]+)*(class|struct|enum|protocol|actor|typealias|func|var|let)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*"
     nested="^[[:space:]]+${attributes}(public|open)[[:space:]]+((final|indirect)[[:space:]]+)*(class|struct|enum|protocol|actor|typealias)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*"
-    missing=$(printf '%s\n' "$sources" | while IFS= read -r file; do
-        if [[ -z "$file" ]]; then continue; fi
-        { grep -oE "$top_level" "$file" || true; grep -oE "$nested" "$file" || true; } | awk '{ print $NF }'
-    done | LC_ALL=C sort -u | while IFS= read -r name; do
-        # "public class func name": the word after "class" is not a type.
-        if [[ -z "$name" || "$name" == func || "$name" == var || "$name" == let || "$name" == subscript ]]; then continue; fi
-        # In backticks, on its own or after its outer type's name and a dot.
-        grep -qE -- "[\`.]$name([^A-Za-z0-9_]|\$)" README.md || echo "$name"
-    done)
-    while IFS= read -r name; do
-        if [[ -z "$name" ]]; then continue; fi
-        report "README.md's API section does not mention the public declaration \`$name\`."
+    # The last word of every match of a pattern in Sources/, once each.
+    last_words() {  # last_words <extended regex>
+        printf '%s\n' "$sources" | while IFS= read -r file; do
+            if [[ -z "$file" ]]; then continue; fi
+            { grep -oE "$1" "$file" || true; } | awk '{ print $NF }'
+        done | LC_ALL=C sort -u
+    }
+    missing=$(
+        last_words "$top_level" | while IFS= read -r name; do
+            # "public class func name": the word after "class" is not a type.
+            if [[ -z "$name" || "$name" == func || "$name" == var || "$name" == let || "$name" == subscript ]]; then continue; fi
+            grep -qE -- "^[[:space:]]*[-*][[:space:]]+\`$name([^A-Za-z0-9_]|\$)" <<<"$api" \
+                || echo "has no list item that starts with the public declaration \`$name\` (\"- \`$name\` ...\")."
+        done
+        last_words "$nested" | while IFS= read -r name; do
+            if [[ -z "$name" || "$name" == func || "$name" == var || "$name" == let || "$name" == subscript ]]; then continue; fi
+            grep -qE -- "[\`.]$name([^A-Za-z0-9_]|\$)" <<<"$api" \
+                || echo "does not mention the public declaration \`$name\`."
+        done
+    )
+    while IFS= read -r line; do
+        if [[ -z "$line" ]]; then continue; fi
+        report "README.md's API section $line"
     done <<<"$missing"
+
+    own_types=$(last_words '(^|[[:space:]])(class|struct|enum|protocol|actor|typealias)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*')
+    unreadable=$(printf '%s\n' "$sources" | while IFS= read -r file; do
+        if [[ -z "$file" ]]; then continue; fi
+        { grep -nE "^[[:space:]]*${attributes}(public|open)[[:space:]]+extension[[:space:]]+[A-Za-z_]" "$file" || true; } | while IFS= read -r hit; do
+            extended=$(printf '%s\n' "${hit#*:}" | sed -E 's/^.*extension[[:space:]]+([A-Za-z_][A-Za-z0-9_]*).*$/\1/')
+            grep -qxF -- "$extended" <<<"$own_types" \
+                || echo "$file:${hit%%:*}: a public extension of \`$extended\`, a type this package does not declare. The README check cannot see what it adds: put the members on a type of the package."
+        done
+        { grep -nE "^[[:space:]]*${attributes}(public|open)([[:space:]]+(final|indirect|nonisolated|static|class|override|mutating))*[[:space:]]*(//.*)?\$" "$file" || true; } | while IFS= read -r hit; do
+            echo "$file:${hit%%:*}: \`public\` or \`open\` ends the line. Write the declaration on the same line, where the README check can read it."
+        done
+    done)
+    while IFS= read -r line; do
+        if [[ -z "$line" ]]; then continue; fi
+        report "$line"
+    done <<<"$unreadable"
 fi
 
 # 5. Nothing personal or machine-specific (CLAUDE.md, "No secrets, no

@@ -88,9 +88,13 @@ host's own names) and says how in its own documents, never in these.
 5. **Public API is deliberate.** Only the backend interface, input events,
    frames and statistics are `public`. Everything else is `internal` or
    `package`. When the public API changes, the API section of `README.md`
-   and `CHANGELOG.md` change in the same commit. The script finds a new
-   public type or top-level declaration that the README does not name; a
-   new public member of an existing type is yours to add to the README.
+   and `CHANGELOG.md` change in the same commit. That section gives every
+   public type a list item of its own, with its members. The script finds a
+   new public type or top-level declaration that has no such item, and a
+   nested type the section does not name. It refuses what it could not
+   check: a public extension of a type from elsewhere, and `public` at the
+   end of a line with its declaration on the next. A new public member of
+   an existing type is yours to add to the README.
 6. **No unsafe flags and no dynamic products** in `Package.swift`.
 7. **Commits that touch this folder touch only this folder**, where
    practical, so its history can be split out cleanly.
