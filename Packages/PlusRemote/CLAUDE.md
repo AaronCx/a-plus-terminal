@@ -104,7 +104,9 @@ host's own names) and says how in its own documents, never in these.
    before they are committed. The script finds private and tailnet
    addresses, home folders and mounted volumes, local host names, and an
    account at a host in an ssh command. It cannot recognise a bare host
-   name, an account name anywhere else, or a password. A Swift member named
+   name, an account name anywhere else, or a password, and in a file that
+   is not text it does not look for a home folder written with a tilde
+   (among compressed bytes that shape turns up by chance). A Swift member named
    `local` or `lan` that is read through a dot looks like a local host name
    to it, and has to be given another name.
 9. **Names that ship.** Everything in a library product is compiled into

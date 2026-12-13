@@ -39,10 +39,12 @@ report() { echo "FAIL: $1"; fail=1; }
 
 # The package's files: tracked or new, never ignored build output. Outside a
 # git checkout (an exported archive) fall back to the file system.
-# core.quotePath=false: git otherwise prints a name that is not ASCII inside
-# quotes with escapes, which names no file, and every check would skip it.
+# -z: git otherwise prints a name inside quotes, with escapes, when it holds a
+# quote, a backslash, a control character or a byte that is not ASCII. That
+# names no file, and every check would skip it. (A name with a line break in
+# it is still not read: it cannot be one line of this list.)
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    files=$(git -c core.quotePath=false ls-files --cached --others --exclude-standard -- . | while IFS= read -r f; do if [[ -f "$f" ]]; then echo "$f"; fi; done)
+    files=$(git ls-files -z --cached --others --exclude-standard -- . | tr '\0' '\n' | while IFS= read -r f; do if [[ -f "$f" ]]; then echo "$f"; fi; done)
 else
     files=$(find . -type f -not -path './.build/*' -not -path './.swiftpm/*' | sed 's|^\./||')
 fi
@@ -216,16 +218,19 @@ fi
 #    personal hosts"). Every file is read, a captured stream included (-a),
 #    and a hit is reported by file and line only, so that the log of a failed
 #    run does not repeat what must not be published. The pattern, part by
-#    part: a home folder (also written with a tilde and an account name); a
+#    part: a home folder (also written with a tilde and an account name: that
+#    form is looked for in text files only, because among compressed bytes
+#    its shape turns up by chance and a capture would fail for nothing); a
 #    mounted volume; a tailnet name; a tailnet address in IPv6; an account at
 #    a host in an ssh, scp or sftp command; a host name that ends in .local,
 #    .lan or .home.arpa; a private or tailnet IPv4 address. The host name
 #    part also matches Swift code that reads a member called `local` or `lan`
 #    through a dot, and the message says so, because it shows no text.
-personal='/Users/|/home/[a-z]|(^|[^A-Za-z0-9_~])~[A-Za-z][A-Za-z0-9._-]*/|/Volumes/|\.ts\.net|[fF][dD]7[aA]:115[cC]:[aA]1[eE]0:|(^|[^A-Za-z0-9_])(ssh|scp|sftp)[[:space:]]+([^[:space:]]+[[:space:]]+)*[A-Za-z0-9._-]+@[A-Za-z0-9-]|[A-Za-z0-9-]+\.(local|lan|home\.arpa)([^A-Za-z0-9_-]|$)|(^|[^0-9.])(10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)'
+personal_tilde='(^|[^A-Za-z0-9_~])~[A-Za-z][A-Za-z0-9._-]*/'
+personal='/Users/|/home/[a-z]|/Volumes/|\.ts\.net|[fF][dD]7[aA]:115[cC]:[aA]1[eE]0:|(^|[^A-Za-z0-9_])(ssh|scp|sftp)[[:space:]]+([^[:space:]]+[[:space:]]+)*[A-Za-z0-9._-]+@[A-Za-z0-9-]|[A-Za-z0-9-]+\.(local|lan|home\.arpa)([^A-Za-z0-9_-]|$)|(^|[^0-9.])(10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)'
 personal_hits=$(printf '%s\n' "$files" | while IFS= read -r file; do
     if [[ -z "$file" || "$file" == "scripts/check-package.sh" ]]; then continue; fi
-    { grep -naE "$personal" "$file" || true; } | cut -d: -f1 | while IFS= read -r number; do echo "$file:$number"; done
+    { grep -naE "$personal" "$file" || true; grep -nIE "$personal_tilde" "$file" || true; } | cut -d: -f1 | LC_ALL=C sort -un | while IFS= read -r number; do echo "$file:$number"; done
 done)
 while IFS= read -r line; do
     if [[ -z "$line" ]]; then continue; fi
