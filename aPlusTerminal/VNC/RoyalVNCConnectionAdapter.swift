@@ -358,41 +358,6 @@ final class RoyalVNCConnectionAdapter: NSObject, RemoteDesktopBackend {
     }
 }
 
-/// The "Type on Host" sheet's text and its four keys, as key events.
-///
-/// The sheet sends a whole string at once, so there is no real key timing to
-/// carry: every key is a down followed at once by its up. Which characters
-/// are typed, and as which keysym, is still RoyalVNC's own rule
-/// (`VNCKeyCode.keyCodesFrom(characters:)`: no Shift for a capital, a line
-/// break types nothing), so the sheet types exactly what it typed before.
-/// That is why this lives in the RoyalVNC backend's file. The keys
-/// themselves travel through `RemoteDesktopBackend.key` like any others.
-///
-/// The sheet, `VNCMonitorSession.sendText` and `sendSpecialKey`,
-/// `VNCSpecialKey` and this type go together when the remote keyboard
-/// replaces them.
-enum VNCComposeText {
-    static func keysyms(for text: String) -> [RemoteKeysym] {
-        VNCKeyCode.keyCodesFrom(characters: text).map { RemoteKeysym($0.rawValue) }
-    }
-
-    /// Types `text`: each key down, then up, in order.
-    @MainActor
-    static func typeText(_ text: String, on backend: any RemoteDesktopBackend) {
-        for keysym in keysyms(for: text) {
-            backend.key(keysym, down: true)
-            backend.key(keysym, down: false)
-        }
-    }
-
-    /// Presses and releases one of the sheet's four keys.
-    @MainActor
-    static func pressKey(_ key: VNCSpecialKey, on backend: any RemoteDesktopBackend) {
-        backend.key(key.keysym, down: true)
-        backend.key(key.keysym, down: false)
-    }
-}
-
 // RoyalVNCKit delivers these on its own background queues; every body hops
 // to the main actor before touching the session. The framebuffer callbacks
 // feed the renderer in place, on the SDK's thread (it is lock-guarded).

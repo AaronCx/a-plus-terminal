@@ -159,7 +159,7 @@ struct VNCMonitorEditView: View {
     private var footerText: String {
         switch authMethod {
         case .ard:
-            return "Sign in with the Mac's user account — ARD authentication lands straight on the desktop instead of a login screen. If the Mac's screen is locked you'll see its lock screen: enable Control in the monitor and use the keyboard button to type the login password, just like sitting at the Mac. The password is stored in this device's Keychain."
+            return "Sign in with the Mac's user account — ARD authentication lands straight on the desktop instead of a login screen. If the Mac's screen is locked you'll see its lock screen: enable Control in the monitor, tap the keyboard button and type the login password, just like sitting at the Mac. The password is stored in this device's Keychain."
         case .vncPassword:
             return "Classic VNC authentication uses only the first 8 characters of the password. On modern macOS it usually lands on a login screen — prefer macOS (ARD)."
         case .none:

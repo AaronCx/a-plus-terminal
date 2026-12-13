@@ -38,6 +38,7 @@ final class MonitorInputUITests: XCTestCase {
     private var qualityItem: XCUIElement { app.buttons["monitor.pill.quality"].firstMatch }
     private var canvas: XCUIElement { app.descendants(matching: .any)["monitor.canvas"].firstMatch }
     private var window: CGRect { app.windows.firstMatch.frame }
+    private var keyBar: MonitorKeyBar { MonitorKeyBar(app: app) }
 
     /// Launches and waits for the recording monitor to be open and connected.
     private func launchMonitor(file: StaticString = #filePath, line: UInt = #line) {
@@ -70,6 +71,66 @@ final class MonitorInputUITests: XCTestCase {
             usleep(100_000)
         }
         return pill.value as? String == state
+    }
+
+    /// Waits until the probe says the keys' focus is `focus`.
+    private func waitForFocus(_ focus: String, timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if log().focus == focus { return true }
+            usleep(100_000)
+        }
+        return log().focus == focus
+    }
+
+    /// Waits until the log has `count` words, and returns it.
+    private func logWith(words count: Int, timeout: TimeInterval = 5) -> MonitorInputLog {
+        let deadline = Date().addingTimeInterval(timeout)
+        var latest = log()
+        while latest.words.count < count, Date() < deadline {
+            usleep(100_000)
+            latest = log()
+        }
+        return latest
+    }
+
+    /// An element's frame once it has stopped moving: the keyboard and its
+    /// bar slide in, and the canvas follows them.
+    private func settledFrame(of element: XCUIElement) -> CGRect {
+        var frame = element.frame
+        for _ in 0..<15 {
+            usleep(200_000)
+            let next = element.frame
+            if next == frame { return next }
+            frame = next
+        }
+        return frame
+    }
+
+    /// Turns the simulator and waits until `turned` says the app followed.
+    private func turn(to orientation: UIDeviceOrientation, until turned: () -> Bool) -> Bool {
+        XCUIDevice.shared.orientation = orientation
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if turned() { return true }
+            usleep(250_000)
+        }
+        return turned()
+    }
+
+    /// Every window's frame, for a failure message.
+    private var windowFrames: [CGRect] {
+        app.windows.allElementsBoundByIndex.map(\.frame)
+    }
+
+    /// Control on, and the system keyboard up with the key bar.
+    private func raiseKeyboard(file: StaticString = #filePath, line: UInt = #line) {
+        pointerItem.tap()
+        XCTAssertTrue(keyboardItem.waitForExistence(timeout: 2), "Control did not come on", file: file, line: line)
+        keyboardItem.tap()
+        XCTAssertTrue(keyBar.bar.waitForExistence(timeout: 5), "no key bar", file: file, line: line)
+        XCTAssertTrue(waitForFocus("systemKeyboard"), "the keys' focus is \(log().focus ?? "nil")", file: file, line: line)
+        _ = settledFrame(of: keyBar.bar)
     }
 
     private enum Quarter { case topTrailing, bottomLeading }
@@ -226,5 +287,284 @@ final class MonitorInputUITests: XCTestCase {
         waitForExpectations(timeout: 5)
         XCTAssertTrue(app.navigationBars["Terminal"].firstMatch.exists, "not back on the session list")
         XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    /// U2. The keyboard item raises the system keyboard with the key bar,
+    /// the canvas ends at the bar's top edge, and the bar's hide key puts it
+    /// all away again.
+    func testTheKeyboardComesUpWithItsBarAndTheCanvasEndsAboveIt() throws {
+        launchMonitor()
+        XCTAssertEqual(log().focus, "none", "view-only: no key view has the keys")
+
+        pointerItem.tap()
+        XCTAssertTrue(keyboardItem.waitForExistence(timeout: 2))
+        XCTAssertTrue(waitForFocus("hardwareKeys"), "Control on: the view for hardware keys, got \(log().focus ?? "nil")")
+        XCTAssertEqual(keyboardItem.label, "Show Keyboard")
+        XCTAssertFalse(keyBar.bar.exists, "no bar before the keyboard is asked for")
+        XCTAssertEqual(app.keyboards.count, 0, "Control alone raised a keyboard")
+
+        keyboardItem.tap()
+        XCTAssertTrue(keyBar.bar.waitForExistence(timeout: 5), "no key bar")
+        XCTAssertTrue(waitForFocus("systemKeyboard"), "the keys' focus is \(log().focus ?? "nil")")
+        XCTAssertEqual(keyboardItem.label, "Hide Keyboard")
+        // With a hardware keyboard connected to the simulator there is no
+        // software keyboard and the bar is alone at the bottom: the canvas
+        // ends at the bar's top edge either way.
+        let bar = settledFrame(of: keyBar.bar)
+        let canvasFrame = settledFrame(of: canvas)
+        print("U2: software keyboard \(keyBar.softwareKeyboardShown ? "shown" : "not shown: the bar is alone"), bar \(bar)")
+        XCTAssertEqual(canvasFrame.minY, window.minY, accuracy: 0.5)
+        XCTAssertEqual(canvasFrame.maxY, bar.minY, accuracy: 0.5, "the canvas \(canvasFrame) does not end at the bar \(bar)")
+        XCTAssertEqual(bar.width, window.width, accuracy: 0.5)
+        XCTAssertTrue(window.contains(pill.frame), "the pill left the screen: \(pill.frame)")
+        XCTAssertLessThanOrEqual(pill.frame.maxY, bar.minY, "the pill is behind the bar")
+
+        // The bar's own hide key, on the last page of its strip.
+        let hide = keyBar.key("hideKeyboard")
+        keyBar.bringIntoView(hide)
+        XCTAssertTrue(window.contains(hide.frame), "Hide Keyboard never came into view: \(hide.frame)")
+        hide.tap()
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: keyBar.bar)
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(waitForFocus("hardwareKeys"), "hardware keys still go to the host, got \(log().focus ?? "nil")")
+        XCTAssertEqual(keyboardItem.label, "Show Keyboard")
+        let after = settledFrame(of: canvas)
+        XCTAssertEqual(after.height, window.height, accuracy: 0.5, "the canvas is the window again: \(after)")
+        XCTAssertEqual(log().words, [], "raising and hiding the keyboard sent input")
+    }
+
+    /// U3. Text from the keyboard, the delete key, an armed and a locked
+    /// modifier, keys of the bar's fixed row and of its pages, and secure
+    /// typing all reach the host as keys.
+    func testTheKeyboardAndTheBarTypeIntoTheHost() throws {
+        launchMonitor()
+        raiseKeyboard()
+        let bar = keyBar
+
+        // Text: what was typed, whichever way the simulator delivers it.
+        app.typeText("Hi!")
+        var seen = logWith(words: 10)
+        XCTAssertEqual(seen.typedText, "Hi!", "\(seen.words)")
+        XCTAssertEqual(seen.keysLeftDown, [], "\(seen.words)")
+        // The capital and the exclamation mark under a Shift of their own.
+        XCTAssertEqual(seen.words, ["K+ffe1", "K+48", "K-48", "K-ffe1", "K+69", "K-69", "K+ffe1", "K+21", "K-21",
+                                    "K-ffe1"])
+
+        // The delete key is BackSpace.
+        app.typeText(XCUIKeyboardKey.delete.rawValue)
+        seen = logWith(words: 12)
+        XCTAssertEqual(Array(seen.words.dropFirst(10)), ["K+ff08", "K-ff08"])
+
+        // One tap arms Shift for the next key.
+        let shift = bar.key("shift")
+        XCTAssertEqual(shift.value as? String, "off")
+        shift.tap()
+        XCTAssertEqual(shift.value as? String, "on for the next key")
+        XCTAssertEqual(log().words.count, 12, "an armed modifier is not sent until it is used")
+        app.typeText("a")
+        seen = logWith(words: 16)
+        XCTAssertEqual(Array(seen.words.dropFirst(12)), ["K+ffe1", "K+41", "K-41", "K-ffe1"], "an A under the armed Shift")
+        XCTAssertEqual(shift.value as? String, "off", "used up by one key")
+
+        // Two taps lock Command: it is down on the host until the next tap.
+        let command = bar.key("command")
+        XCTAssertTrue(bar.lock(command), "Command did not lock: \(String(describing: command.value))")
+        seen = logWith(words: 17)
+        XCTAssertEqual(command.value as? String, "locked")
+        XCTAssertEqual(Array(seen.words.dropFirst(16)), ["K+ffeb"])
+        XCTAssertEqual(seen.keysLeftDown, [0xFFEB])
+        command.tap()
+        seen = logWith(words: 18)
+        XCTAssertEqual(command.value as? String, "off")
+        XCTAssertEqual(Array(seen.words.dropFirst(17)), ["K-ffeb"])
+
+        // The strip's second page: F5.
+        bar.pageStrip()
+        let f5 = bar.key("f5")
+        XCTAssertTrue(window.contains(f5.frame), "the strip did not page to the function keys: \(f5.frame)")
+        f5.tap()
+        // The fixed row: esc, and an arrow, which is a key with a real down and up.
+        bar.key("esc").tap()
+        bar.key("left").tap()
+        seen = logWith(words: 24)
+        XCTAssertEqual(Array(seen.words.dropFirst(18)), ["K+ffc2", "K-ffc2", "K+ff1b", "K-ff1b", "K+ff51", "K-ff51"])
+
+        // Secure typing, on the last page: on for this sitting of the
+        // keyboard, every key still arrives, and off again.
+        let secure = bar.key("secureTyping")
+        bar.bringIntoView(secure)
+        XCTAssertEqual(secure.value as? String, "off")
+        secure.tap()
+        XCTAssertEqual(secure.value as? String, "on")
+        XCTAssertTrue(bar.bar.exists, "the bar went away with secure typing")
+        XCTAssertEqual(log().focus, "systemKeyboard")
+        app.typeText("x")
+        seen = logWith(words: 26)
+        XCTAssertEqual(Array(seen.words.dropFirst(24)), ["K+78", "K-78"])
+        secure.tap()
+        XCTAssertEqual(secure.value as? String, "off")
+
+        seen = log()
+        XCTAssertEqual(seen.typedText, "Hi!Ax")
+        XCTAssertEqual(seen.keysLeftDown, [])
+        XCTAssertEqual(seen.words.count, 26, "something else was sent: \(seen.words)")
+    }
+
+    /// U4. An armed Command goes down before one click on the canvas and
+    /// comes up after it.
+    func testAnArmedCommandWrapsOneClick() throws {
+        launchMonitor()
+        raiseKeyboard()
+        let command = keyBar.key("command")
+        command.tap()
+        XCTAssertEqual(command.value as? String, "on for the next key")
+        XCTAssertEqual(log().words, [], "nothing is sent for a modifier that is only armed")
+
+        // A tap on the canvas's centre: above the bar, and on the remote
+        // picture, which is centred in the canvas.
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let seen = logWith(words: 5)
+        XCTAssertEqual(seen.words.count, 5, "\(seen.words)")
+        guard seen.words.count == 5 else { return }
+        // The move, Command down, the press, the release, Command up.
+        XCTAssertEqual(seen.words[1], "K+ffeb", "\(seen.words)")
+        XCTAssertEqual(seen.words[4], "K-ffeb", "\(seen.words)")
+        XCTAssertEqual(seen.pointers.map(\.buttons), [0, 1, 0], "\(seen.words)")
+        XCTAssertTrue(seen.words[0].hasPrefix("P") && seen.words[2].hasPrefix("P") && seen.words[3].hasPrefix("P"),
+                      "\(seen.words)")
+        XCTAssertEqual(Set(seen.pointers.map { "\($0.x),\($0.y)" }).count, 1, "one click, at one place: \(seen.words)")
+        XCTAssertEqual(command.value as? String, "off", "used up by the click")
+        XCTAssertEqual(seen.keysLeftDown, [])
+    }
+
+    private static let fixedKeys = ["esc", "tab", "control", "option", "command", "shift", "left", "down", "up", "right"]
+
+    /// U8, upright. Two rows: the paged strip, and under it the ten fixed
+    /// keys on the keyboard's own ten columns. The canvas ends above the bar.
+    func testTheBarHasTwoRowsOnTheKeyboardsColumnsInPortrait() throws {
+        launchMonitor()
+        raiseKeyboard()
+        let bar = keyBar
+        let frame = settledFrame(of: bar.bar)
+        let keys = Self.fixedKeys.map { bar.key($0).frame }
+        if bar.softwareKeyboardShown {
+            XCTAssertEqual(frame.height, 94, accuracy: 0.5, "two rows above the keyboard: \(frame)")
+        } else {
+            // Alone at the bottom: taller by the home indicator's inset.
+            XCTAssertEqual(frame.maxY, window.maxY, accuracy: 0.5, "\(frame)")
+            XCTAssertGreaterThan(frame.height, 94)
+            XCTAssertLessThanOrEqual(frame.height, 94 + 40)
+        }
+        // The fixed row is the lower one, and its keys are the keyboard's
+        // ten columns: equal widths, side by side, across the bar.
+        for key in keys {
+            XCTAssertEqual(key.width, keys[0].width, accuracy: 0.5, "\(keys)")
+            XCTAssertEqual(key.maxY, frame.minY + 89, accuracy: 0.5, "\(keys)")
+        }
+        for (left, right) in zip(keys, keys.dropFirst()) {
+            XCTAssertEqual(left.maxX, right.minX, accuracy: 0.5, "\(keys)")
+        }
+        // Across the bar, a few points in from each side like the keyboard's
+        // own keys.
+        XCTAssertEqual(keys[9].maxX, frame.maxX - (keys[0].minX - frame.minX), accuracy: 0.5, "\(keys)")
+        XCTAssertLessThan(keys[0].minX - frame.minX, 8, "\(keys)")
+        XCTAssertLessThan(bar.shortcut("copy").frame.maxY, keys[0].minY + 0.5, "the strip is the upper row")
+        XCTAssertEqual(settledFrame(of: canvas).maxY, frame.minY, accuracy: 0.5)
+    }
+
+    /// U8, turned. One row in landscape: the fixed keys, then the strip.
+    /// The canvas ends above the bar, and the keyboard survives the turn.
+    func testTheBarHasOneRowInLandscape() throws {
+        // Whatever happens below, the next test starts upright.
+        addTeardownBlock {
+            XCUIDevice.shared.orientation = .portrait
+        }
+        launchMonitor()
+        raiseKeyboard()
+        let bar = keyBar
+
+        // A simulator can stop turning apps altogether until it is
+        // restarted (seen once on iOS 26.5, after the app had crashed while
+        // a system permission prompt was up). That fails here too, and the
+        // message says what was on screen.
+        XCTAssertTrue(turn(to: .landscapeLeft) { self.app.frame.width > self.app.frame.height },
+                      "the app did not turn: app \(app.frame), bar \(bar.bar.frame), windows \(windowFrames)")
+        let screen = app.frame
+        var frame = settledFrame(of: bar.bar)
+        let keys = Self.fixedKeys.map { bar.key($0).frame }
+        if bar.softwareKeyboardShown {
+            XCTAssertEqual(frame.height, 52, accuracy: 0.5, "one row above the keyboard: \(frame)")
+        } else {
+            XCTAssertEqual(frame.maxY, screen.maxY, accuracy: 0.5, "\(frame)")
+            XCTAssertGreaterThan(frame.height, 52)
+            XCTAssertLessThanOrEqual(frame.height, 52 + 40)
+        }
+        XCTAssertEqual(frame.width, screen.width, accuracy: 0.5, "the bar runs edge to edge: \(frame)")
+        for key in keys {
+            XCTAssertEqual(key.width, 44, accuracy: 0.5, "\(keys)")
+            XCTAssertEqual(key.maxY, frame.minY + 50, accuracy: 0.5, "\(keys)")
+        }
+        // Inside the side insets, and the strip follows the fixed keys in
+        // the same row.
+        XCTAssertGreaterThan(keys[0].minX, 0, "the first key is under the Dynamic Island's side: \(keys[0])")
+        let copy = bar.shortcut("copy").frame
+        XCTAssertGreaterThanOrEqual(copy.minX, keys[9].maxX - 0.5, "\(copy)")
+        XCTAssertEqual(copy.midY, keys[9].midY, accuracy: 0.5, "one row: \(copy) beside \(keys[9])")
+        let canvasFrame = settledFrame(of: canvas)
+        XCTAssertEqual(canvasFrame.maxY, frame.minY, accuracy: 0.5, "the canvas \(canvasFrame) does not end at the bar \(frame)")
+        XCTAssertEqual(canvasFrame.width, screen.width, accuracy: 0.5)
+
+        // And upright again: two rows.
+        XCTAssertTrue(turn(to: .portrait) { self.app.frame.height > self.app.frame.width },
+                      "the app did not turn back: app \(app.frame), bar \(bar.bar.frame), windows \(windowFrames)")
+        frame = settledFrame(of: bar.bar)
+        XCTAssertEqual(bar.key("esc").frame.maxY, frame.minY + 89, accuracy: 0.5, "two rows again")
+        XCTAssertEqual(settledFrame(of: canvas).maxY, frame.minY, accuracy: 0.5)
+        XCTAssertEqual(log().focus, "systemKeyboard", "the keyboard survives a rotation")
+    }
+
+    /// U9. iPhone Duo laptop pose (the fold seam): the deck's keyboard button
+    /// raises the live keyboard, nothing of the old compose sheet is left,
+    /// and putting the keyboard away gives the trackpad back.
+    func testTheLaptopDecksKeyboardButtonRaisesTheLiveKeyboard() throws {
+        app.launchEnvironment["APLUSTERMINAL_TEST_DUO_FOLD"] = "laptop"
+        launchMonitor()
+        let turnOn = app.buttons["monitorInfo.enableControl"].firstMatch
+        XCTAssertTrue(turnOn.waitForExistence(timeout: 5), "no laptop deck: is the fold seam on?")
+        turnOn.tap()
+        let trackpad = app.descendants(matching: .any)["monitorTrackpad"].firstMatch
+        XCTAssertTrue(trackpad.waitForExistence(timeout: 5), "Control on shows the trackpad below the fold")
+        let deckKeyboard = app.buttons["monitorTrackpad.keyboard"].firstMatch
+        XCTAssertTrue(deckKeyboard.exists)
+        XCTAssertEqual(deckKeyboard.label, "Open Keyboard")
+        XCTAssertTrue(waitForFocus("hardwareKeys"))
+
+        deckKeyboard.tap()
+        XCTAssertTrue(waitForFocus("systemKeyboard"), "the deck's button did not raise the keyboard: \(log().focus ?? "nil")")
+        XCTAssertTrue(keyBar.bar.waitForExistence(timeout: 5), "no key bar")
+        // Nothing of the compose sheet: no sheet, no field, no "Type on …".
+        let typeOn = NSPredicate(format: "label CONTAINS[c] %@", "Type on")
+        XCTAssertEqual(app.staticTexts.matching(typeOn).count, 0)
+        XCTAssertEqual(app.buttons.matching(typeOn).count, 0)
+        XCTAssertFalse(app.textFields.firstMatch.exists)
+        XCTAssertFalse(app.secureTextFields.firstMatch.exists)
+        // The bar is not on the remote picture: the canvas ends above it.
+        let bar = settledFrame(of: keyBar.bar)
+        XCTAssertLessThanOrEqual(canvas.frame.maxY, bar.minY + 0.5, "the bar \(bar) sits on the canvas \(canvas.frame)")
+        // Keys go to the host.
+        app.typeText("a")
+        XCTAssertEqual(logWith(words: 2).words, ["K+61", "K-61"])
+
+        // The keyboard covers the deck while it is up, its button included:
+        // the pill's keyboard item puts it away.
+        XCTAssertEqual(keyboardItem.label, "Hide Keyboard")
+        keyboardItem.tap()
+        XCTAssertTrue(waitForFocus("hardwareKeys"))
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: keyBar.bar)
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(trackpad.exists, "the trackpad is back")
+        XCTAssertTrue(deckKeyboard.isHittable, "and its keyboard button with it")
     }
 }

@@ -815,10 +815,7 @@ final class VNCControlModeTests: XCTestCase {
     func testInputIsDroppedUntilControlEnabled() {
         let session = makeConnectedSession()
         session.sendTap(at: CGPoint(x: 10, y: 10))
-        session.sendText("hi")
-        session.sendSpecialKey(.return)
         XCTAssertTrue(factory.latest.pointerEvents.isEmpty, "view-only by default — nothing forwarded")
-        XCTAssertTrue(factory.latest.keyEvents.isEmpty)
     }
 
     func testTapForwardsMoveDownUpAndTracksCursor() {
@@ -837,17 +834,6 @@ final class VNCControlModeTests: XCTestCase {
         session.sendPointer(.move, at: CGPoint(x: 5000, y: -20))
         XCTAssertEqual(factory.latest.pointerEvents.last?.x, 1919)
         XCTAssertEqual(factory.latest.pointerEvents.last?.y, 0)
-    }
-
-    func testKeyboardForwardsWhenEnabled() {
-        let session = makeConnectedSession()
-        session.setControlEnabled(true)
-        session.sendText("hunter") // lastgate-ignore (test fixture)
-        session.sendSpecialKey(.return)
-        let typed: [UInt32] = Array("hunter".utf8).flatMap { [UInt32($0), UInt32($0)] } + [0xFF0D, 0xFF0D] // lastgate-ignore (test fixture)
-        XCTAssertEqual(factory.latest.keyEvents.map(\.keysym.rawValue), typed,
-                       "each character's key, down then up, then Return")
-        XCTAssertEqual(factory.latest.keyEvents.map(\.down), (0..<7).flatMap { _ in [true, false] })
     }
 
     // MARK: Live keys (the remote keyboard) ride the same gate

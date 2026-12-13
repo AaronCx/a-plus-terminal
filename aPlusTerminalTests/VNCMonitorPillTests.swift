@@ -306,10 +306,13 @@ final class DebugRecordingBackendTests: XCTestCase {
         backend.scroll(x: 3, y: 4, dx: -2, dy: 0)
         XCTAssertEqual(log.words, ["K+ffe1", "K+48", "K-48", "K-ffe1", "P640,400,1", "P640,400,0", "P1,2,5",
                                    "S640,400,0,1", "S3,4,-2,0"])
-        XCTAssertEqual(MonitorInputProbe.value(pillResting: false, connections: 1, words: ["K+ffe1", "K-ffe1"]),
-                       "pill=visible connections=1 | K+ffe1 K-ffe1")
-        XCTAssertEqual(MonitorInputProbe.value(pillResting: true, connections: 2, words: []),
-                       "pill=resting connections=2 | ")
+        XCTAssertEqual(MonitorInputProbe.value(pillResting: false, focus: .systemKeyboard, connections: 1,
+                                               words: ["K+ffe1", "K-ffe1"]),
+                       "pill=visible focus=systemKeyboard connections=1 | K+ffe1 K-ffe1")
+        XCTAssertEqual(MonitorInputProbe.value(pillResting: true, focus: .none, connections: 2, words: []),
+                       "pill=resting focus=none connections=2 | ")
+        XCTAssertEqual(MonitorInputProbe.value(pillResting: true, focus: .hardwareKeys, connections: 2, words: []),
+                       "pill=resting focus=hardwareKeys connections=2 | ")
     }
 
     func testTheLogKeepsTheNewestFourHundredWords() {

@@ -198,52 +198,6 @@ final class RemoteBackendEquivalenceTests: XCTestCase {
         }
     }
 
-    // MARK: Keys
-
-    /// The old path: `sendText` and `sendSpecialKey`
-    /// (RoyalVNCConnectionAdapter.swift:275-292).
-    private func legacyType(_ text: String, on connection: VNCConnection) {
-        for key in VNCKeyCode.keyCodesFrom(characters: text) {
-            connection.keyDown(key)
-            connection.keyUp(key)
-        }
-    }
-
-    private func legacyPress(_ key: VNCSpecialKey, on connection: VNCConnection) {
-        let code: VNCKeyCode
-        switch key {
-        case .return: code = .return
-        case .escape: code = .escape
-        case .tab: code = .tab
-        case .delete: code = .delete
-        }
-        connection.keyDown(code)
-        connection.keyUp(code)
-    }
-
-    func testTextAndTheFourKeysQueueTheSameBytesAsBefore() {
-        let texts = [
-            "hello", "Hello, World!", "a\tb", "one\ntwo\r\nthree", "\u{7F}\u{1B}\u{0}", "na\u{EF}ve caf\u{E9}",
-            "\u{17C}\u{F3}\u{142}\u{107}", "\u{65E5}\u{672C}\u{8A9E}", "\u{1F642}",
-            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "e\u{301}", "\u{20AC}5 \u{B1} 2 \u{D7} 3", "\u{FF}\u{100}",
-            "\u{2028}", "",
-        ]
-        for text in texts {
-            let old = makeSDKConnection()
-            legacyType(text, on: old)
-            let adapter = makeAdapter()
-            VNCComposeText.typeText(text, on: adapter)
-            XCTAssertEqual(queuedBytes(adapter.connection), queuedBytes(old), text.debugDescription)
-        }
-        for key in [VNCSpecialKey.return, .escape, .tab, .delete] {
-            let old = makeSDKConnection()
-            legacyPress(key, on: old)
-            let adapter = makeAdapter()
-            VNCComposeText.pressKey(key, on: adapter)
-            XCTAssertEqual(queuedBytes(adapter.connection), queuedBytes(old), "\(key)")
-        }
-    }
-
     // MARK: Errors
 
     /// The old `VNCErrorMapper` (VNCMonitorSession.swift:113-128).
