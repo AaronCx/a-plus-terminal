@@ -24,7 +24,24 @@ extension TestSeed {
     /// then makes real connections.
     @MainActor static var recordingBackendFactory: ((Server) -> any RemoteDesktopBackend)? {
         guard recordsMonitorInput else { return nil }
+        listenForDrops()
         return { _ in DebugRecordingBackend(log: monitorInputLog) }
+    }
+
+    /// The Darwin notification that cuts the recording backend's connection,
+    /// as a network does: a UI test posts it from its own process, also
+    /// while a menu is open and no touch could reach the app.
+    static let monitorDropNotification = "com.aaroncx.aplusterminal.test.monitor-drop"
+
+    @MainActor private static func listenForDrops() {
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), nil,
+            { _, _, _, _, _ in
+                // Delivered on the run loop that registered: the main one.
+                MainActor.assumeIsolated { DebugRecordingBackend.latest?.drop() }
+            },
+            monitorDropNotification as CFString, nil, .deliverImmediately
+        )
     }
 }
 
@@ -73,10 +90,15 @@ enum MonitorKeyTrace {
 /// A `RemoteDesktopBackend` that opens no socket and draws nothing. It
 /// reports connecting, connected and a 1280 by 800 framebuffer on the next
 /// turn of the main actor, and writes every key, pointer event and wheel
-/// step it is given to the log.
+/// step it is given to the log. A connection after the first of a log takes
+/// `reconnectTime` to come up, as a real one does, so that the Monitor is
+/// seen while it reconnects.
 @MainActor
 final class DebugRecordingBackend: RemoteDesktopBackend {
     static let framebufferSize = CGSize(width: 1280, height: 800)
+    static let reconnectTime: TimeInterval = 2
+    /// The one that was started last, for `TestSeed.monitorDropNotification`.
+    static private(set) weak var latest: DebugRecordingBackend?
 
     weak var delegate: (any RemoteDesktopBackendDelegate)?
     let capabilities: RemoteBackendCapabilities = []
@@ -92,8 +114,11 @@ final class DebugRecordingBackend: RemoteDesktopBackend {
 
     func connect() {
         isUp = true
+        Self.latest = self
         log.connectionStarted()
+        let wait = log.connections > 1 ? Self.reconnectTime : 0
         Task { @MainActor [weak self] in
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
             guard let self, self.isUp else { return }
             self.delegate?.backend(self, didChangeState: .connecting)
             self.delegate?.backend(self, didChangeState: .connected)
@@ -110,6 +135,14 @@ final class DebugRecordingBackend: RemoteDesktopBackend {
             guard let self else { return }
             self.delegate?.backend(self, didChangeState: .disconnected(nil))
         }
+    }
+
+    /// The connection is gone, and nobody asked for it.
+    func drop() {
+        guard isUp else { return }
+        isUp = false
+        delegate?.backend(self, didChangeState: .disconnected(
+            RemoteBackendError(.connection, message: "The test cut the connection.")))
     }
 
     func key(_ keysym: RemoteKeysym, down: Bool) {
@@ -135,6 +168,10 @@ struct MonitorInputProbe: View {
     /// Which key view has the keys: `none`, `hardwareKeys` or
     /// `systemKeyboard`.
     var focus: MonitorKeyFocus
+    /// How often the pill went from resting to fully visible. It rests again
+    /// after three seconds, so a test that asks "did this wake it?" by the
+    /// pill's state alone is a race.
+    @State private var wakes = 0
 
     var body: some View {
         let log = TestSeed.monitorInputLog
@@ -144,12 +181,16 @@ struct MonitorInputProbe: View {
             .accessibilityElement()
             .accessibilityIdentifier("monitor.inputLog")
             .accessibilityLabel("Monitor input log")
-            .accessibilityValue(Self.value(pillResting: pillResting, focus: focus, connections: log.connections,
-                                           words: log.words))
+            .accessibilityValue(Self.value(pillResting: pillResting, wakes: wakes, focus: focus,
+                                           connections: log.connections, words: log.words))
+            .onChange(of: pillResting) { _, resting in
+                if !resting { wakes += 1 }
+            }
     }
 
-    static func value(pillResting: Bool, focus: MonitorKeyFocus, connections: Int, words: [String]) -> String {
-        "pill=\(pillResting ? "resting" : "visible") focus=\(focus) connections=\(connections) | "
+    static func value(pillResting: Bool, wakes: Int, focus: MonitorKeyFocus, connections: Int,
+                      words: [String]) -> String {
+        "pill=\(pillResting ? "resting" : "visible") wakes=\(wakes) focus=\(focus) connections=\(connections) | "
             + words.joined(separator: " ")
     }
 }

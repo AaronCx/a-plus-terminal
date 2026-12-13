@@ -42,6 +42,9 @@ struct MonitorInputLog: Equatable {
     /// "visible" or "resting".
     var pill: String? { fields["pill"] }
 
+    /// How often the pill woke from its rest since the Monitor appeared.
+    var wakes: Int? { fields["wakes"].flatMap { Int($0) } }
+
     /// Which key view has the keys: "none", "hardwareKeys" (the view that
     /// takes hardware keys and raises no keyboard) or "systemKeyboard".
     var focus: String? { fields["focus"] }
@@ -169,6 +172,10 @@ struct MonitorKeyBar {
     /// `spotlight`, `appSwitcher`, `quit`, `missionControl`, `screenshot`,
     /// `altTab`, `altF4`, `start`, `ctrlAltDel`.
     func shortcut(_ name: String) -> XCUIElement { app.buttons["monitor.shortcut.\(name)"].firstMatch }
+
+    /// The page of the strip that the dots show and how many there are, as
+    /// VoiceOver says it: "3 of 7".
+    var page: String? { app.descendants(matching: .any)["monitor.keybar.page"].firstMatch.value as? String }
 
     /// Whether the system's own keyboard is on screen under the bar. With a
     /// hardware keyboard connected to the simulator it is not, and the bar

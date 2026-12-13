@@ -77,6 +77,34 @@ final class RemoteKeyBarTests: XCTestCase {
         }
     }
 
+    /// A rotation changes the width of a page: the strip goes to the page
+    /// that shows the first key that was in view, so the user's place is
+    /// kept and the dots say the page that is shown.
+    func testARotationKeepsTheKeysThatWereInView() {
+        let portrait = RemoteBarLayout(width: 402), landscape = RemoteBarLayout(width: 750)
+        for pc in [false, true] {
+            let groups = RemoteBarKeys.groups(pc: pc)
+            // Shortcuts, the function keys, the navigation keys, the
+            // keyboard's own controls: each starts a page either way.
+            XCTAssertEqual((0..<4).map { landscape.page(showing: $0, of: portrait, in: groups) }, [0, 2, 4, 6])
+            XCTAssertEqual((0..<7).map { portrait.page(showing: $0, of: landscape, in: groups) }, [0, 0, 1, 1, 2, 2, 3])
+            for width: CGFloat in [616, 667, 750, 852, 951] {
+                let other = RemoteBarLayout(width: width)
+                for (index, page) in portrait.pages(of: groups).enumerated() {
+                    let target = other.page(showing: index, of: portrait, in: groups)
+                    XCTAssertTrue(other.pages(of: groups)[target].contains(page[0]), "\(width), page \(index)")
+                }
+                for (index, page) in other.pages(of: groups).enumerated() {
+                    let target = portrait.page(showing: index, of: other, in: groups)
+                    XCTAssertTrue(portrait.pages(of: groups)[target].contains(page[0]), "\(width), page \(index)")
+                }
+            }
+            // A page that does not exist: the first one.
+            XCTAssertEqual(portrait.page(showing: -1, of: landscape, in: groups), 0)
+            XCTAssertEqual(portrait.page(showing: 99, of: landscape, in: groups), 0)
+        }
+    }
+
     // MARK: - The keys
 
     private func faces(_ keys: [RemoteBarKey]) -> [String] {

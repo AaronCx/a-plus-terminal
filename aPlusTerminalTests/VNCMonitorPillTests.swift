@@ -254,10 +254,38 @@ final class VNCMonitorPillTests: XCTestCase {
     }
 
     func testRestingIsAGhostAndNeverInvisible() {
-        XCTAssertEqual(VNCPillRest.opacity(resting: false, increasedContrast: false), 1)
-        XCTAssertEqual(VNCPillRest.opacity(resting: false, increasedContrast: true), 1)
-        XCTAssertEqual(VNCPillRest.opacity(resting: true, increasedContrast: false), 0.35)
-        XCTAssertEqual(VNCPillRest.opacity(resting: true, increasedContrast: true), 0.6)
+        XCTAssertEqual(VNCPillLook.of(resting: false, increasedContrast: false), .awake)
+        XCTAssertEqual(VNCPillLook.of(resting: false, increasedContrast: true), .awake)
+        XCTAssertEqual(VNCPillLook.awake, VNCPillLook(symbols: 1, material: 1, shade: 0))
+        let ghost = VNCPillLook.of(resting: true, increasedContrast: false)
+        let strong = VNCPillLook.of(resting: true, increasedContrast: true)
+        XCTAssertLessThan(ghost.symbols, 0.75, "it fades")
+        XCTAssertLessThan(ghost.shade, 0.75, "and the remote screen shows through")
+        XCTAssertGreaterThan(strong.symbols, ghost.symbols)
+        XCTAssertGreaterThan(strong.shade, ghost.shade)
+        // The material would fade to light grey over a white page.
+        XCTAssertEqual(ghost.material, 0)
+        XCTAssertEqual(strong.material, 0)
+    }
+
+    /// The resting pill is the only way out of the Monitor, over whatever the
+    /// remote screen shows: its symbols stay at least three to one apart from
+    /// the pill under them (WCAG's least for a control), over white, black
+    /// and everything between, and more with Increase Contrast.
+    func testTheRestingPillCanBeReadOverEveryBackground() {
+        func luminance(_ value: Double) -> Double {
+            value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        for (increased, least) in [(false, 3.0), (true, 4.5)] {
+            let look = VNCPillLook.of(resting: true, increasedContrast: increased)
+            for step in 0...20 {
+                let background = Double(step) / 20
+                let pill = background * (1 - look.shade)
+                let symbol = pill + (1 - pill) * look.symbols
+                let contrast = (luminance(symbol) + 0.05) / (luminance(pill) + 0.05)
+                XCTAssertGreaterThanOrEqual(contrast, least, "over \(background), Increase Contrast \(increased)")
+            }
+        }
     }
 }
 
@@ -308,6 +336,34 @@ final class DebugRecordingBackendTests: XCTestCase {
         XCTAssertEqual(owner.states.count, 3, "one end per connection")
     }
 
+    /// A UI test cuts the connection: the owner hears of an error, once, and
+    /// the session's quiet reconnect takes a moment, as a real one does.
+    func testACutConnectionIsReportedAndTheNextOneTakesAMoment() async {
+        let log = DebugMonitorInputLog()
+        let backend = DebugRecordingBackend(log: log)
+        let owner = Owner()
+        backend.delegate = owner
+        backend.connect()
+        XCTAssertTrue(DebugRecordingBackend.latest === backend)
+        await settle { owner.states.count == 2 }
+        backend.drop()
+        backend.drop()
+        XCTAssertEqual(owner.states.count, 3)
+        guard case .disconnected(let error?) = owner.states.last else { return XCTFail("\(owner.states)") }
+        XCTAssertEqual(error.category, .connection)
+
+        let next = DebugRecordingBackend(log: log)
+        let nextOwner = Owner()
+        next.delegate = nextOwner
+        next.connect()
+        XCTAssertEqual(log.connections, 2)
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertEqual(nextOwner.states, [], "not on the next turn")
+        try? await Task.sleep(for: .seconds(DebugRecordingBackend.reconnectTime))
+        await settle { nextOwner.states.count == 2 }
+        XCTAssertEqual(nextOwner.states, [.connecting, .connected])
+    }
+
     func testAnOwnerThatStoppedListeningHearsNothing() async {
         let backend = DebugRecordingBackend(log: DebugMonitorInputLog())
         let owner = Owner()
@@ -333,13 +389,14 @@ final class DebugRecordingBackendTests: XCTestCase {
         backend.scroll(x: 3, y: 4, dx: -2, dy: 0)
         XCTAssertEqual(log.words, ["K+ffe1", "K+48", "K-48", "K-ffe1", "P640,400,1", "P640,400,0", "P1,2,5",
                                    "S640,400,0,1", "S3,4,-2,0"])
-        XCTAssertEqual(MonitorInputProbe.value(pillResting: false, focus: .systemKeyboard, connections: 1,
+        XCTAssertEqual(MonitorInputProbe.value(pillResting: false, wakes: 0, focus: .systemKeyboard, connections: 1,
                                                words: ["K+ffe1", "K-ffe1"]),
-                       "pill=visible focus=systemKeyboard connections=1 | K+ffe1 K-ffe1")
-        XCTAssertEqual(MonitorInputProbe.value(pillResting: true, focus: .none, connections: 2, words: []),
-                       "pill=resting focus=none connections=2 | ")
-        XCTAssertEqual(MonitorInputProbe.value(pillResting: true, focus: .hardwareKeys, connections: 2, words: []),
-                       "pill=resting focus=hardwareKeys connections=2 | ")
+                       "pill=visible wakes=0 focus=systemKeyboard connections=1 | K+ffe1 K-ffe1")
+        XCTAssertEqual(MonitorInputProbe.value(pillResting: true, wakes: 3, focus: .none, connections: 2, words: []),
+                       "pill=resting wakes=3 focus=none connections=2 | ")
+        XCTAssertEqual(MonitorInputProbe.value(pillResting: true, wakes: 3, focus: .hardwareKeys, connections: 2,
+                                               words: []),
+                       "pill=resting wakes=3 focus=hardwareKeys connections=2 | ")
     }
 
     func testTheLogKeepsTheNewestFourHundredWords() {
