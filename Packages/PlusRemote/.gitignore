@@ -1,0 +1,13 @@
+# SwiftPM and Xcode working folders
+.build/
+.swiftpm/
+DerivedData/
+*.xcresult
+xcuserdata/
+
+# This package has no dependencies, so it has no lockfile. Xcode can write a
+# copy of a host app's lockfile here; it is never ours and never committed.
+/Package.resolved
+
+# macOS
+.DS_Store
