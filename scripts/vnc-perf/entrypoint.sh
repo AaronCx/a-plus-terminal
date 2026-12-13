@@ -1,12 +1,21 @@
 #!/bin/bash
 # Container entrypoint (runs INSIDE the image; start it with serve.sh, not by
 # hand). Starts Xtigervnc, which is the X server and the VNC server in one
-# process, then the workload as its only X client. The container exits when
+# process, then one program as its only X client: the workload (role `perf`,
+# the default) or the key recorder (role `keys`). The container exits when
 # either of them exits, so a crash shows up as a stopped container.
 set -euo pipefail
 
 geometry="${VNC_GEOMETRY:-1920x1080}"
 frame_rate="${VNC_FRAME_RATE:-60}"
+role="${VNC_ROLE:-perf}"
+
+# The one X client of this role, and the name a VNC client is shown.
+case "$role" in
+  perf) client=/opt/vnc-perf/workload.py;    desktop="aplus-vnc-perf $geometry" ;;
+  keys) client=/opt/vnc-perf/keyrecorder.py; desktop="aplus-vnc-keys $geometry" ;;
+  *) echo "entrypoint: unknown VNC_ROLE '$role' (want perf or keys)" >&2; exit 2 ;;
+esac
 
 # -SecurityTypes None   no password: the port is published on loopback only
 # -AlwaysShared         a second client never kicks the first one out
@@ -34,7 +43,7 @@ Xtigervnc :1 \
   -CompareFB 1 \
   -UseBlacklist=0 \
   -AcceptSetDesktopSize=0 \
-  -desktop "aplus-vnc-perf $geometry" \
+  -desktop "$desktop" \
   -nolisten tcp \
   -Log '*:stderr:30' &
 xpid=$!
@@ -46,7 +55,7 @@ for _ in $(seq 1 100); do
 done
 [ -S /tmp/.X11-unix/X1 ] || { echo "entrypoint: X socket never appeared" >&2; exit 1; }
 
-DISPLAY=:1 python3 -u /opt/vnc-perf/workload.py &
+DISPLAY=:1 python3 -u "$client" &
 wpid=$!
 
 # First one to exit takes the container down with it. The status is taken with

@@ -9,6 +9,11 @@ desktop, a console session or a credential.
 It is a stand-in. Read [What it does not tell you](#what-it-does-not-tell-you)
 before quoting a number from it.
 
+The same server has a second role for the remote keyboard's live tests: with
+`--role keys` it runs a key recorder in place of the animation. See
+[Key recorder role](#key-recorder-role). Everything else in this file is
+about the default role, `perf`.
+
 ## Commands
 
 Docker has to be running. Nothing else is installed on the host.
@@ -32,11 +37,14 @@ scripts/vnc-perf/serve.sh stop --all            # every instance this script mad
 | `--name NAME` | `aplus-vnc-perf` | Container name; one per instance. |
 | `--frame-rate HZ` | `60` | TigerVNC's frame clock (`-FrameRate`). See [Frame clock](#frame-clock-60-or-120). |
 | `--netem '<args>'` | off | `tc netem` arguments for the container's `eth0`. An empty or blank value means off. See [Emulated link](#emulated-link). |
+| `--role perf\|keys` | `perf` | What the server shows: the animation, or the key recorder. See [Key recorder role](#key-recorder-role). |
+| `--control-port N` | `--port` plus 1000 | Role `keys` only: the key recorder's control port on `127.0.0.1`. |
 
 What `start` does:
 
 - Builds the image `aplus-vnc-perf:latest` if it is missing or if `Dockerfile`,
-  `entrypoint.sh` or `workload.py` changed since it was built.
+  `entrypoint.sh`, `workload.py` or `keyrecorder.py` changed since it was
+  built. Both roles run from the one image.
 - Runs the container detached with the RFB port published on `127.0.0.1` only,
   and checks afterwards that Docker really bound it there.
 - Returns once the port answers with an RFB banner (`RFB 003.008`) and the
@@ -246,6 +254,116 @@ What it shapes, and what it does not:
   client's requests, and the frame rate falls further than the delay alone
   explains (9 frames per second in the drag phase in the check above).
 
+## Key recorder role
+
+`--role keys` starts the same server with `keyrecorder.py` as its only X
+client, in place of the workload. It is for the remote keyboard: a test sends
+key and pointer events through a VNC client and then asks the recorder what an
+X program on the host received. Nothing in CI starts it.
+
+```sh
+scripts/vnc-perf/serve.sh start --role keys --name aplus-vnc-keys --port 5902 --geometry 1280x800
+scripts/vnc-perf/serve.sh stop --name aplus-vnc-keys
+```
+
+Give it a `--name` and a `--port` of its own, as above: with the defaults it
+would replace a running `perf` instance.
+
+The recorder opens one full-screen window (plain dark grey: that is the whole
+picture a client sees), takes the keyboard focus, and records every key press
+and release, every button press and release and every pointer motion. It is
+our own program against the X library that the image already has; nothing is
+installed for it. `start` returns once the RFB banner is there, the log says
+`keyrecorder: running` and the control port answers.
+
+### Control port
+
+A second port, published on `127.0.0.1` only and checked like the first:
+`--control-port N`, by default the VNC port plus 1000 (6902 above). Inside the
+container it is 5999.
+
+One command per connection. Send one line, then read until the recorder
+closes the connection. Every line of a reply is one JSON object, and the last
+one has `"ok"`: `true`, or `false` with an `"error"`.
+
+```
+$ printf 'STATE\n' | nc 127.0.0.1 6902
+{"ok":true,"keys_down":[],"key_names":[],"pointer":{"x":640,"y":400,"buttons":[]},"mask":0,"lock":false,"indicators":0,"layout":null,"size":[1280,800],"events":0,"dropped":0}
+```
+
+| Command | Does | Reply |
+|---|---|---|
+| `RESET` | Empties the record. | `{"ok":true,"reset":N}`, N being how many entries it forgot. |
+| `MARK <text>` | Puts a marker into the record, so that a test can tell its steps apart. | `{"ok":true,"n":N}`, the marker's number. |
+| `DUMP` | Returns the record so far. | One object per entry, oldest first, then `{"ok":true,"count":N,"dropped":D}`. |
+| `STATE` | Asks the X server what is down now. | One object; its fields are below. |
+| `LAYOUT <name>` | Gives the X server another keyboard layout, with `setxkbmap`. The name must be `us`, `de`, `fr` or `gb`. | `{"ok":true,"layout":"de"}` |
+
+Anything else is answered with `"ok":false`: an unknown command, an argument
+where none belongs, a layout off the list, a line longer than 4096 bytes. A
+client that sends no whole line within five seconds is dropped.
+
+An entry of the record:
+
+| Field | In | Meaning |
+|---|---|---|
+| `n` | every entry | Its number, from 1 after a `RESET`. |
+| `ev` | every entry | `KeyPress`, `KeyRelease`, `ButtonPress`, `ButtonRelease`, `Motion` or `Mark`. |
+| `time` | events | The X server's time stamp, in milliseconds. |
+| `x`, `y` | events | Where the pointer was, in screen pixels. |
+| `state` | events | The modifier and button bits just before the event. |
+| `keycode` | key events | The server's key code. |
+| `keysym`, `name`, `text` | key events | What an X program makes of the event: the keysym (a string such as `"0xffe1"`), the X library's name for it (`Shift_L`), and the text the key types. |
+| `map` | key events | The keysyms the server's key map holds for that key code, read when the event was. |
+| `button` | button events | 1 left, 2 middle, 3 right, 4 and 5 the wheel up and down, 6 and 7 the wheel left and right. |
+| `text` | `Mark` | The marker's text. |
+
+`STATE` answers with `keys_down` (the key codes the server holds as pressed),
+`key_names` (the first keysym of each, by name), `pointer` (`x`, `y` and the
+`buttons` that are down, of 1 to 5), `mask` (the modifier and button bits as
+the server reports them), `lock` (the Lock bit of `mask`, which is Caps Lock
+on this server), `indicators` (the keyboard's indicator bits; bit 0 followed
+Caps Lock in every check), `layout` (the last `LAYOUT`, or `null` for the
+server's own default), `size`, `events` (entries in the record) and `dropped`.
+The record keeps the newest 200,000 entries.
+
+Bits of `state` and `mask`, as this server was seen to set them: Shift 1,
+Lock 2, Control 4, Alt 8, and buttons 1 to 5 as 256, 512, 1024, 2048 and 4096.
+For any other modifier, press it alone and read which bit appears.
+
+### Using it in a test
+
+- **Wait for what you sent.** Events travel from the VNC client to the server
+  and from the server to the recorder. A command answers with everything the
+  server had delivered by then, which need not yet include what a client
+  wrote a moment ago. The server handles one client's messages in order, so a
+  dependable way is to send a pointer move to a position used for nothing
+  else after the keys, and to poll `DUMP` until that motion is the newest one.
+- **Two layers.** `keycode` and `state` are what the server delivered.
+  `keysym`, `name` and `text` are what an X program makes of it. Assert on
+  the second for "what was typed" and on the first for "nothing made up by
+  the server": this server corrects a client by pressing keys of its own, and
+  those presses are in the record like any other. A capital letter sent with
+  no Shift, for one, arrives behind a `Caps_Lock` press and release that the
+  client never sent, and leaves `lock` set.
+- **Start a fresh instance for each run.** For a keysym its layout lacks, the
+  server adds a key to its key map and keeps it. It has room for about twenty
+  (seen once, with 300 different characters: the first 20 arrived and the
+  rest were dropped). `RESET` empties the record, not the key map.
+- **The key map changes under the recorder.** It follows every change the
+  server announces before it looks the next key up, so the first press of a
+  newly added key has its keysym, name and text like any other.
+- **Send one ordinary key first.** When the very first key event of a freshly
+  started server is a keysym its layout lacks, the key arrives with no keysym
+  at all (`"keysym":"0x0"` and an empty `map`): the server logs that it added
+  a key, and its key map does not hold it. An X program types nothing for
+  it. Any key event before it cures that (a tap of Shift is enough; a button
+  click is not), and so does sending the keysym a second time. Seen in each
+  of seven fresh starts that began with such a key, for a Latin-1 value and
+  for a Unicode keysym alike, and in none of eight that began with an
+  ordinary key.
+- It says nothing about a Mac, about Windows or about a device.
+
 ## What it does not tell you
 
 - **It is not Safari and not a real window drag.** The scroll is a canvas
@@ -301,7 +419,12 @@ What it shapes, and what it does not:
   unprivileged user with every capability dropped, except `NET_ADMIN` when
   `--netem` is used.
 - Keyboard and pointer events from clients are accepted. Nothing in the
-  workload reacts to them.
+  workload reacts to them. The key recorder writes them down and does
+  nothing else with them.
+- The key recorder's control port is as open as the VNC port: anything on
+  this Mac can use it while an instance runs, and nothing off this Mac can.
+  It carries no secret and does five things: empty the record, mark it,
+  return it, report what is down, and pick one of four keyboard layouts.
 
 ## Files
 
@@ -309,8 +432,9 @@ What it shapes, and what it does not:
 |---|---|
 | `serve.sh` | Start, stop, status, logs. The only file to run. |
 | `Dockerfile` | Ubuntu 24.04 with `tigervnc-standalone-server`, `python3-tk`, DejaVu fonts and `iproute2`. |
-| `entrypoint.sh` | Runs inside the container: starts `Xtigervnc`, then the workload. |
-| `workload.py` | The animation and the frame marker. |
+| `entrypoint.sh` | Runs inside the container: starts `Xtigervnc`, then the role's one X client. |
+| `workload.py` | Role `perf`: the animation and the frame marker. |
+| `keyrecorder.py` | Role `keys`: the key recorder and its control port. |
 
 A rebuild leaves the previous image untagged. `docker image prune` removes
 those.
