@@ -103,7 +103,20 @@ host's own names) and says how in its own documents, never in these.
 8. **No secrets and no personal hosts** in tests, captures or documents: no
    host names (a name on a home network ends in `.local` as often as not),
    addresses, account names or passwords. Captured streams are scrubbed
-   before they are committed. The script finds private and tailnet
+   before they are committed.
+   A recorded connection is a file named `.rfbcap`, made with
+   `scripts/rfbcap.swift`, in a folder named `Captures` of a test target, and
+   beside it is a note of the same name ending in `.md`: what was recorded
+   and against what kind of host and version, what the screen showed and that
+   it was generated, whether a login is in the stream, everything that was
+   replaced or cut, how to record it again, and the lines `size:` and
+   `sha256:`. The script refuses a recording without its note, a note whose
+   size or digest is not the file's, a recording above 128 KiB, more than 2
+   MiB of them together, and any other file in such a folder. Nothing can
+   recognise a private pixel: what a recorded screen shows is staged before
+   the recording. A recording is made once and left alone, because git keeps
+   every version of it for good.
+   The script finds private and tailnet
    addresses, home folders and mounted volumes, local host names, and an
    account at a host in an ssh command. It cannot recognise a bare host
    name, an account name anywhere else, or a password, and in a file that
@@ -120,7 +133,7 @@ host's own names) and says how in its own documents, never in these.
 In this folder, needing nothing outside it:
 
 ```sh
-scripts/check-package.sh      # rules 2, 3 (the import list), 4 (the tools version), 5, 6, 8, the layout, the clean-room list
+scripts/check-package.sh      # rules 2, 3 (the import list), 4 (the tools version), 5, 6, 8 and its recordings, the layout, the clean-room list
 swift build && swift test     # rule 3, on macOS
 xcodebuild -scheme PlusRemote-Package -destination 'platform=iOS Simulator,name=<an installed iPhone>' test
 ```

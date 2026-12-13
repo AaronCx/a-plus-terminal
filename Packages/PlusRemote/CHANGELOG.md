@@ -6,6 +6,17 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- Recorded connections to a real server, and the tool that makes them.
+  `scripts/rfbcap.swift` is one file run as a script: a relay on the loopback
+  address that writes down every byte both ways, a scripted client that holds
+  no credential, and commands that check, show, scrub and describe a
+  recording. It shares no code with `PlusRFB` and decodes no pixel. The first
+  five recordings are of TigerVNC 1.13.1: the handshakes of 3.3 and 3.7, and
+  the same 128 by 64 pixels as Raw, Hextile, ZRLE and Raw at 32, 16 and 8
+  bits. The tests play each to the whole client, cut four ways, and every
+  encoding has to give the Raw picture; the fuzz tests change them. Rule 8 of
+  `CLAUDE.md` says what a recording and its note have to be, and
+  `scripts/check-package.sh` checks it.
 - `PlusRFB`: fuzz tests for everything that reads what a host sends: the
   handshake, the framer, each decoder at each pixel format, one ZRLE tile,
   Hextile's lengths, the bounded inflate, pointer shapes, clipboard text, and

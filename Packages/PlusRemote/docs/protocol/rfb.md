@@ -4357,7 +4357,12 @@ over loopback, on 2026-12-12 unless a row says otherwise. Nothing was
 captured to a file. To turn any of these into a committed test, record it
 again with the relay of this package's capture tool (the script in its
 `scripts` folder), and scrub the recording as the package's rule for
-captures says, before it is committed. Section 18.7 is the capture that
+captures says, before it is committed. Five recordings of the test container
+of section 18.2 are in the package since 2026-12-13, in
+`Tests/PlusRFBTests/Captures`: the handshakes of 3.3 and 3.7, and a part of
+the screen as Raw, Hextile, ZRLE and Raw again in each of the three formats
+of section 4.4. Each has a note that says what is in it, and the tests play
+all of them to the client. Section 18.7 is the capture that
 section 1 and the pointer observations of section 5.5 cite. It was made
 another way: its client was written from RFC 6143, and a program of ours at
 the server's end wrote down what arrived.

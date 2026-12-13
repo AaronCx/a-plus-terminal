@@ -28,8 +28,11 @@ xcodebuild -scheme PlusRemote-Package -destination 'platform=iOS Simulator,name=
 ```
 
 `scripts/check-package.sh` checks the package's own rules (no dependencies,
-the allowed imports, this README's API list, no personal hosts). Run it
-before every commit.
+the allowed imports, this README's API list, no personal hosts, the recorded
+connections and their notes). Run it before every commit.
+
+`scripts/rfbcap.swift` records a connection to a VNC server for the tests,
+and checks, scrubs and describes such recordings. Its first lines say how.
 
 Requirements: Swift 6.2 or later, the macOS 26 or iOS 26 SDK or later.
 
