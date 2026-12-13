@@ -350,7 +350,7 @@ modifier ends as that kind of drag; then the keys.
 - **Locked on a bar, or held on a hardware keyboard:** the modifier is
   simply down, and the click goes between its down and its up. The observed
   server delivered such a click carrying the modifier's bit
-  (`docs/protocol/rfb.md`, section 2).
+  (`docs/protocol/rfb.md`, section 5.5).
 - **Armed:** `pointerButtonsWillGoDown(at:)` before the event that presses
   the first button returns the modifier's down, and
   `pointerButtonsDidGoUp(at:)` after the event that releases the last one
@@ -365,9 +365,9 @@ Everything above that concerns a host was seen on one X server
 Super, with a Shift made up or taken up for one key, with a capital outside
 ASCII under a made-up Shift, with a repeat made of ups and downs, and with
 keys held when a connection drops, needs our own observation against such a
-host (`docs/protocol/rfb.md`, section 3). So does whether a Mac puts an
-accent that came as Alt and "e" on the letter after it (section 6, item 5).
-Until then each of those rules is a choice, and is described as one.
+host (`docs/protocol/rfb.md`, sections 15.6 and 18.5). So does whether a Mac
+puts an accent that came as Alt and "e" on the letter after it (section 6,
+item 5). Until then each of those rules is a choice, and is described as one.
 
 A known limit of shortcuts on a layout without Latin letters (section 6,
 item 2): only a letter is replaced. Where such a layout has a punctuation
