@@ -155,6 +155,11 @@ struct APlusTerminalApp: App {
             case .active:
                 sessions.appWillEnterForeground()
                 vncMonitors.appWillEnterForeground()
+            case .inactive:
+                // The application switcher, a call, Control Centre: the
+                // earliest moment to let go of keys and buttons that are
+                // down on a monitor's host. Nothing disconnects.
+                vncMonitors.appWillResignActive()
             default:
                 break
             }

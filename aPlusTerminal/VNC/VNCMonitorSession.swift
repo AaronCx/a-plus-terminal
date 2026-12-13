@@ -128,6 +128,23 @@ enum VNCErrorMapper {
     }
 }
 
+/// The one clock and the one way to wait that a monitor's input uses: the
+/// time every call into the keyboard is stamped with, and the sleep before
+/// its next wake-up (and before the manager closes a connection it has just
+/// sent releases on). Tests pass a clock they set by hand and a sleep they
+/// release themselves.
+struct VNCInputClock {
+    /// Seconds on a clock that does not run backwards.
+    var now: @MainActor () -> TimeInterval
+    /// Returns after that many seconds; throws when its task is cancelled.
+    var sleep: @Sendable (TimeInterval) async throws -> Void
+
+    static let system = VNCInputClock(
+        now: { ProcessInfo.processInfo.systemUptime },
+        sleep: { try await Task.sleep(for: .seconds($0)) }
+    )
+}
+
 /// One VNC monitor of a remote screen. Owns the connection (via
 /// `RemoteDesktopBackend`), the renderer that draws its frames, the client-rendered
 /// cursor state, and the state machine. Opens view-only: every input path
@@ -217,17 +234,18 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// injected position, or server-reported when the host sends PointerPos.
     /// Nil until either source produces one (overlay hidden).
     private(set) var cursorPosition: CGPoint?
-    /// Whether this connection's host has the left button down: a drag (the
-    /// canvas's or the trackpad's) is under way.
-    @ObservationIgnored private var leftButtonHeld = false
+    /// The pointer buttons this connection's host has down. Today that is
+    /// the left button during a drag (the canvas's or the trackpad's) and
+    /// nothing else: a right click is a press and a release in one, and the
+    /// backend releases the wheel itself.
+    @ObservationIgnored private var heldButtons: RemotePointerButtons = []
 
+    /// Off releases everything that is down on the host first: the gates
+    /// below would drop a drag's own release and a held key's own up, and
+    /// the host would keep them down.
     func setControlEnabled(_ enabled: Bool) {
-        if !enabled && leftButtonHeld {
-            // Off in the middle of a drag: the drag's own release would be
-            // dropped by the gate below, leaving the host's button down for
-            // every later move. Release it now, where the pointer is.
-            sendPointer(.leftUp, at: cursorPosition ?? .zero)
-            leftButtonHeld = false
+        if !enabled {
+            releaseAllInput()
         }
         controlEnabled = enabled
     }
@@ -243,12 +261,19 @@ final class VNCMonitorSession: Identifiable, Hashable {
         )
         cursorPosition = clamped
         inputPriorityUntil = Date().addingTimeInterval(0.5)
-        // The backend is told the whole button state with every event. Only
-        // the left button is ever held: a right click is a press and a
-        // release in one, and the backend releases the wheel itself.
-        var held: RemotePointerButtons = leftButtonHeld ? [.left] : []
-        action.send(to: connection, x: Int(clamped.x), y: Int(clamped.y), held: &held)
-        leftButtonHeld = held.contains(.left)
+        // The backend is told the whole button state with every event.
+        let before = heldButtons
+        let presses = action == .leftDown || action == .rightClick
+        // A modifier armed on the key bar goes down before the press it is
+        // for...
+        if before.isEmpty, presses {
+            drive { $0.pointerButtonsWillGoDown(at: $1) }
+        }
+        action.send(to: connection, x: Int(clamped.x), y: Int(clamped.y), held: &heldButtons)
+        // ...and comes up after the last button has.
+        if heldButtons.isEmpty, !before.isEmpty || action == .rightClick {
+            drive { $0.pointerButtonsDidGoUp(at: $1) }
+        }
     }
 
     /// A full tap: move there, press, release.
@@ -256,6 +281,225 @@ final class VNCMonitorSession: Identifiable, Hashable {
         sendPointer(.move, at: point)
         sendPointer(.leftDown, at: point)
         sendPointer(.leftUp, at: point)
+    }
+
+    // MARK: Live keys
+    //
+    // Every source of keys ends in one of these calls. Each is dropped unless
+    // Control is on and the connection is up, before the keyboard is touched,
+    // so the keyboard never records as down a key that was not sent.
+
+    /// The remote keyboard: turns the calls below into key events, keeps the
+    /// record of what is down on the host, repeats held keys and paces text.
+    /// A value with no clock of its own: `drive` stamps every call with
+    /// `inputClock`, and `scheduleWake` calls it back when it asks.
+    @ObservationIgnored private var keyboard: RemoteKeyboard
+    /// The sleep until the keyboard's next deadline (a repeat, the next
+    /// slice of text). At most one.
+    @ObservationIgnored private var wakeTask: Task<Void, Never>?
+    private let inputClock: VNCInputClock
+
+    /// The key bar's modifiers that are armed or locked. A modifier that is
+    /// off has no entry.
+    private(set) var modifierStates: [RemoteModifier: RemoteModifierState] = [:]
+    /// Caps Lock as the hardware keyboard last reported it. It is never sent
+    /// to the host: letters are sent as capitals.
+    private(set) var capsLockOn = false
+    /// Characters accepted by `typeText` and not typed yet.
+    private(set) var pendingTextCount = 0
+
+    /// The keyboard's settings for a saved monitor.
+    static func keyboardConfiguration(for server: Server) -> RemoteKeyboard.Configuration {
+        var configuration = RemoteKeyboard.Configuration()
+        configuration.commandSendsControl = server.effectiveVNCCommandSendsControl
+        // Held keys are repeated by the keyboard for every host, until a
+        // host is seen to repeat them by itself as well.
+        return configuration
+    }
+
+    private var acceptsInput: Bool {
+        controlEnabled && state == .connected && connection != nil
+    }
+
+    /// Every call into the keyboard goes through here: the events it returns
+    /// go to the backend in order, in this turn of the main actor; what the
+    /// key bar observes is refreshed; and the next wake-up is scheduled.
+    private func drive(_ body: (inout RemoteKeyboard, TimeInterval) -> [RemoteKeyEvent]) {
+        let events = body(&keyboard, inputClock.now())
+        if let connection, state == .connected {
+            for event in events {
+                connection.key(event.keysym, down: event.down)
+            }
+        }
+        refreshKeyboardMirrors()
+        scheduleWake()
+    }
+
+    /// Each mirror is assigned only when it changed, so that a key which
+    /// changes none of them redraws nothing.
+    private func refreshKeyboardMirrors() {
+        var states: [RemoteModifier: RemoteModifierState] = [:]
+        for modifier in RemoteModifier.allCases {
+            let state = keyboard.state(of: modifier)
+            if state != .off {
+                states[modifier] = state
+            }
+        }
+        if states != modifierStates {
+            modifierStates = states
+        }
+        if keyboard.isCapsLockOn != capsLockOn {
+            capsLockOn = keyboard.isCapsLockOn
+        }
+        let pending = keyboard.pendingTextCount
+        if pending != pendingTextCount {
+            pendingTextCount = pending
+        }
+    }
+
+    /// One cancellable sleep until the keyboard's next deadline. A task on
+    /// the main actor, which the main run loop serves in every mode, so a
+    /// held key goes on repeating while a finger tracks on the canvas.
+    private func scheduleWake() {
+        wakeTask?.cancel()
+        wakeTask = nil
+        guard let deadline = keyboard.nextDeadline else { return }
+        let delay = max(0, deadline - inputClock.now())
+        let sleep = inputClock.sleep
+        wakeTask = Task { @MainActor [weak self] in
+            guard (try? await sleep(delay)) != nil, !Task.isCancelled else { return }
+            self?.advanceKeyboard()
+        }
+    }
+
+    /// The wake-up: lets the keyboard's time pass (a repeat of a held key,
+    /// the next slice of text). Tests call it with a clock they moved.
+    func advanceKeyboard() {
+        drive { $0.advance(to: $1) }
+    }
+
+    /// Text from the system keyboard or from dictation. One character is a
+    /// key press and takes the key bar's modifiers; more are typed exactly
+    /// as given. False: the text is longer than the keyboard types at all,
+    /// and nothing of it was sent.
+    @discardableResult
+    func typeText(_ text: String) -> Bool {
+        guard acceptsInput else { return true }
+        guard text.count <= keyboard.configuration.maximumTextLength else { return false }
+        drive { $0.insertText(text, at: $1) }
+        return true
+    }
+
+    /// A key of the key bar, or the system keyboard's delete key: pressed
+    /// and released at once.
+    func tapKey(_ key: RemoteKey) {
+        guard acceptsInput else { return }
+        drive { $0.tap(key, at: $1) }
+    }
+
+    /// A physical key went down: a key of a hardware keyboard, or one the
+    /// app draws. It stays down, and repeats, until `keyUp` with its id.
+    func keyDown(_ press: RemoteKeyPress) {
+        guard acceptsInput else { return }
+        drive { $0.keyDown(press, at: $1) }
+    }
+
+    /// A physical key came up, or its press was cancelled. Never gated: an
+    /// up for a key that is not down sends nothing.
+    func keyUp(_ id: RemoteKeyPress.ID) {
+        drive { $0.keyUp(id, at: $1) }
+    }
+
+    /// A tap on a modifier of the key bar: off, armed, locked, off.
+    func tapModifier(_ modifier: RemoteModifier) {
+        guard acceptsInput else { return }
+        drive { $0.tapModifier(modifier, at: $1) }
+    }
+
+    /// A whole key combination, from the key bar's shortcuts or from a key
+    /// command.
+    func perform(_ shortcut: RemoteShortcut) {
+        guard acceptsInput else { return }
+        drive { $0.perform(shortcut, at: $1) }
+    }
+
+    // MARK: Letting go
+
+    /// Releases everything that is down on the host, and forgets what was
+    /// pending (text not typed yet, a repeat, armed and locked modifiers).
+    /// Buttons first, where the pointer is, so a drag made with a modifier
+    /// ends as that kind of drag; then the keys that type; then modifiers.
+    /// True: something was sent, and it needs time to be written before the
+    /// connection may be closed (`VNCMonitorManager.afterReleasingInput`).
+    @discardableResult
+    func releaseAllInput() -> Bool {
+        guard let connection, state == .connected else {
+            forgetInput()
+            return false
+        }
+        var sent = false
+        if !heldButtons.isEmpty {
+            let position = cursorPosition ?? .zero
+            connection.pointer(x: Int(position.x), y: Int(position.y), buttons: [])
+            heldButtons = []
+            sent = true
+        }
+        let events = keyboard.releaseAll(at: inputClock.now())
+        for event in events {
+            connection.key(event.keysym, down: event.down)
+        }
+        refreshKeyboardMirrors()
+        scheduleWake()
+        return sent || !events.isEmpty
+    }
+
+    /// Nothing can be sent (the connection is gone), or nothing is down (a
+    /// new one has just opened).
+    private func forgetInput() {
+        keyboard.reset()
+        heldButtons = []
+        refreshKeyboardMirrors()
+        scheduleWake()
+    }
+
+    /// The hardware keyboard went away: its keys come up. The key bar's
+    /// modifiers and text that is still being typed are not touched.
+    func releaseHardwareKeys() {
+        drive { $0.releaseKeys(from: .hardware, at: $1) }
+    }
+
+    /// The screen changed shape under the fingers (a fold): what a touch
+    /// holds is let go, pointer buttons and keys the app draws. Text that is
+    /// still being typed, locked modifiers and hardware keys are not touched.
+    func releaseTouchInput() {
+        if let connection, state == .connected, !heldButtons.isEmpty {
+            let position = cursorPosition ?? .zero
+            connection.pointer(x: Int(position.x), y: Int(position.y), buttons: [])
+            heldButtons = []
+            // An armed modifier the click was holding down.
+            drive { $0.pointerButtonsDidGoUp(at: $1) }
+        }
+        drive { $0.releaseKeys(from: .drawn, at: $1) }
+    }
+
+    /// The saved monitor changed in its two input settings only (the pointer
+    /// mode, "⌘ sends Ctrl"): take them on the connection that is up. Neither
+    /// is part of the handshake. Whatever is down is released first when one
+    /// of them really changed: a gesture of the old pointer mode must not
+    /// leave a button down, and keys that are down were sent under the old
+    /// mapping. The session's copy of the entry then equals the saved one in
+    /// these two fields, so `VNCMonitorManager.open(server:)` goes on reusing
+    /// this session.
+    func adoptInputSettings(from saved: Server) {
+        guard saved.id == server.id, state != .closed else { return }
+        let modeBefore = server.effectiveVNCPointerMode
+        server.vncPointerMode = saved.vncPointerMode
+        server.vncCommandSendsControl = saved.vncCommandSendsControl
+        let configuration = Self.keyboardConfiguration(for: server)
+        if server.effectiveVNCPointerMode != modeBefore || configuration != keyboard.configuration {
+            releaseAllInput()
+        }
+        drive { $0.setConfiguration(configuration, at: $1) }
     }
 
     func sendText(_ text: String) {
@@ -303,12 +547,15 @@ final class VNCMonitorSession: Identifiable, Hashable {
         server: Server,
         passwords: PasswordStore,
         makeConnection: @escaping (Server) -> any RemoteDesktopBackend,
-        framebufferRenderer: VNCFramebufferRenderer = VNCFramebufferRenderer()
+        framebufferRenderer: VNCFramebufferRenderer = VNCFramebufferRenderer(),
+        inputClock: VNCInputClock = .system
     ) {
         self.server = server
         self.passwords = passwords
         self.makeConnection = makeConnection
         self.framebufferRenderer = framebufferRenderer
+        self.inputClock = inputClock
+        self.keyboard = RemoteKeyboard(configuration: Self.keyboardConfiguration(for: server))
         framebufferRenderer.onSnapshot = { [weak self] image, _ in
             guard let self else { return }
             self.lastFrame = image
@@ -344,8 +591,15 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// with the new settings. A suspended or failed monitor only takes the
     /// entry: its Reconnect or Retry connects with it.
     func reconnect(applying server: Server) {
+        // While the old connection is still up. On RoyalVNC what is queued
+        // in the turn of a disconnect is never written, so whoever needs
+        // these releases to arrive sends them a moment earlier
+        // (`VNCMonitorManager.afterReleasingInput`).
+        releaseAllInput()
         guard server.id == self.server.id, state != .closed else { return }
         self.server = server
+        // The entry may carry another "⌘ sends Ctrl". Nothing is down.
+        _ = keyboard.setConfiguration(Self.keyboardConfiguration(for: server), at: inputClock.now())
         switch state {
         case .connecting, .authenticating, .connected, .reconnecting:
             // A deliberate reconnect earns a fresh quiet-retry budget, as
@@ -363,12 +617,16 @@ final class VNCMonitorSession: Identifiable, Hashable {
     func suspend() {
         // The same set the manager's background path checks for.
         guard state.isActiveConnection else { return }
+        // Best effort, as in `reconnect(applying:)`.
+        releaseAllInput()
         suspending = true
         connection?.disconnect()
         state = .suspended
     }
 
     func close() {
+        // Best effort, as in `reconnect(applying:)`.
+        releaseAllInput()
         state = .closed
         cursorBridge?.stop()
         cursorBridge = nil
@@ -403,8 +661,9 @@ final class VNCMonitorSession: Identifiable, Hashable {
         fresh.statsSink = frameTelemetry
         #endif
         connection = fresh
-        // A new connection starts with no buttons down on the host.
-        leftButtonHeld = false
+        // A new connection starts with nothing down on the host: no button,
+        // no key.
+        forgetInput()
         fresh.delegate = self
         state = newState
         fresh.connect()
@@ -478,6 +737,8 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
     }
 
     private func handleDisconnect(_ error: RemoteBackendError?) {
+        // The connection is gone: there is nobody to send a release to.
+        forgetInput()
         if state == .closed { return }
         if suspending {
             suspending = false
