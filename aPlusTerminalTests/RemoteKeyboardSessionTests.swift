@@ -428,4 +428,33 @@ final class RemoteKeyboardSessionTests: XCTestCase {
         session.sendPointer(.leftUp, at: CGPoint(x: 300, y: 250))
         XCTAssertEqual(factory.latest.take(), "P[]@300,250", "the drag ends by its own release")
     }
+
+    /// A release is input too: a connection closed right after it would lose
+    /// it. Control off sends what a locked modifier's release needs, long
+    /// after the last key.
+    func testAReleaseCountsAsInputThatWasJustSent() {
+        let session = makeConnectedSession()
+        lock(.command, on: session)
+        clock.now += 5
+        XCTAssertFalse(session.sentInputJustNow)
+        _ = factory.latest.take()
+        session.setControlEnabled(false)
+        XCTAssertEqual(factory.latest.take(), "Super_L↑")
+        XCTAssertTrue(session.sentInputJustNow)
+        clock.now += 2 * VNCMonitorManager.releaseDrain
+        XCTAssertFalse(session.sentInputJustNow)
+
+        // With nothing down, nothing is sent.
+        session.setControlEnabled(true)
+        session.setControlEnabled(false)
+        XCTAssertEqual(factory.latest.take(), "")
+        XCTAssertFalse(session.sentInputJustNow)
+
+        // A fold lets a held button go.
+        session.setControlEnabled(true)
+        session.sendPointer(.leftDown, at: CGPoint(x: 10, y: 10))
+        clock.now += 5
+        session.releaseTouchInput()
+        XCTAssertTrue(session.sentInputJustNow)
+    }
 }
