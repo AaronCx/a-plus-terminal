@@ -2244,6 +2244,57 @@ B (18 bytes)  6a 06 0a 82 79 0c 0d 6c 8c 4d 1c 8c 00 00 00 00 ff ff
 
 [scratch check, 2026-12-12]
 
+**A call that writes and fails at once.** `inflate` is handed an address and
+a count for its input, and the same for the room it may write into. The
+header counts a call in which either address is null as an inconsistent
+stream, `Z_STREAM_ERROR`. Our decoder therefore always offers at least one
+byte of room, and when it has no input it still passes a valid address, with
+a count of zero.
+[Apple SDK header, zlib.h, lines 508 to 522 of the iOS 27.2 SDK (zlib
+1.2.12); our choice]
+
+One call can both write bytes and report damage: what it decompressed before
+it met the damage is in the room, and the value it returns is
+`Z_DATA_ERROR`. Given the 23 bytes below all at once, with room to spare,
+`inflate` wrote the 8 bytes of the stored block and returned `Z_DATA_ERROR`
+in that same call, having read 21 of the 23. Given the same bytes one at a
+time, it wrote the same 8 bytes over eight calls that each returned `Z_OK`,
+and returned `Z_DATA_ERROR` when it was given the twenty-first byte, the
+`07`. Given all of them with 3 bytes of room at a time, it wrote 3, 3 and 2
+bytes in three calls and reported the damage with the third. A further call
+after the damage, with no input, returned `Z_DATA_ERROR` again and wrote
+nothing.
+[scratch check, 2026-12-13, the zlib 1.2.12 of macOS 27.2]
+
+What our decoder makes of that: it looks at what a call wrote before it
+looks at what the call returned. A rectangle's decompressed bytes go to the
+tile reader, to the last one, before damage or the end of the stream is
+reported. Which failure a bad rectangle ends in then depends on its bytes
+alone, and never on the pieces in which the connection happened to deliver
+them: of a tile that breaks a rule of section 7.6 and damage that comes
+after it in the stream, it is the tile that is reported. After the first
+error of a stream the decoder asks zlib for nothing more. It keeps the error
+itself and reports it for whatever comes later, and does not rely on zlib to
+repeat it.
+[our choice]
+
+```
+78 01                     zlib header
+00 08 00 f7 ff            stored block of 8 bytes
+01 80 80 80               tile 1: solid, mid grey
+11 00 00 00               tile 2: subencoding 17
+00 00 00 ff ff            the flush
+07 ff ff                  no block begins like this: damage
+```
+
+Taken as the compressed data of the first ZRLE rectangle of a connection,
+128 wide and 1 high in the 32-bit format, so two tiles of 64 by 1, these 23
+bytes must be refused for the subencoding of tile 2, with tile 1 drawn,
+however they are cut. Without tile 2, as the 19 bytes
+`78 01  00 04 00 fb ff  01 80 80 80  00 00 00 ff ff  07 ff ff`, the same
+rectangle must be refused for damaged data: tile 2 never arrives.
+[scratch check, 2026-12-13]
+
 ### 7.8 TRLE (15), RRE and CoRRE
 
 TRLE is the same tile format without zlib and with tiles of 16 by 16. It
@@ -4373,6 +4424,7 @@ DesktopSize or ExtendedDesktopSize caused by a real change of size.
 | Whether Core Image reads the fourth byte of a BGRA surface as alpha (2026-12-13) | it does: a pixel stored with 0 there came out fully see-through, with 128 half blended, with 255 as stored (section 4.4) |
 | A type 30 exchange, both ends, with ordinary big-integer arithmetic, a library MD5 and a library AES (2026-12-13) | section 15.3 |
 | Our Montgomery exponentiation against a reference `pow`, 128 cases from 64 to 4,096 bits, built with and without optimisation (2026-12-13) | all agree |
+| What the system's `inflate` does with good data followed by damage: the 23 bytes of section 7.7 given at once, a byte at a time, and with 3 bytes of room (2026-12-13, zlib 1.2.12 of macOS 27.2) | the same 8 bytes come out each way, and the call that meets the damage can be the one that writes them: section 7.7 |
 | The longest valid form of a ZRLE tile, for every tile size and CPIXEL size, and the rectangle limit of section 7.7 against the most its tiles can decompress to, for every rectangle up to 400 by 400 (2026-12-13) | section 7.6: the larger of two figures; the limit is never below it, by at least 525 bytes |
 | Whether a slice of a received piece of bytes keeps the whole piece alive: 2,000 pieces of 256 KiB, one byte of each kept (2026-12-13) | it does: 503 MiB stayed in memory for 2,000 kept bytes. With each piece counted at its whole size and reading stopped at 8 MiB, the same input stayed within 8.25 MiB (section 19, row 24) |
 
@@ -4567,7 +4619,7 @@ None was taken from another project.
 | 7.3 | CopyRect with overlapping source and destination |
 | 7.4 | Hextile, 70 by 2, five tiles, in the three formats; six inputs to survive |
 | 7.6 | Seven ZRLE tiles, one per kind; the raw tile in three more formats; eight run lengths; eleven tiles to refuse |
-| 7.7 | Two ZRLE rectangles on one zlib stream, with hand-written stored blocks and as real deflate output; four inputs to refuse |
+| 7.7 | Two ZRLE rectangles on one zlib stream, with hand-written stored blocks and as real deflate output; four inputs to refuse; two inputs with damage after a tile |
 | 8.1 | Cursor, 3 by 2 |
 | 8.2 | DesktopSize to 1024 by 768 |
 | 8.3 | An update ended by LastRect |
