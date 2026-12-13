@@ -26,8 +26,30 @@ jobs:
       - name: Network symbols stay in the audited layers
         run: scripts/check-network-surface.sh
 
+      # Bash only, like the check above: they fail in seconds, before Xcode
+      # is selected or anything is built.
+      - name: Dependencies are the allowed list
+        run: scripts/check-deps.sh
+
+      - name: PlusRemote keeps its layout and takes nothing from the app
+        run: scripts/check-plusremote.sh
+
+      # The versions are printed because nothing pins them here: this job
+      # uses whatever Xcode the runner image selects.
       - name: Select Xcode
-        run: echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+        run: |
+          echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+          xcodebuild -version
+          swift --version
+
+      # Packages/PlusRemote alone, with no Xcode project and before the app
+      # is built: it must keep building outside this repo, for macOS and for
+      # the iOS simulator.
+      - name: PlusRemote alone (swift build and swift test, macOS)
+        run: make test-plusremote
+
+      - name: PlusRemote alone (build and test, iOS simulator)
+        run: make test-plusremote-ios
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -39,6 +61,13 @@ jobs:
         run: |
           make generate
           xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal -resolvePackageDependencies
+
+      # Resolution can rewrite the lockfile in place. Check again what Xcode
+      # actually resolved, and show any difference from the committed file.
+      - name: Dependencies are still the allowed list after resolution
+        run: |
+          scripts/check-deps.sh
+          git --no-pager diff --stat -- aPlusTerminal.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
       - name: Build
         run: make build

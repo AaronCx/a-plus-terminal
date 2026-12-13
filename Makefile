@@ -11,7 +11,11 @@ XCBUILD := xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal -de
 # no Meshyy package). See project.yml targetTemplates.
 XCBUILD_APPSTORE := xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminalAppStore -destination '$(DEST)'
 
-.PHONY: generate build test build-appstore test-appstore check-appstore test-meshyy-live test-scroll-oracle clean
+# Packages/PlusRemote (RemoteCore, PlusRFB, PlusARD). Built and tested alone,
+# with no Xcode project: the package has to keep working outside this repo.
+PLUSREMOTE := Packages/PlusRemote
+
+.PHONY: generate build test build-appstore test-appstore check-appstore check-deps check-plusremote test-plusremote test-plusremote-ios test-meshyy-live test-scroll-oracle clean
 
 generate:
 	xcodegen generate
@@ -19,7 +23,7 @@ generate:
 build: generate
 	$(XCBUILD) build
 
-test: generate
+test: generate check-deps check-plusremote test-plusremote
 	$(XCBUILD) test
 
 build-appstore: generate
@@ -33,6 +37,27 @@ test-appstore: generate
 check-appstore:
 	@app=$$($(XCBUILD_APPSTORE) -showBuildSettings -json 2>/dev/null | python3 -I -c 'import json,sys; s=[t["buildSettings"] for t in json.load(sys.stdin) if t["target"]=="aPlusTerminalAppStore"][0]; print(s["BUILT_PRODUCTS_DIR"]+"/"+s["WRAPPER_NAME"])'); \
 	  ./scripts/check-no-meshyy.sh "$$app"
+
+# The dependency policy: fails on any package, pin or manifest that is not on
+# the allowed list. Bash only.
+check-deps:
+	./scripts/check-deps.sh
+
+# The rules that keep Packages/PlusRemote ready to move to its own repo, and
+# RoyalVNC behind RemoteDesktopBackend. Bash only.
+check-plusremote:
+	./scripts/check-plusremote.sh
+
+# The package alone on macOS. Uses Xcode's toolchain through DEVELOPER_DIR
+# (exported above): the command line tools alone have no XCTest.
+test-plusremote:
+	cd $(PLUSREMOTE) && swift build && swift test
+
+# The package alone for the iOS simulator. `swift test` cannot run on a
+# simulator; xcodebuild inside the package folder builds the package's own
+# scheme and runs all three test targets there.
+test-plusremote-ios:
+	cd $(PLUSREMOTE) && xcodebuild -scheme PlusRemote-Package -destination '$(DEST)' test
 
 # Live meshyy tests against a real local meshyyd.
 #
