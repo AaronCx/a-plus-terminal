@@ -279,6 +279,10 @@ targets:
       # The form walker shared with the App Store UI test (BetaBuildSettingsUITests
       # is its mirror, so both must walk identically).
       - path: aPlusTerminalAppStoreUITests/SettingsFormWalker.swift
+      # The client of the key recorder's control port (scripts/vnc-perf, role
+      # keys), shared with the unit bundle's live key tests: the live UI
+      # tests of the remote keyboard read the same record.
+      - path: aPlusTerminalTests/KeyRecorderClient.swift
     dependencies:
       - target: aPlusTerminal
   # UI tests against the App Store candidate (TEST_TARGET_NAME =

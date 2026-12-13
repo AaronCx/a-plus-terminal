@@ -850,6 +850,61 @@ final class VNCControlModeTests: XCTestCase {
         XCTAssertEqual(factory.latest.keyEvents.map(\.down), (0..<7).flatMap { _ in [true, false] })
     }
 
+    // MARK: Live keys (the remote keyboard) ride the same gate
+
+    /// View-only: no source of live keys reaches the host, and none leaves
+    /// anything behind in the keyboard (a key recorded as down, a modifier
+    /// armed) for the moment Control is switched on.
+    func testLiveKeysAreDroppedUntilControlEnabled() {
+        let session = makeConnectedSession()
+        XCTAssertTrue(session.typeText("hi"), "dropped, not refused as too long")
+        session.tapKey(.named(.return))
+        session.keyDown(RemoteKeyPress(source: .hardware, usage: 0x04, characters: "a", charactersIgnoringModifiers: "a"))
+        session.tapModifier(.command)
+        session.perform(RemoteShortcut([.command], .character("c")))
+        XCTAssertTrue(factory.latest.keyEvents.isEmpty, "view-only by default — nothing forwarded")
+        XCTAssertEqual(session.modifierStates, [:], "and nothing armed")
+        XCTAssertEqual(session.pendingTextCount, 0)
+
+        session.setControlEnabled(true)
+        session.keyUp(RemoteKeyPress.ID(source: .hardware, usage: 0x04))
+        XCTAssertTrue(factory.latest.keyEvents.isEmpty, "the key never went down, so its up sends nothing")
+        session.typeText("a")
+        XCTAssertEqual(keyText(factory.latest.keyEvents), "a↓ a↑", "no modifier was left armed for it")
+    }
+
+    /// Control on: text is typed with the Shift each character needs, as a
+    /// keyboard would send it.
+    func testTypedTextForwardsWithItsShiftWhenEnabled() {
+        let session = makeConnectedSession()
+        session.setControlEnabled(true)
+        session.typeText("Hi")
+        XCTAssertEqual(keyText(factory.latest.keyEvents), "Shift_L↓ H↓ H↑ Shift_L↑ i↓ i↑")
+    }
+
+    func testNoLiveKeysBeforeTheConnectionIsUpOrAfterASuspend() {
+        let server = Server(name: "studio", host: "studio.local", port: 5900, username: "",
+                            kind: .vncMonitor, vncAuthMethod: VNCAuthMethod.none)
+        let session = VNCMonitorSession(server: server, passwords: passwords, makeConnection: factory.make)
+        session.setControlEnabled(true)
+        session.connect()
+        session.typeText("a")
+        session.tapKey(.named(.escape))
+        session.tapModifier(.shift)
+        XCTAssertTrue(factory.latest.keyEvents.isEmpty, "connecting is not connected")
+        XCTAssertEqual(session.modifierStates, [:])
+
+        factory.latest.emit(.connected)
+        session.typeText("a")
+        XCTAssertEqual(keyText(factory.latest.keyEvents), "a↓ a↑")
+
+        session.suspend()
+        session.typeText("b")
+        session.tapKey(.named(.escape))
+        session.perform(RemoteShortcut([.control], .character("c")))
+        XCTAssertEqual(keyText(factory.latest.keyEvents), "a↓ a↑", "nothing on a dead connection")
+    }
+
     func testInputDropsAfterDisconnect() {
         let session = makeConnectedSession()
         session.setControlEnabled(true)
@@ -1458,6 +1513,237 @@ final class VNCMonitorManagerTests: XCTestCase {
         XCTAssertTrue(manager.open(server: server) === session)
         XCTAssertNil(session.cursorBridge, "no bridge to a deleted SSH server")
         XCTAssertEqual(built, ["MacA"])
+    }
+
+    // MARK: Live input: letting go before a disconnect, and on leaving the app
+
+    /// A manager on a clock the test sets by hand, with one monitor that
+    /// signs in the way a Mac does: open, connected, Control on.
+    private func openInputMonitor(
+        _ factory: RecordingBackendFactory, clock: TestInputClock, store: ServerStore? = nil, name: String = "studio"
+    ) -> (manager: VNCMonitorManager, session: VNCMonitorSession) {
+        let manager = VNCMonitorManager(passwords: PasswordStore(secrets: InMemorySecretStore()), serverStore: store,
+                                        makeConnection: factory.make, inputClock: clock.clock)
+        let session = openInputMonitor(in: manager, factory, store: store, name: name)
+        return (manager, session)
+    }
+
+    private func openInputMonitor(
+        in manager: VNCMonitorManager, _ factory: RecordingBackendFactory, store: ServerStore? = nil, name: String
+    ) -> VNCMonitorSession {
+        let server = Server(name: name, host: "\(name).local", port: 5900, username: "u",
+                            kind: .vncMonitor, vncAuthMethod: .ard)
+        store?.add(server)
+        let session = manager.open(server: server)
+        factory.latest.comeUp()
+        session.setControlEnabled(true)
+        return session
+    }
+
+    /// Shift locked on the key bar and a drag in progress at (30, 40).
+    private func holdInput(on session: VNCMonitorSession, _ backend: RecordingBackend, clock: TestInputClock) {
+        clock.now += 1
+        session.tapModifier(.shift)
+        clock.now += 0.2
+        session.tapModifier(.shift)
+        session.sendPointer(.leftDown, at: CGPoint(x: 30, y: 40))
+        XCTAssertEqual(backend.take(), "Shift_L↓ P[L]@30,40")
+    }
+
+    private let inputReleased = "P[]@30,40 Shift_L↑"
+
+    private func temporaryStore() -> (store: ServerStore, fileURL: URL) {
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("servers-\(UUID().uuidString).json")
+        return (ServerStore(fileURL: fileURL), fileURL)
+    }
+
+    /// RoyalVNC never writes what is still queued when it is told to
+    /// disconnect. So the user's Disconnect releases first and closes a
+    /// moment later.
+    func testDisconnectReleasesFirstAndClosesOnceTheReleasesHadTime() async {
+        let factory = RecordingBackendFactory()
+        let clock = TestInputClock()
+        defer { clock.cancelSleeps() }
+        let (manager, session) = openInputMonitor(factory, clock: clock)
+        let backend = factory.latest
+        holdInput(on: session, backend, clock: clock)
+
+        manager.disconnect(session)
+        XCTAssertEqual(backend.take(), inputReleased, "released at once")
+        await settle { clock.sleeping == [VNCMonitorManager.releaseDrain] }
+        XCTAssertEqual(clock.sleeping, [VNCMonitorManager.releaseDrain], "one sleep: the drain")
+        XCTAssertEqual(backend.disconnectCalls, 0, "the connection stays up while they are written")
+        XCTAssertEqual(session.state, .connected)
+
+        clock.releaseSleeps()
+        await settle { backend.disconnectCalls == 1 }
+        XCTAssertEqual(backend.disconnectCalls, 1)
+        XCTAssertEqual(session.state, .closed)
+        XCTAssertTrue(manager.sessions.isEmpty)
+        XCTAssertEqual(backend.text, "", "nothing more was sent")
+    }
+
+    func testDisconnectWithNothingHeldClosesAtOnce() {
+        let factory = RecordingBackendFactory()
+        let clock = TestInputClock()
+        let (manager, session) = openInputMonitor(factory, clock: clock)
+        manager.disconnect(session)
+        XCTAssertEqual(factory.latest.disconnectCalls, 1)
+        XCTAssertEqual(session.state, .closed)
+        XCTAssertTrue(manager.sessions.isEmpty)
+        XCTAssertEqual(factory.latest.text, "")
+        XCTAssertEqual(clock.sleeping, [])
+    }
+
+    /// A Quality change from the open monitor reconnects, which is a
+    /// disconnect: the same wait.
+    func testAQualityChangeFromTheMonitorWaitsForTheReleasesToo() async {
+        let (store, fileURL) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let factory = RecordingBackendFactory()
+        let clock = TestInputClock()
+        defer { clock.cancelSleeps() }
+        let (manager, session) = openInputMonitor(factory, clock: clock, store: store)
+        let old = factory.latest
+        holdInput(on: session, old, clock: clock)
+
+        manager.setQuality(.fast, for: session, in: store)
+        XCTAssertEqual(old.take(), inputReleased)
+        await settle { clock.sleeping == [VNCMonitorManager.releaseDrain] }
+        XCTAssertEqual(factory.created.count, 1, "no reconnect yet")
+        XCTAssertNil(store.server(for: session.server.id)?.vncQuality, "and nothing saved yet")
+
+        clock.releaseSleeps()
+        await settle { factory.created.count == 2 }
+        XCTAssertEqual(factory.created.count, 2, "the reconnect, after the wait")
+        XCTAssertEqual(factory.servers.last?.vncQuality, .fast)
+        XCTAssertEqual(store.server(for: session.server.id)?.vncQuality, .fast, "saved like an edit in the form")
+        XCTAssertEqual(old.disconnectCalls, 1)
+        XCTAssertEqual(old.text, "")
+        XCTAssertEqual(session.state, .reconnecting)
+
+        factory.latest.comeUp()
+        manager.setQuality(.sharp, for: session, in: store)
+        XCTAssertEqual(factory.created.count, 3, "nothing down: at once")
+        XCTAssertEqual(store.server(for: session.server.id)?.vncQuality, .sharp)
+    }
+
+    func testLeavingTheAppReleasesInputOnEveryMonitor() {
+        let factory = RecordingBackendFactory()
+        let clock = TestInputClock()
+        let (manager, first) = openInputMonitor(factory, clock: clock)
+        let firstBackend = factory.latest
+        let second = openInputMonitor(in: manager, factory, name: "office")
+        let secondBackend = factory.latest
+        holdInput(on: first, firstBackend, clock: clock)
+        holdInput(on: second, secondBackend, clock: clock)
+
+        manager.appWillResignActive()
+        XCTAssertEqual(firstBackend.take(), inputReleased)
+        XCTAssertEqual(secondBackend.take(), inputReleased)
+        XCTAssertEqual(first.state, .connected, "nothing disconnects")
+        XCTAssertEqual(second.state, .connected)
+        XCTAssertEqual(first.modifierStates, [:])
+
+        manager.appWillResignActive()
+        XCTAssertEqual(firstBackend.text + secondBackend.text, "", "once")
+    }
+
+    /// A pop-out keeps the app and its monitors alive in the background. A
+    /// key or a button must not stay down on the host for that long.
+    func testEnteringTheBackgroundReleasesInputEvenWhileAPopOutKeepsTheAppAlive() {
+        let factory = RecordingBackendFactory()
+        let clock = TestInputClock()
+        let (manager, session) = openInputMonitor(factory, clock: clock)
+        let backend = factory.latest
+        manager.pipKeepsProcessAlive = { true }
+        holdInput(on: session, backend, clock: clock)
+
+        manager.appDidEnterBackground()
+        XCTAssertEqual(backend.take(), inputReleased)
+        XCTAssertEqual(session.state, .connected, "the pop-out keeps the connection")
+        XCTAssertEqual(backend.disconnectCalls, 0)
+    }
+
+    // MARK: The two input settings reach an open monitor without a reconnect
+
+    /// Switching the pointer mode on the open monitor saves it, and the
+    /// session takes it. Without that, its entry would differ from the saved
+    /// one and the next tap on its row would close the live connection.
+    func testAPointerModeChangeKeepsTheOpenMonitorAndItsConnection() throws {
+        let (store, fileURL) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let factory = RecordingBackendFactory()
+        let clock = TestInputClock()
+        let (manager, session) = openInputMonitor(factory, clock: clock, store: store)
+        let backend = factory.latest
+        holdInput(on: session, backend, clock: clock)
+
+        manager.setPointerMode(.touch, for: session, in: store)
+        XCTAssertEqual(backend.take(), inputReleased, "a gesture of the old mode leaves nothing down")
+        let saved = try XCTUnwrap(ServerStore(fileURL: fileURL).server(for: session.server.id))
+        XCTAssertEqual(saved.vncPointerMode, .touch, "saved")
+        XCTAssertEqual(session.server, saved, "and the session holds the saved entry")
+
+        XCTAssertTrue(manager.open(server: saved) === session, "the row re-presents the running monitor")
+        XCTAssertEqual(factory.created.count, 1, "no second backend")
+        XCTAssertEqual(backend.disconnectCalls, 0)
+        XCTAssertEqual(session.state, .connected)
+    }
+
+    func testSavingOnlyAnInputSettingReachesTheOpenMonitorWithoutAReconnect() {
+        let factory = RecordingBackendFactory()
+        let clock = TestInputClock()
+        let (manager, session) = openInputMonitor(factory, clock: clock)
+        let backend = factory.latest
+        let command = RemoteKeyPress(source: .hardware, usage: 0xE3, modifiers: [.command])
+        session.keyDown(command)
+        session.keyUp(command.id)
+        XCTAssertEqual(backend.take(), "Super_L↓ Super_L↑", "a Mac: ⌘ is Command")
+
+        var saved = session.server
+        saved.vncCommandSendsControl = true
+        manager.monitorSaved(saved)
+        XCTAssertEqual(factory.created.count, 1, "no reconnect")
+        XCTAssertEqual(session.state, .connected)
+        XCTAssertEqual(session.server, saved)
+        session.keyDown(command)
+        session.keyUp(command.id)
+        XCTAssertEqual(backend.take(), "Control_L↓ Control_L↑", "a hardware Command now sends Control")
+        XCTAssertTrue(manager.open(server: saved) === session)
+
+        // Together with an edit that is neither of the two (and not the
+        // Quality): the whole save waits for the next open, as before.
+        var moved = saved
+        moved.port = 5901
+        moved.vncCommandSendsControl = false
+        manager.monitorSaved(moved)
+        XCTAssertEqual(session.server, saved, "an edited address still reaches the monitor at its next open")
+        XCTAssertEqual(factory.created.count, 1)
+    }
+
+    func testSavingAnInputSettingWithAQualityChangeReconnectsOnceWithBoth() {
+        let factory = RecordingBackendFactory()
+        let clock = TestInputClock()
+        let (manager, session) = openInputMonitor(factory, clock: clock)
+        var saved = session.server
+        saved.vncCommandSendsControl = true
+        saved.vncPointerMode = .touch
+        saved.vncQuality = .fast
+        manager.monitorSaved(saved)
+        XCTAssertEqual(factory.created.count, 2, "one reconnect")
+        XCTAssertEqual(factory.servers.last, saved, "with the whole saved entry")
+        XCTAssertEqual(session.server, saved)
+
+        factory.latest.comeUp()
+        let command = RemoteKeyPress(source: .hardware, usage: 0xE3, modifiers: [.command])
+        session.keyDown(command)
+        session.keyUp(command.id)
+        XCTAssertEqual(factory.latest.take(), "Control_L↓ Control_L↑", "the mapping came with it")
+        XCTAssertEqual(session.server.effectiveVNCPointerMode, .touch)
+        XCTAssertTrue(manager.open(server: saved) === session)
+        XCTAssertEqual(factory.created.count, 2)
     }
 
     // MARK: Backgrounding during a Quality reconnect

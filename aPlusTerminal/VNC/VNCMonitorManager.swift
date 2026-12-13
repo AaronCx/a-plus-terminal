@@ -24,6 +24,10 @@ final class VNCMonitorManager {
     private let sshServers: () -> [Server]
     private let makeBridge: (Server) -> VNCCursorBridge
 
+    /// The clock and the sleep every session's input uses, and the sleep in
+    /// `afterReleasingInput`. A seam for tests.
+    private let inputClock: VNCInputClock
+
     /// Mirrors `SessionManager.pipKeepsProcessAlive` — wired at app init.
     @ObservationIgnored var pipKeepsProcessAlive: () -> Bool = { false }
 
@@ -33,9 +37,11 @@ final class VNCMonitorManager {
         serverStore: ServerStore? = nil,
         makeConnection: ((Server) -> any RemoteDesktopBackend)? = nil,
         makeBridge: ((Server) -> VNCCursorBridge)? = nil,
-        sshServers: (() -> [Server])? = nil
+        sshServers: (() -> [Server])? = nil,
+        inputClock: VNCInputClock = .system
     ) {
         self.passwords = passwords
+        self.inputClock = inputClock
         self.makeConnection = makeConnection ?? { server in
             RoyalVNCConnectionAdapter(server: server)
         }
@@ -83,7 +89,8 @@ final class VNCMonitorManager {
         let session = VNCMonitorSession(
             server: server,
             passwords: passwords,
-            makeConnection: makeConnection
+            makeConnection: makeConnection,
+            inputClock: inputClock
         )
         // Cursor bridge: an explicitly linked OR host-matched saved SSH
         // server streams the real pointer position (macOS reports none). The
@@ -111,26 +118,96 @@ final class VNCMonitorManager {
     /// bridge was built from (a host or link edit, or an SSH server saved,
     /// edited or deleted since the monitor opened). An unchanged source keeps
     /// the running bridge.
+    ///
+    /// The two input settings (the pointer mode, "⌘ sends Ctrl") are no part
+    /// of the handshake. When they are all that changed, the open monitor
+    /// takes them on the connection it has
+    /// (`VNCMonitorSession.adoptInputSettings(from:)`), and its entry then
+    /// equals the saved one again, so the next `open(server:)` still reuses
+    /// it. A Quality change carries them along: the session takes the whole
+    /// entry.
     func monitorSaved(_ server: Server) {
-        for session in sessions where session.server.id == server.id
-            && session.server.effectiveVNCQuality != server.effectiveVNCQuality {
-            session.reconnect(applying: server)
-            // After the reconnect: the session is not connected at this
-            // point, so a new bridge starts with the next connection, not now.
-            let bridgeServer = cursorBridgeServer(for: server)
-            if bridgeServer != session.cursorBridgeSource {
-                session.cursorBridge = bridgeServer.map(makeBridge)
-                session.cursorBridgeSource = bridgeServer
+        for session in sessions where session.server.id == server.id {
+            if session.server.effectiveVNCQuality != server.effectiveVNCQuality {
+                session.reconnect(applying: server)
+                // After the reconnect: the session is not connected at this
+                // point, so a new bridge starts with the next connection, not now.
+                let bridgeServer = cursorBridgeServer(for: server)
+                if bridgeServer != session.cursorBridgeSource {
+                    session.cursorBridge = bridgeServer.map(makeBridge)
+                    session.cursorBridgeSource = bridgeServer
+                }
+            } else if session.server != server, session.server.equalsIgnoringInputSettings(server) {
+                session.adoptInputSettings(from: server)
             }
         }
     }
 
     /// What the edit form's Save does with an edited monitor: store the
-    /// entry, then let an open monitor of it pick up a changed Quality. One
-    /// call, so the form cannot store an edit and skip the open monitor.
+    /// entry, then let an open monitor of it pick up a changed Quality or a
+    /// changed input setting. One call, so the form cannot store an edit and
+    /// skip the open monitor.
     func saveEdited(_ server: Server, in store: ServerStore) {
         store.update(server)
         monitorSaved(server)
+    }
+
+    // MARK: Input that must be let go first
+
+    /// How long releases get before the connection they were sent on is
+    /// closed. RoyalVNC never writes what is still queued when it is told to
+    /// disconnect, and its send loop takes one event every turn (it sleeps
+    /// 10 ms when it finds nothing). A choice, not a measurement.
+    static let releaseDrain: TimeInterval = 0.1
+
+    /// Releases what is down on `session`'s host, then runs `action` once
+    /// the releases have had time to be written. With nothing down, `action`
+    /// runs at once.
+    func afterReleasingInput(of session: VNCMonitorSession, _ action: @escaping @MainActor () -> Void) {
+        guard session.releaseAllInput() else { return action() }
+        let sleep = inputClock.sleep
+        Task { @MainActor in
+            try? await sleep(Self.releaseDrain)
+            action()
+        }
+    }
+
+    /// The user disconnects a monitor: nothing stays down on its host.
+    func disconnect(_ session: VNCMonitorSession) {
+        afterReleasingInput(of: session) { [weak self] in
+            self?.close(session)
+        }
+    }
+
+    /// The user picks another Quality on an open monitor: saved like an edit
+    /// in the form, so the monitor reconnects with it. Starts from the saved
+    /// entry, not from the session's copy, so an edit made elsewhere is not
+    /// overwritten.
+    func setQuality(_ quality: VNCQuality, for session: VNCMonitorSession, in store: ServerStore) {
+        afterReleasingInput(of: session) { [weak self] in
+            var entry = store.server(for: session.server.id) ?? session.server
+            entry.effectiveVNCQuality = quality
+            self?.saveEdited(entry, in: store)
+        }
+    }
+
+    /// The user picks another pointer mode on an open monitor. Saved, and
+    /// taken by the session on the connection it has: the mode is no part of
+    /// the handshake, so nothing reconnects.
+    func setPointerMode(_ mode: VNCPointerMode, for session: VNCMonitorSession, in store: ServerStore) {
+        var entry = store.server(for: session.server.id) ?? session.server
+        entry.vncPointerMode = mode
+        store.update(entry)
+        session.adoptInputSettings(from: entry)
+    }
+
+    /// The app stops being active (the application switcher, a call, Control
+    /// Centre): every monitor lets go of what is down on its host, at the
+    /// earliest moment there is. The connections stay up.
+    func appWillResignActive() {
+        for session in sessions {
+            session.releaseAllInput()
+        }
     }
 
     /// Wired at app init: a closing session must also end any pop-out that
@@ -158,6 +235,11 @@ final class VNCMonitorManager {
     /// task so iOS never freezes us with sockets half-open. A live pop-out
     /// keeps everything running instead.
     func appDidEnterBackground() {
+        // Before the early returns: a monitor that a pop-out keeps alive
+        // must not keep a key or a button down either. The connection stays
+        // up for the grace window, or for as long as the pop-out lives, so
+        // the releases have time to leave.
+        appWillResignActive()
         guard sessions.contains(where: { $0.state.isActiveConnection }) else { return }
         guard !pipKeepsProcessAlive() else { return }
         // A grace cycle is already in flight (re-entry via the PiP-stopped
