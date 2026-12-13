@@ -253,7 +253,7 @@ One state machine per modifier:
 
 ## 9. Key repeat
 
-- **The client repeats.** The protocol says nothing about a held key, and
+- **The client repeats.** RFC 6143 says nothing about a held key, and
   the one server observed does not repeat one (`docs/protocol/rfb.md`,
   section 1.7, item 10).
 - **As an up and a down**, after `repeatDelay` (0.4 seconds) and then every
