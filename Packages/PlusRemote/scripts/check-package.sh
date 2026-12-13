@@ -22,6 +22,9 @@
 # Written for the bash 3.2 that macOS ships.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Bytes, not characters. In a UTF-8 locale grep passes over a line that holds
+# a byte which is not UTF-8, and no rule would see that line.
+export LC_ALL=C
 
 tools_version='// swift-tools-version: 6.2'
 products='PlusARD PlusRFB RemoteCore'
@@ -36,37 +39,70 @@ report() { echo "FAIL: $1"; fail=1; }
 
 # The package's files: tracked or new, never ignored build output. Outside a
 # git checkout (an exported archive) fall back to the file system.
+# core.quotePath=false: git otherwise prints a name that is not ASCII inside
+# quotes with escapes, which names no file, and every check would skip it.
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    files=$(git ls-files --cached --others --exclude-standard -- . | while IFS= read -r f; do if [[ -f "$f" ]]; then echo "$f"; fi; done)
+    files=$(git -c core.quotePath=false ls-files --cached --others --exclude-standard -- . | while IFS= read -r f; do if [[ -f "$f" ]]; then echo "$f"; fi; done)
 else
     files=$(find . -type f -not -path './.build/*' -not -path './.swiftpm/*' | sed 's|^\./||')
 fi
 sources=$(printf '%s\n' "$files" | grep -E '^Sources/.*\.swift$' | LC_ALL=C sort || true)
 swift_files=$(printf '%s\n' "$files" | grep -E '^(Sources|Tests)/.*\.swift$' | LC_ALL=C sort || true)
 
-# 1. The manifest.
+# 1. The manifest. A call is recognised with or without white space before
+#    its parenthesis: both compile.
 [[ "$(head -1 Package.swift)" == "$tools_version" ]] \
     || report "Package.swift must start with '$tools_version' (read the note in the manifest before raising it)."
-[[ "$(grep -c '\.package(' Package.swift || true)" == "0" ]] \
+[[ "$(grep -cE '\.package[[:space:]]*\(' Package.swift || true)" == "0" ]] \
     || report "Package.swift mentions .package( : this package has no dependencies (comments count)."
 grep -qE '^[[:space:]]*dependencies:[[:space:]]*\[[[:space:]]*\],?[[:space:]]*$' Package.swift \
     || report "Package.swift no longer has an empty top-level 'dependencies: []'."
-if grep -qE '\.(binaryTarget|systemLibrary|plugin)\(' Package.swift; then
+if grep -qE '\.(binaryTarget|systemLibrary|plugin)[[:space:]]*\(' Package.swift; then
     report "Package.swift declares a binary target, a system library target or a plugin: each brings in code that is not this package's own source (comments count)."
 fi
 if grep -q 'unsafeFlags' Package.swift; then
     report "Package.swift uses unsafeFlags: a package with unsafe flags cannot be consumed by version."
 fi
-if grep -qE '\.dynamic|\.executable\(' Package.swift; then
+if grep -qE '\.dynamic|\.executable[[:space:]]*\(' Package.swift; then
     report "Package.swift declares a dynamic library or an executable: the products are three static libraries."
 fi
-declared_products=$(grep -oE '\.library\(name: "[A-Za-z0-9_]+"' Package.swift | sed -E 's/.*"([^"]+)"/\1/' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
+# The name given to every `.<kind>(` call of the manifest, sorted, on one
+# line. A call may be written on one line or over several, and two calls may
+# share a line. "?" stands for a call whose name could not be read, so that
+# an unusual way of writing one fails the comparison below.
+declared() {  # declared <kind>
+    awk -v kind="$1" '
+        BEGIN { opening = "\\." kind "[[:space:]]*\\(" }
+        {
+            line = $0
+            for (;;) {
+                o = match(line, opening) ? RSTART : 0
+                olen = RLENGTH
+                n = match(line, /name:[[:space:]]*"[^"]*"/) ? RSTART : 0
+                nlen = RLENGTH
+                if (want && n && (!o || n < o)) {
+                    name = substr(line, n, nlen)
+                    sub(/^name:[[:space:]]*"/, "", name)
+                    sub(/"$/, "", name)
+                    print name
+                    want = 0
+                    line = substr(line, n + nlen)
+                } else if (o) {
+                    if (want) print "?"
+                    want = 1
+                    line = substr(line, o + olen)
+                } else {
+                    break
+                }
+            }
+        }
+        END { if (want) print "?" }
+    ' Package.swift | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'
+}
+declared_products=$(declared library)
 [[ "$declared_products" == "$products" ]] \
     || report "Package.swift declares the products '$declared_products'; expected '$products'."
-declared_tests=$(awk '
-    /\.testTarget\(/ { want = 1 }
-    want && /name:[[:space:]]*"/ { name = $0; sub(/.*name:[[:space:]]*"/, "", name); sub(/".*/, "", name); print name; want = 0 }
-' Package.swift | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
+declared_tests=$(declared testTarget)
 [[ "$declared_tests" == "$test_targets" ]] \
     || report "Package.swift declares the test targets '$declared_tests'; expected '$test_targets'."
 for target in $products $test_targets; do
@@ -96,8 +132,9 @@ if [[ -f README.md ]]; then
     grep -qE '^## API' README.md || report "README.md has no '## API' section."
 fi
 
-# 3. Imports.
-import_line='^[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*((public|package|internal|fileprivate|private)[[:space:]]+)?import[[:space:]]+((struct|class|enum|protocol|typealias|func|var|let)[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*'
+# 3. Imports. An import starts its line or follows a semicolon, and a block
+#    comment may stand in front of it.
+import_line='(^|;)[[:space:]]*(/\*([^*]|\*+[^*/])*\*+/[[:space:]]*)*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*((public|package|internal|fileprivate|private)[[:space:]]+)?import[[:space:]]+((struct|class|enum|protocol|typealias|func|var|let)[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*'
 bad_imports=$(printf '%s\n' "$swift_files" | while IFS= read -r file; do
     if [[ -z "$file" ]]; then continue; fi
     { grep -oE "$import_line" "$file" || true; } | awk '{ print $NF }' | LC_ALL=C sort -u | while IFS= read -r module; do
@@ -178,15 +215,21 @@ fi
 # 5. Nothing personal or machine-specific (CLAUDE.md, "No secrets, no
 #    personal hosts"). Every file is read, a captured stream included (-a),
 #    and a hit is reported by file and line only, so that the log of a failed
-#    run does not repeat what must not be published.
-personal='/Users/|/home/[a-z]|\.ts\.net|[A-Za-z0-9-]+\.(local|lan|home\.arpa)([^A-Za-z0-9_-]|$)|(^|[^0-9.])(10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)'
+#    run does not repeat what must not be published. The pattern, part by
+#    part: a home folder (also written with a tilde and an account name); a
+#    mounted volume; a tailnet name; a tailnet address in IPv6; an account at
+#    a host in an ssh, scp or sftp command; a host name that ends in .local,
+#    .lan or .home.arpa; a private or tailnet IPv4 address. The host name
+#    part also matches Swift code that reads a member called `local` or `lan`
+#    through a dot, and the message says so, because it shows no text.
+personal='/Users/|/home/[a-z]|(^|[^A-Za-z0-9_~])~[A-Za-z][A-Za-z0-9._-]*/|/Volumes/|\.ts\.net|[fF][dD]7[aA]:115[cC]:[aA]1[eE]0:|(^|[^A-Za-z0-9_])(ssh|scp|sftp)[[:space:]]+([^[:space:]]+[[:space:]]+)*[A-Za-z0-9._-]+@[A-Za-z0-9-]|[A-Za-z0-9-]+\.(local|lan|home\.arpa)([^A-Za-z0-9_-]|$)|(^|[^0-9.])(10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)'
 personal_hits=$(printf '%s\n' "$files" | while IFS= read -r file; do
     if [[ -z "$file" || "$file" == "scripts/check-package.sh" ]]; then continue; fi
-    { LC_ALL=C grep -naE "$personal" "$file" || true; } | LC_ALL=C cut -d: -f1 | sed "s|^|$file:|"
+    { grep -naE "$personal" "$file" || true; } | cut -d: -f1 | while IFS= read -r number; do echo "$file:$number"; done
 done)
 while IFS= read -r line; do
     if [[ -z "$line" ]]; then continue; fi
-    report "$line: a home folder, a private address, a tailnet name or a local host name. Use example.invalid, 192.0.2.1 or a relative path."
+    report "$line: a home folder or a mounted volume, a private or tailnet address, a tailnet name, a local host name, or an account at a host in an ssh command. Use example.invalid, 192.0.2.1, a relative path or a placeholder such as <account>. A Swift member named local or lan that is read through a dot matches as well: give it another name."
 done <<<"$personal_hits"
 
 # 6. Nothing a host repository would ignore or reject.
