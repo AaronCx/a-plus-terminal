@@ -1198,6 +1198,20 @@ therefore not treat silence as a fault, and there is nothing in the base
 protocol to keep an idle connection alive.
 [own observation, 2026-12-12, TigerVNC 1.13.1]
 
+**A request can be used up by an answer without a pixel.** With Cursor
+listed, the first update after SetEncodings brings the pointer's shape
+(section 8.1), and in 46 of 232 connections it brought nothing else, although
+the request it answered was not incremental. The pixels did not follow by
+themselves: not in 5 seconds after a single request, and in 6 of 7 such
+connections not in the 0.6 seconds watched when an incremental request had
+been sent together with the first. The next request, incremental or not,
+brought the whole area, the parts that had not changed since included. So a
+client asks again at every update, whatever the update held: with the rule of
+section 13.3 the whole area came in all of 120 connections, at most 0.2
+seconds after the start, also in the 31 of them whose first answer was the
+pointer alone.
+[own observation, 2026-12-13, TigerVNC 1.13.1]
+
 One update may answer several requests. With more than one request
 outstanding the client cannot pair updates with requests, and cannot be sure
 from counting that it has received everything. Do not count.
@@ -2507,10 +2521,15 @@ whichever comes first. [inferred]
 
 Verified: with -224 in the list, every update from TigerVNC announced 65,535
 rectangles and ended with a LastRect after between 12 and 76 real ones.
-Without it, the header carried the true number. And with it, an update that
-held nothing but pseudo-rectangles still carried its true number, 1 or 2,
-and no LastRect.
+Without it, the header carried the true number.
 [own observation, 2026-12-12, TigerVNC 1.13.1]
+
+An update that held nothing but pseudo-rectangles was seen both ways with
+-224 in the list: with its true number, 1 or 2, and no LastRect; and, when it
+held the pointer's shape and answered a request (section 5.3), announced as
+65,535 and ended by a LastRect after that one rectangle.
+[own observation, 2026-12-12 for the first and 2026-12-13 for the second,
+TigerVNC 1.13.1]
 
 The placeholder is typically 65,535, not always: the reader's rule must not
 test for that value. For the frame sink the update ends at the LastRect
@@ -4391,6 +4410,13 @@ failed in the first rectangle on a palette index of 124 against a palette of
 rectangles); row 10 (`78 9c` first, other first bytes later, `00 00 ff ff`
 at the end of all 11 rectangles); and row 20, with 83,802 of 494,100 pixels in
 Raw and 80,203 in Hextile.
+
+One more, on 2026-12-13, on a container of the same image at 800 by 600 with
+the picture moving: Raw and Cursor listed, LastRect too in all but 8 of 232
+new connections, and one request for the whole screen or for 128 by 64 pixels
+of it, not incremental, in 168 of them with an incremental request right
+behind it. Section 5.3 has what came: one first answer in five held the
+pointer's shape and no pixel. [own observation, 2026-12-13, TigerVNC 1.13.1]
 
 ### 18.3 TigerVNC 1.13.1 (the test container): Tight and the extensions
 
