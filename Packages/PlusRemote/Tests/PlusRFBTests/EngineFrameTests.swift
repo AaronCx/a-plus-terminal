@@ -357,7 +357,7 @@ final class EngineFrameTests: XCTestCase {
         XCTAssertTrue(run.waitForEnd(seconds: 120))
         XCTAssertTrue(run.wait { sink.endCount == updates })
         XCTAssertEqual(run.delegate.end, .some(nil))
-        XCTAssertLessThanOrEqual(link.mostItemsWaiting, 163_840)
+        XCTAssertLessThanOrEqual(link.mostItemsWaiting, 163_841)
     }
 
     // MARK: Order

@@ -42,9 +42,8 @@ struct FramerRun {
     var failure: RFBFailure?
     /// The most items one chunk produced.
     var mostItemsFromOneChunk = 0
-    /// The most by which twice a chunk's items exceeded its bytes. An
-    /// update of no rectangles is two items for 4 bytes, and nothing is
-    /// denser, so this stays small whatever the stream.
+    /// The most by which twice a chunk's items exceeded its bytes: 6 at
+    /// most, whatever the stream (docs/protocol/rfb.md, section 19, row 25).
     var mostItemsAheadOfBytes = 0
     /// How many `payload` items there were before they were joined.
     var payloadItems = 0

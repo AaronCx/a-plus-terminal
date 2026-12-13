@@ -845,51 +845,79 @@ final class ServerMessageFramerTests: XCTestCase {
         XCTAssertEqual(FramerRun.play(empties).mostItemsFromOneChunk, 2 + 2 * 1_000)
     }
 
-    func testTheMostItemsOneReceivedPieceCanAdd() {
-        // The same row: one piece can add one item more than half its
-        // bytes. Its first byte can be the last of a message the piece
-        // before began, and that one byte can complete three items: the
-        // header of a rectangle of no size that is the last of its update
-        // gives the rectangle's beginning, its end and the update's end.
-        // Then 65,535 updates of no rectangles are 131,070 items, and the 3
-        // bytes left over are a header that is not whole yet: no item.
-        let chunk = RFBLimits.standard.receiveChunk
-        let before = updateHeader(rectangles: 1) + rectHeader(0, 0, 0, 0, raw).dropLast()
-        let piece = [UInt8](repeating: 0, count: chunk)
-        let run = FramerRun.play(before + piece, chunking: .pieces([before.count, chunk]))
-        XCTAssertNil(run.failure)
-        XCTAssertEqual(run.mostItemsFromOneChunk, 131_073)
-        XCTAssertEqual(run.mostItemsFromOneChunk, 3 + 2 * ((chunk - 1) / 4))
-        XCTAssertFalse(run.isBetweenMessages)
-        // So what waits cannot pass 163,840: reading goes on only while
-        // fewer than 32,768 items wait, which is 32,767 at most.
-        XCTAssertEqual(RFBLimits.standard.inboxItemHighWater - 1 + run.mostItemsFromOneChunk, 163_840)
+    func testTwoBytesOfAPieceCanMakeFourItems() {
+        // Found by the fuzz tests; rfb.md 19, row 25 had said that twice the
+        // items of a piece are at most its bytes and five. The last byte
+        // before a rectangle's data gives its beginning. One more byte can be
+        // all the data there is, and then it gives the bytes, the end of the
+        // rectangle and the end of the update as well: 4 items, 2 bytes.
+        for (name, rectangle) in [
+            ("a Hextile tile that is only a mask", rectHeader(0, 0, 1, 1, hextile) + [0]),
+            ("one pixel of 8 bits", rectHeader(0, 0, 1, 1, raw) + [0x2a]),
+            ("one byte of ZRLE", rectHeader(0, 0, 1, 1, zrle) + u32(1) + [0x2a]),
+        ] {
+            let stream = update([rectangle])
+            let run = FramerRun.play(stream, chunking: .pieces([stream.count - 2, 2]), format: .bits8)
+            XCTAssertNil(run.failure, name)
+            XCTAssertTrue(run.isBetweenMessages, name)
+            XCTAssertEqual(run.mostItemsFromOneChunk, 4, name)
+            XCTAssertEqual(run.mostItemsAheadOfBytes, 6, name)
+        }
+    }
 
-        // And no cut does better. Whatever a piece begins and ends in the
-        // middle of, twice its items are at most its bytes and five.
-        let pixel = hex("01 02 03 04")
-        let dense = (0..<400).flatMap { index -> [UInt8] in
-            switch index % 4 {
-            case 0: return updateHeader(rectangles: 0)
-            case 1: return update([rectHeader(0, 0, 0, 0, raw)])
-            case 2: return update([rectHeader(0, 0, 1, 1, raw) + pixel, rectHeader(0, 0, 0, 0, cursor)])
-            default: return update([rectHeader(0, 0, 0, 0, copyRect) + hex("00 00 00 00"), rectHeader(0, 0, 0, 0, zrle) + u32(0)])
+    func testTheMostItemsOneReceivedPieceCanAdd() {
+        // The same row: one piece can add two items more than half its
+        // bytes. Its first two bytes can make four, as above. Then 65,535
+        // updates of no rectangles are 131,070 items, and the 2 bytes left
+        // over are a header that is not whole yet: no item.
+        let chunk = RFBLimits.standard.receiveChunk
+        let header = update([rectHeader(0, 0, 1, 1, hextile)])
+        let piece = header.suffix(1) + [UInt8](repeating: 0, count: chunk - 1)
+        let run = FramerRun.play(header.dropLast() + piece, chunking: .pieces([header.count - 1, chunk]))
+        XCTAssertNil(run.failure)
+        XCTAssertEqual(run.mostItemsFromOneChunk, 131_074)
+        XCTAssertEqual(run.mostItemsFromOneChunk, 4 + 2 * ((chunk - 2) / 4))
+        XCTAssertFalse(run.isBetweenMessages)
+        // So what waits cannot pass 163,841: reading goes on only while
+        // fewer than 32,768 items wait, which is 32,767 at most.
+        XCTAssertEqual(RFBLimits.standard.inboxItemHighWater - 1 + run.mostItemsFromOneChunk, 163_841)
+    }
+
+    func testNoPieceMakesMoreItemsThanItsBytesAllow() {
+        // And no cut does better. The smallest message of every kind, and the
+        // smallest rectangles with and without data, one after another: for
+        // a piece that begins and ends anywhere in it, twice its items are at
+        // most its bytes and six. (A whole message makes at most half as many
+        // items as it has bytes, so a longer piece gains nothing.)
+        let rectangles = [
+            rectHeader(0, 0, 0, 0, raw), rectHeader(0, 0, 1, 1, raw) + [1], rectHeader(0, 0, 1, 1, hextile) + [0],
+            rectHeader(0, 0, 0, 0, hextile), rectHeader(0, 0, 0, 0, copyRect) + [0, 0, 0, 0],
+            rectHeader(0, 0, 0, 0, zrle) + u32(0), rectHeader(0, 0, 1, 1, zrle) + u32(1) + [9],
+            rectHeader(0, 0, 0, 0, cursor), rectHeader(0, 0, 1, 1, cursor) + [1, 0x80],
+            rectHeader(0, 0, 801, 600, desktopSize), rectHeader(0, 0, 801, 600, desktopSize),
+        ]
+        var stream: [UInt8] = [2]
+        for rectangle in rectangles { stream += update([rectangle]) + update([]) }
+        stream += update(rectangles) + updateHeader(rectangles: 2) + rectangles[2] + rectHeader(0, 0, 0, 0, lastRect)
+        stream += hex("03 00 00 00 00 00 00 00") + hex("03 00 00 00 00 00 00 01 61") + hex("01 00 00 00 00 00") + update([])
+        var most = 0
+        for start in 0..<stream.count {
+            for length in 1...min(20, stream.count - start) {
+                let run = FramerRun.play(Array(stream[..<(start + length)]),
+                                         chunking: start == 0 ? .whole : .pieces([start, length]), format: .bits8)
+                XCTAssertNil(run.failure)
+                most = max(most, run.mostItemsAheadOfBytes)
             }
         }
-        for seed in UInt64(1)...60 {
-            let cut = FramerRun.play(dense, chunking: .seeded(seed))
-            XCTAssertNil(cut.failure, "seed \(seed)")
-            XCTAssertLessThanOrEqual(cut.mostItemsAheadOfBytes, 5, "seed \(seed)")
-        }
-        XCTAssertEqual(FramerRun.play(dense, chunking: .byteByByte).mostItemsAheadOfBytes, 5)
-        XCTAssertEqual(run.mostItemsAheadOfBytes, 2)
+        XCTAssertEqual(most, 6)
+        XCTAssertTrue(FramerRun.play(stream, format: .bits8).isBetweenMessages)
     }
 
     func testAnItemIsSmall() {
         // Items wait in a queue by the tens of thousands (rfb.md 19, row
         // 25): each has to stay within 64 bytes. The number is pinned, so
         // that a case which makes every item larger is noticed when it is
-        // added: 163,840 items of 40 bytes are 6.25 MiB.
+        // added: 163,841 items of 40 bytes are 6.25 MiB.
         XCTAssertEqual(MemoryLayout<FramedItem>.stride, 40)
         XCTAssertLessThanOrEqual(MemoryLayout<FramedItem>.stride, 64)
         // The parts the cases are made of.
@@ -1028,7 +1056,7 @@ final class ServerMessageFramerTests: XCTestCase {
         // that blames the stream. It never says that the client disagreed
         // with itself, never holds more than its limits allow, and never
         // makes more items than half a piece's bytes and a few (twice the
-        // items are at most the bytes and five).
+        // items are at most the bytes and six).
         for seed in UInt64(1)...600 {
             var generator = SplitMix64(seed: seed &* 7_919)
             var stream: [UInt8]
@@ -1064,7 +1092,7 @@ final class ServerMessageFramerTests: XCTestCase {
             } else {
                 XCTAssertEqual(run.offered, stream.count, "seed \(seed)")
             }
-            XCTAssertLessThanOrEqual(run.mostItemsAheadOfBytes, 5, "seed \(seed)")
+            XCTAssertLessThanOrEqual(run.mostItemsAheadOfBytes, 6, "seed \(seed)")
             XCTAssertLessThanOrEqual(run.mostAssembling, RFBLimits.standard.cutTextKeptBytes, "seed \(seed)")
             XCTAssertEqual(run.retainedAfterwards, 0, "seed \(seed)")
         }
