@@ -35,6 +35,14 @@ enum VNCQuality: String, Codable, CaseIterable {
     }
 }
 
+/// How touches on a VNC monitor's canvas drive the host's pointer: like a
+/// laptop's trackpad, or directly, where the finger is. Here, like
+/// `VNCQuality`, because the widget compiles this file.
+enum VNCPointerMode: String, Codable, CaseIterable {
+    case trackpad
+    case touch
+}
+
 /// One saved host. Compiled into both the app and the widget extension —
 /// the widget reads the shared server list to render status. Contains no
 /// secrets: keys and passwords stay in the Keychain, referenced by UUID.
@@ -60,6 +68,14 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
     /// a monitor saved before the setting existed gets; read it through
     /// `effectiveVNCQuality`.
     var vncQuality: VNCQuality?
+    /// VNC monitors only: the pointer mode. Nil = the default for this kind
+    /// of host; read it through `effectiveVNCPointerMode`.
+    var vncPointerMode: VNCPointerMode?
+    /// VNC monitors only: the Command key and Command shortcuts send Control,
+    /// and the key bar shows Ctrl, Alt and a Windows key. Nil = the default
+    /// for this kind of host; read it through
+    /// `effectiveVNCCommandSendsControl`.
+    var vncCommandSendsControl: Bool?
     /// Optional list grouping (e.g. "Home", "Work"). Nil = ungrouped.
     var group: String?
     /// Reference into KeyStore. Contains no secret material.
@@ -98,6 +114,40 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
     var effectiveVNCQuality: VNCQuality {
         get { vncQuality ?? .balanced }
         set { vncQuality = newValue }
+    }
+
+    /// Until saved hosts have a Mac and a VNC kind of their own: a monitor
+    /// that signs in the way a Mac does is treated as a Mac. A monitor with
+    /// no saved method counts as a Mac too, as the edit form reads it.
+    var vncLooksLikeMac: Bool { (vncAuthMethod ?? .ard) == .ard }
+
+    /// The monitor's pointer mode: Trackpad for a Mac and Touch for any
+    /// other host when none was saved. The edit form's picker is bound to
+    /// it: a choice is stored, the default included.
+    var effectiveVNCPointerMode: VNCPointerMode {
+        get { vncPointerMode ?? (vncLooksLikeMac ? .trackpad : .touch) }
+        set { vncPointerMode = newValue }
+    }
+
+    /// Whether Command sends Control on this monitor: off for a Mac and on
+    /// for any other host when nothing was saved. The edit form's switch is
+    /// bound to it: a choice is stored, the default included.
+    var effectiveVNCCommandSendsControl: Bool {
+        get { vncCommandSendsControl ?? !vncLooksLikeMac }
+        set { vncCommandSendsControl = newValue }
+    }
+
+    /// True when the two entries differ at most in the two input settings
+    /// (the pointer mode, "Command sends Control"), which an open monitor
+    /// takes without reconnecting.
+    func equalsIgnoringInputSettings(_ other: Server) -> Bool {
+        var mine = self
+        var theirs = other
+        mine.vncPointerMode = nil
+        mine.vncCommandSendsControl = nil
+        theirs.vncPointerMode = nil
+        theirs.vncCommandSendsControl = nil
+        return mine == theirs
     }
 
     var displayAddress: String {
@@ -139,6 +189,7 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
         #endif
         case knownHostKey, macAddress, lastKnownAddress
         case kind, vncAuthMethod, cursorBridgeSSHServerID, vncQuality
+        case vncPointerMode, vncCommandSendsControl
     }
 
     /// Read-only key from pre-refactor saved lists, consulted during migration.
@@ -149,6 +200,7 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
     init(id: UUID = UUID(), name: String, host: String, port: Int = 22, username: String,
          kind: ServerKind = .ssh, vncAuthMethod: VNCAuthMethod? = nil,
          cursorBridgeSSHServerID: UUID? = nil, vncQuality: VNCQuality? = nil,
+         vncPointerMode: VNCPointerMode? = nil, vncCommandSendsControl: Bool? = nil,
          group: String? = nil, keyID: UUID? = nil, passwordRef: UUID? = nil,
          lastMultiplexerTarget: String? = nil,
          agentProfileID: String? = nil,
@@ -163,6 +215,8 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
         self.vncAuthMethod = vncAuthMethod
         self.cursorBridgeSSHServerID = cursorBridgeSSHServerID
         self.vncQuality = vncQuality
+        self.vncPointerMode = vncPointerMode
+        self.vncCommandSendsControl = vncCommandSendsControl
         self.group = group
         self.keyID = keyID
         self.passwordRef = passwordRef
@@ -190,6 +244,10 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
         // of throwing, because one entry that fails to decode empties the
         // whole list (ServerStore decodes it all or nothing).
         vncQuality = try? c.decodeIfPresent(VNCQuality.self, forKey: .vncQuality)
+        // The same for the two input settings: absent, or a value this build
+        // does not know, reads as nil, which is the default for the host.
+        vncPointerMode = try? c.decodeIfPresent(VNCPointerMode.self, forKey: .vncPointerMode)
+        vncCommandSendsControl = try? c.decodeIfPresent(Bool.self, forKey: .vncCommandSendsControl)
         group = try c.decodeIfPresent(String.self, forKey: .group)
         keyID = try c.decodeIfPresent(UUID.self, forKey: .keyID)
         passwordRef = try c.decodeIfPresent(UUID.self, forKey: .passwordRef)

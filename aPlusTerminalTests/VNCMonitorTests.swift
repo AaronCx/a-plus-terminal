@@ -1694,6 +1694,142 @@ final class ServerKindCodableTests: XCTestCase {
         XCTAssertFalse(json.contains("vncQuality"), json)
     }
 
+    // MARK: Pointer mode and "⌘ sends Ctrl" (the live keyboard)
+
+    /// A list saved before the two input settings existed: both read as nil,
+    /// everything else loads as before, and loading rewrites nothing.
+    func testMonitorSavedBeforeTheInputSettingsLoadsWithItsDefaults() throws {
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("servers-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        try Data(Self.storeWrittenBy104.utf8).write(to: fileURL)
+
+        let servers = ServerStore(fileURL: fileURL).servers
+        XCTAssertEqual(servers.count, 2, "the whole list loads")
+        let monitor = try XCTUnwrap(servers.first { $0.kind == .vncMonitor })
+        XCTAssertNil(monitor.vncPointerMode)
+        XCTAssertNil(monitor.vncCommandSendsControl)
+        XCTAssertEqual(monitor.effectiveVNCPointerMode, .trackpad, "it signs in the way a Mac does")
+        XCTAssertFalse(monitor.effectiveVNCCommandSendsControl)
+        XCTAssertEqual(monitor.vncAuthMethod, .ard, "the other monitor fields still decode")
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), Self.storeWrittenBy104,
+                       "nothing is rewritten until the user saves something")
+    }
+
+    /// The defaults while saved hosts have no Mac and VNC kinds of their own:
+    /// a monitor that signs in the way a Mac does (or has no saved method, as
+    /// the edit form reads it) is a Mac, with a trackpad and a Command key;
+    /// any other gets Touch and "⌘ sends Ctrl". A saved choice wins either way.
+    func testInputDefaultsFollowHowTheMonitorSignsIn() {
+        func monitor(_ method: VNCAuthMethod?) -> Server {
+            Server(name: "m", host: "h", port: 5900, username: "", kind: .vncMonitor, vncAuthMethod: method)
+        }
+        let cases: [(method: VNCAuthMethod?, mac: Bool)] = [
+            (.ard, true), (.vncPassword, false), (VNCAuthMethod.none, false), (nil, true),
+        ]
+        for (method, mac) in cases {
+            let server = monitor(method)
+            let name = method.map { $0.rawValue } ?? "no saved method"
+            XCTAssertEqual(server.vncLooksLikeMac, mac, name)
+            XCTAssertEqual(server.effectiveVNCPointerMode, mac ? .trackpad : .touch, name)
+            XCTAssertEqual(server.effectiveVNCCommandSendsControl, !mac, name)
+        }
+
+        // What the edit form's two rows write, the default's own value included.
+        var windows = monitor(.vncPassword)
+        windows.effectiveVNCPointerMode = .touch
+        XCTAssertEqual(windows.vncPointerMode, .touch, "a choice is stored even when it is the default")
+        windows.effectiveVNCPointerMode = .trackpad
+        windows.effectiveVNCCommandSendsControl = false
+        XCTAssertEqual(windows.effectiveVNCPointerMode, .trackpad)
+        XCTAssertFalse(windows.effectiveVNCCommandSendsControl)
+        var mac = monitor(.ard)
+        mac.effectiveVNCPointerMode = .touch
+        mac.effectiveVNCCommandSendsControl = true
+        XCTAssertEqual(mac.effectiveVNCPointerMode, .touch)
+        XCTAssertTrue(mac.effectiveVNCCommandSendsControl)
+    }
+
+    func testTheInputSettingsRoundTripThroughTheStore() throws {
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("servers-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let store = ServerStore(fileURL: fileURL)
+        store.add(Server(name: "trackpad", host: "h", port: 5900, username: "", kind: .vncMonitor,
+                         vncAuthMethod: VNCAuthMethod.none, vncPointerMode: .trackpad, vncCommandSendsControl: false))
+        store.add(Server(name: "touch", host: "h", port: 5900, username: "", kind: .vncMonitor,
+                         vncAuthMethod: .ard, vncPointerMode: .touch, vncCommandSendsControl: true))
+        store.add(Server(name: "default", host: "h", port: 5900, username: "", kind: .vncMonitor, vncAuthMethod: .ard))
+        let json = try String(contentsOf: fileURL, encoding: .utf8)
+        XCTAssertTrue(json.contains(#""vncPointerMode" : "touch""#), json)
+        XCTAssertTrue(json.contains(#""vncCommandSendsControl" : true"#), json)
+
+        let reloaded = ServerStore(fileURL: fileURL).servers
+        XCTAssertEqual(reloaded.map(\.vncPointerMode), [.trackpad, .touch, nil])
+        XCTAssertEqual(reloaded.map(\.vncCommandSendsControl), [false, true, nil])
+        XCTAssertEqual(reloaded, store.servers)
+    }
+
+    /// Values from a newer version must not fail the decode: ServerStore
+    /// decodes all or nothing, so one throw would empty the list.
+    func testUnknownInputSettingsReadAsTheDefaultsAndKeepTheList() throws {
+        let json = Self.storeWrittenBy104.replacingOccurrences(
+            of: #""vncAuthMethod" : "ard""#,
+            with: #""vncAuthMethod" : "ard", "vncPointerMode" : "stylus", "vncCommandSendsControl" : "sometimes""#)
+        XCTAssertTrue(json.contains("stylus"))
+        XCTAssertTrue(json.contains("sometimes"))
+        let servers = try JSONDecoder().decode([Server].self, from: Data(json.utf8))
+        XCTAssertEqual(servers.count, 2)
+        let monitor = try XCTUnwrap(servers.first)
+        XCTAssertNil(monitor.vncPointerMode)
+        XCTAssertNil(monitor.vncCommandSendsControl)
+        XCTAssertEqual(monitor.effectiveVNCPointerMode, .trackpad)
+        XCTAssertFalse(monitor.effectiveVNCCommandSendsControl)
+        XCTAssertEqual(monitor.name, "Studio")
+        XCTAssertEqual(monitor.vncAuthMethod, .ard)
+    }
+
+    /// What this build writes. An older build that shares the container (the
+    /// App Store build installed over a beta) asks only for the keys it
+    /// knows, so two more keys do it no harm; and an entry nobody changed is
+    /// written with exactly the keys it had.
+    func testAnEntryWritesTheInputKeysOnlyWhenTheyAreSet() throws {
+        func keys(_ server: Server) throws -> Set<String> {
+            let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(server))
+            return Set(try XCTUnwrap(object as? [String: Any]).keys)
+        }
+        let data = Data(Self.storeWrittenBy104.utf8)
+        let servers = try JSONDecoder().decode([Server].self, from: data)
+        let written = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        XCTAssertEqual(servers.count, written.count)
+        for (server, before) in zip(servers, written) {
+            XCTAssertEqual(try keys(server), Set(before.keys), server.name)
+        }
+
+        var monitor = try XCTUnwrap(servers.first { $0.kind == .vncMonitor })
+        let old = try keys(monitor)
+        monitor.vncPointerMode = .touch
+        XCTAssertEqual(try keys(monitor), old.union(["vncPointerMode"]))
+        monitor.vncCommandSendsControl = true
+        XCTAssertEqual(try keys(monitor), old.union(["vncPointerMode", "vncCommandSendsControl"]))
+    }
+
+    /// The comparison an open monitor's save goes through: the two input
+    /// settings are left out of it and nothing else is.
+    func testEqualsIgnoringInputSettingsStillSeesEveryOtherField() {
+        let base = Server(name: "m", host: "h", port: 5900, username: "", kind: .vncMonitor, vncAuthMethod: .ard)
+        var edited = base
+        edited.vncPointerMode = .touch
+        edited.vncCommandSendsControl = true
+        XCTAssertNotEqual(base, edited)
+        XCTAssertTrue(base.equalsIgnoringInputSettings(edited))
+        XCTAssertTrue(edited.equalsIgnoringInputSettings(base))
+
+        edited.vncQuality = .fast
+        XCTAssertFalse(base.equalsIgnoringInputSettings(edited), "a Quality change is another kind of save")
+        var moved = base
+        moved.port = 5901
+        XCTAssertFalse(base.equalsIgnoringInputSettings(moved))
+    }
+
     func testDisplayAddressOmitsDefaultVNCPort() {
         let vnc = Server(name: "m", host: "studio.local", port: 5900, username: "", kind: .vncMonitor)
         XCTAssertEqual(vnc.displayAddress, "studio.local")

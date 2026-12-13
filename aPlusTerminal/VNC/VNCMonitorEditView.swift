@@ -52,6 +52,13 @@ struct VNCMonitorEditView: View {
                         Text("None").tag(VNCAuthMethod.none)
                     }
                     .pickerStyle(.segmented)
+                    // The entry follows the picker at once (save() stores
+                    // the same value): until the user has chosen them, the
+                    // two rows under "Keyboard and Pointer" show the
+                    // defaults for the method picked here.
+                    .onChange(of: authMethod) { _, method in
+                        server.vncAuthMethod = method
+                    }
 
                     if authMethod == .ard {
                         TextField("Username", text: $server.username)
@@ -82,6 +89,21 @@ struct VNCMonitorEditView: View {
                     Text("Quality")
                 } footer: {
                     Text("Sharp uses more data. Fast suits slow connections.")
+                }
+
+                Section {
+                    Picker("Pointer", selection: $server.effectiveVNCPointerMode) {
+                        Text("Trackpad").tag(VNCPointerMode.trackpad)
+                        Text("Touch").tag(VNCPointerMode.touch)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("vnc.pointerMode")
+                    Toggle("⌘ sends Ctrl", isOn: $server.effectiveVNCCommandSendsControl)
+                        .accessibilityIdentifier("vnc.commandSendsControl")
+                } header: {
+                    Text("Keyboard and Pointer")
+                } footer: {
+                    Text("On, for Windows and Linux: ⌘ and its shortcuts send Ctrl, and the key bar shows Ctrl, Alt and a Windows key. Off, for a Mac: ⌘ is Command. Trackpad moves the pointer like a laptop's trackpad; Touch clicks where you tap.")
                 }
 
                 Section {
