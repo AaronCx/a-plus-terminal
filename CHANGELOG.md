@@ -22,8 +22,8 @@ In the first build after 79, App Store and TestFlight alike:
   fingers tap to right-click and drag to scroll, and a pinch zooms. Zoomed in,
   the picture follows the trackpad's pointer.
 - **Monitor: the whole screen.** The title bar is gone. A small pill floats in
-  a corner, fades after three seconds, and can be dragged to another corner by
-  its grip. It holds Back to Sessions and Disconnect, the keyboard, Control and
+  a corner, fades after three seconds, and can be dragged to another corner. It
+  holds Back to Sessions and Disconnect, the keyboard, Control and
   the pointer mode, Quality, and the pop-out. A monitor still opens view-only.
 - **Windows and Linux monitors:** "⌘ sends Ctrl" in the monitor's edit screen,
   on by default unless it signs in with the macOS login. The key bar then shows

@@ -147,7 +147,7 @@ targetTemplates:
         NSLocalNetworkUsageDescription: "a+Terminal browses your local network for SSH servers you choose to add, checks whether your saved servers are reachable, and sends wake packets when you ask. Everything stays on your network — nothing is collected."
         NSBonjourServices:
           - _ssh._tcp.
-        NSMicrophoneUsageDescription: "a+Terminal uses the microphone for voice dictation into your terminal. Audio is processed entirely on this device and never uploaded anywhere."
+        NSMicrophoneUsageDescription: "a+Terminal uses the microphone for voice dictation into your terminal or a monitor you control. Audio is processed entirely on this device and never uploaded anywhere."
         NSSpeechRecognitionUsageDescription: "a+Terminal transcribes dictation on-device only. Your speech never leaves this iPhone — a+Terminal never falls back to server-based recognition."
         CFBundleURLTypes:
           - CFBundleURLName: com.aaroncx.aplusterminal
