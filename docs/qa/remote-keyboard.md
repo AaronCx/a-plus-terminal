@@ -1,35 +1,39 @@
-# Remote keyboard: what was observed, and what a device still has to show
+# Remote keyboard, pointer modes and the Monitor's new layout: checklist for build N (N: to be filled in)
 
-The Monitor's live keyboard: the key bar above the system keyboard, hardware
-keys, and the keyboard layer (`RemoteKeyboard` in `Packages/PlusRemote`) that
-turns both into key events for the host.
+N is the first TestFlight build (the beta scheme) cut from `develop` after the
+pull request that added this file has merged. Its number goes into the line
+above and into the one message that asks Aaron to run the list. The Duo rows
+(Q35) need a build with laptop mode compiled in; `docs/qa/duo-laptop-mode.md`
+says how to make one.
 
-This file starts with what the simulator showed when the key views were first
-run. The manual checklist for a device, a Mac and a Windows PC is not written
-yet; until it is, and until its rows are filled in on a named build, every
-statement about a device or a real host is unconfirmed.
+Contents: [what the simulator showed](#what-the-simulator-showed),
+[what the key harness showed](#what-the-key-harness-showed),
+[the checklist](#the-checklist).
 
 ## What the simulator showed
 
-Observed on 2026-12-13 with Xcode 27.2, before the compose sheet was deleted.
-Nothing here says anything about a device, a real hardware keyboard, a Mac or
-a Windows host.
+Observed on 2026-12-12 and 2026-12-13 with Xcode 27.2, while this was built.
+Nothing here says anything about a device, a real hardware keyboard, real
+fingers, a Mac or a Windows host.
 
 **Where.**
 
 | Simulator | iOS | What it was used for |
 |---|---|---|
-| iPhone 17 Pro | 26.5 | The software keyboard with the key bar: touches and text typed by XCUITest |
+| iPhone 17 Pro | 26.5 | The pill, the software keyboard with the key bar, the canvas's gestures: touches and text made by XCUITest |
 | iPhone 17 | 26.5 | Hardware keys |
-| iPhone 17 | 27.2 | Hardware keys, and the key bar alone at the bottom. This simulator showed no software keyboard in any run: it behaves as if a hardware keyboard were connected |
+| iPhone 17 | 27.2 | Hardware keys, and the key bar alone at the bottom. This simulator showed no software keyboard in any run: it behaves as if a hardware keyboard were connected. The Monitor's UI tests also pass on it |
 | iPhone Duo | 27.2 | The laptop pose and a real fold, in a build with the fold flag (`DUO_SDK`) |
 
 **How.** A Debug build with the recording backend (`APLUSTERMINAL_TEST_VNC_RECORDER=1`),
 which connects to nothing and lists what it was asked to send. The key views
 write one line to the unified log for every call the system makes on them
-(category `monitor.keys`, only with that backend). Touches and typed text came
-from XCUITest. Hardware keys were keyboard HID events posted inside the
-simulator by a small helper run with `simctl spawn`, not keys typed on the
+(category `monitor.keys`, only with that backend). Taps, drags, pinches,
+two-finger taps and typed text came from XCUITest. Two fingers travelling
+together, three fingers, and fingers that land one after the other came from
+a throwaway test that used XCTest's own, non-public way to make touches; it is
+not in the repository. Hardware keys were keyboard HID events posted inside
+the simulator by a small helper run with `simctl spawn`, not keys typed on the
 Mac's keyboard through the Simulator app: the Mac's console was locked. The
 presses arrived as `UIPress` objects with a `UIKey`, but a real keyboard on a
 device may still differ.
@@ -39,19 +43,50 @@ device may still differ.
 | # | Question | Seen | What followed |
 |---|---|---|---|
 | E1 | With the text view's traits, is a suggestion strip shown, and is anything but `insertText` and `deleteBackward` called? | iOS 26.5, software keyboard: no strip above the keys. Typed text and taps on the keyboard's own keys called `insertText` and `deleteBackward` and nothing else. The keyboard keeps its emoji key and its dictation key | Nothing |
-| E2 | How do a Japanese or Chinese keyboard, and the keyboard's dictation, deliver text? | **Not observed.** No such keyboard was added to a simulator, and dictation needs a device | Nothing changes for either answer. The bar's Dictate key is the way to dictate meanwhile |
+| E2 | How do a Japanese or Chinese keyboard, and the keyboard's dictation, deliver text? | **Not observed.** No such keyboard was added to a simulator, and dictation needs a device | Nothing changes for either answer. The bar's Dictate key is the way to dictate meanwhile. Rows Q4 and Q7 |
 | E3 | Is the bar inside SwiftUI's keyboard safe area, so that the canvas ends above it? | It is inside, but that area could not be used. A view that ignores the container's safe area ended 34 points below the bar's top edge in portrait and 20 in landscape (26.5). With the bar alone at the bottom, the area was stale after a rotation: the canvas ended 56 points above the bar, or 52 below it (27.2). UIKit's keyboard layout guide went through other frames and settled 34 points off. UIKit's keyboard notifications were right above a software keyboard, and carried empty or scaled frames with the bar alone | The bar reports where its own top edge is on the screen, and the screen ends the canvas, the status cards and the pill's room there (`RemoteKeyBarHost.onPlace`, `MonitorKeyboardFocus.barTop`). With that the canvas ended exactly at the bar's top edge in portrait, in landscape, after turning back, and after the keyboard went down and came up, on 26.5 above a software keyboard and on 27.2 with the bar alone |
 | E4 | With a hardware keyboard, is the bar shown alone at the bottom? What are its insets? | Yes. Alone, its bottom inset is the home indicator's: the bar is 128 points tall in portrait (94 and 34) and 72 in landscape (52 and 20). Above a software keyboard it has none: 94 and 52. In landscape the keys start 62 points in, inside the side insets | Nothing: as the bar's container expects |
 | E5 | Does the SwiftUI bar size itself in a `UIInputView`, across a rotation? Does a button style's pressed state change at touch-down? | Yes. A press of 1.2 seconds on the left arrow sent the key down at once, eight repeats and the release | Nothing |
 | E6 | For a hardware key: the press, the key command, or both? Do Escape and Command-period reach the view? Does a press that is not passed on also arrive as `insertText`? | 26.5 and 27.2, both key views: for a letter, Command with C, V and Z, Shift-Command-Z, Tab, Shift-Tab, an arrow, Return, the delete key and Escape **only the press arrives**. No key command fired, and no `insertText` or `deleteBackward` came. Tab and Command-Z held for two seconds: one `pressesBegan`, no command; the keyboard layer repeats. Escape and Command-period reach the view and the Monitor stays open | Nothing. The eight key commands and their pairing with presses stay as a net. See "Command-period" below |
-| E7 | Does a first responder that is not a text input get presses, and raise no keyboard? | Yes to both (26.5, 27.2) | Nothing |
-| E8 | What do `characters` and `charactersIgnoringModifiers` hold? What does a dead key report? Do a modifier alone and Caps Lock produce presses? | US layout only: the simulator's hardware layout could not be switched to German from a script. Shift: the capital ("A", "&"). Control: a control character. Option: the composed symbol ("ç"), which is sent as Alt and the plain key. Command with Shift: `characters` is the **unshifted** key ("z", "5"). A modifier alone is a press with its flag, left and right keys apart. Caps Lock is a press, and every later press carries its flag; its own press carries the flag both when it switches on and when it switches off. A held key is one `pressesBegan`. **Dead key:** Option-E reports an empty `characters`, and the E after it reports "é", in both key views | Under Command and Shift the US pair applies, which the keyboard layer already did. The rule that left a dead key and the key after it to the system was removed: the next key brings the composed letter by itself. That is known for the US layout's Option accents only; a layout whose accent key needs no Option is unobserved |
-| E9 | Does a drag gesture on the whole pill let taps through to its buttons and menus? | Seen when the pill was built (26.5): taps do get through, but a press that starts on an item that opens a menu opens the menu at touch-down and never drags | The pill is dragged by a grip of 20 points at its leading end |
-| E11 | Does a key view keep first responder? | Through a rotation: yes. With a pill menu open and closed (Close, Quality): yes. To the Home screen and back: the text view is given up when the app stops being active and takes the keys again on return, and the keyboard comes back. A real fold on the Duo, flat to laptop and back, with the keyboard up: yes, and a locked Shift stayed locked. A pop-out: not observed, no simulator has Picture in Picture | Nothing |
+| E7 | Does a first responder that is not a text input get presses, and raise no keyboard? | Yes to both (26.5, 27.2), with one exception found later: see "A menu and a bare keyboard" below | Nothing |
+| E8 | What do `characters` and `charactersIgnoringModifiers` hold? What does a dead key report? Do a modifier alone and Caps Lock produce presses? | US layout only: the simulator's hardware layout could not be switched to German from a script. Shift: the capital ("A", "&"). Control: a control character. Option: the composed symbol ("ç"), which is sent as Alt and the plain key. Command with Shift: `characters` is the **unshifted** key ("z", "5"). A modifier alone is a press with its flag, left and right keys apart. Caps Lock is a press, and every later press carries its flag; its own press carries the flag both when it switches on and when it switches off. A held key is one `pressesBegan`. **Dead key:** Option-E reports an empty `characters`, and the E after it reports "é", in both key views | Under Command and Shift the US pair applies, which the keyboard layer already did. The rule that left a dead key and the key after it to the system was removed: the next key brings the composed letter by itself. That is known for the US layout's Option accents only; a layout whose accent key needs no Option is unobserved (row Q18) |
+| E9 | Does a drag gesture on the whole pill let taps through to its buttons and menus? | 26.5: taps get through, but a press that starts on an item that opens a menu opens the menu at touch-down and never drags | The pill is dragged by a grip of 20 points at its leading end |
+| E10 | Two fingers on the canvas: who is asked whether the scroll view's own pinch may begin? Does allowing it take the touches from the pointer, and does refusing it leave the scroll running? Is the canvas asked which recognizers may run together? Can a scroll and a pinch, or a scroll and a drag, both run? | 26.5. **Trackpad mode:** both are asked, first the trackpad surface the touches hit, then the canvas, and both give the one answer. Allowed: the surface's touches are cancelled, the canvas zooms, and nothing reached the host. Refused (two fingers up by 131 points while moving apart by 24): the scroll ran on, eight wheel steps, no zoom. **Touch mode:** the canvas is asked, for its own five recognizers and for the scroll view's pan and pinch, and it is also who is asked which of them may run together, in both orders. Two fingers that land together and move on a slant: apart by 100 points and up by 40 was a zoom and no wheel step, up by 131 and apart by 24 a scroll and no zoom, in both modes. The second finger 150 ms after the first, then both moving: a scroll, with no left button. The first finger 44 points ahead before the second lands: a drag from start to finish, with no wheel step; the canvas's pinch began beside it and ended at the zoom it started from. Whether `delaysContentTouches` changes how a pinch feels cannot be seen in a simulator (row Q27) | No fallback: the scroll view keeps its own pinch. One pair was added to those that never run together, the two-finger tap and the canvas's pinch: without it every pinch in Touch mode ended in a right click on the host |
+| E11 | Does a key view keep first responder? | Through a rotation: yes. The text view through a pill menu, opened and closed: yes (27.2, and 26.5). To the Home screen and back: the text view is given up when the app stops being active and takes the keys again on return, and the keyboard comes back. A real fold on the Duo, flat to laptop and back, with the keyboard up: yes, and a locked Shift stayed locked. A pop-out: not observed, no simulator has Picture in Picture | Nothing for the text view. The view for hardware keys gives the keys up while a pill menu is open and takes them again after it: "A menu and a bare keyboard" below |
 | E12 | In the Duo's laptop pose, where is the bar? | **Above the band.** The bar's frame was 52 points tall and ended exactly at the band's top edge; the keyboard's keys began below the band. The remote picture ended at the bar's top edge | Nothing: the strip above the band is what the rule was written for |
-| E13 | Is `deleteBackward` called again and again while the keyboard's delete key is held? | **No**: a press of 2.5 seconds made by XCUITest called it once (26.5) | Nothing to change. A real finger on a device is still to be tried |
+| E13 | Is `deleteBackward` called again and again while the keyboard's delete key is held? | **No**: a press of 2.5 seconds made by XCUITest called it once (26.5) | Nothing to change. A real finger on a device is still to be tried (row Q3) |
 | E14 | How does XCUITest's typing arrive? | `typeText` arrives as one `insertText` per character, above a software keyboard and with the bar alone; its delete character arrives as `deleteBackward`. With the view for hardware keys in focus, `typeText` fails: XCUITest wants a text input. `typeKey` was not tried | The UI tests check the exact key events for typed text |
-| E15 | Does secure typing take effect on the hidden view, without giving up the keys? | Yes. On 26.5 the system leaves the keyboard out of screenshots while it is on, which only a secure keyboard gets; the bar stays, every typed character arrives, and the view does not resign. Off again, the keyboard is back in screenshots. With the bar alone (27.2), hardware keys and typed text arrive in both states. Which keyboard the eye sees, a third-party keyboard and the dictation key need a device | Nothing: the Secure Typing key stays |
+| E15 | Does secure typing take effect on the hidden view, without giving up the keys? | Yes. On 26.5 the system leaves the keyboard out of screenshots while it is on, which only a secure keyboard gets; the bar stays, every typed character arrives, and the view does not resign. Off again, the keyboard is back in screenshots. With the bar alone (27.2), hardware keys and typed text arrive in both states. Which keyboard the eye sees, a third-party keyboard and the dictation key need a device | Nothing: the Secure Typing key stays. Row Q13 |
+
+### The gestures, one by one
+
+What each gesture sent to the recording backend on the iPhone 17 Pro
+simulator, iOS 26.5. All of them are synthesized touches: they land and lift
+in the same instant and travel in straight lines, which fingers do not.
+
+| Gesture | Trackpad mode | Touch mode |
+|---|---|---|
+| One finger moving | The pointer moves from where it was, slowly and fast, with no button | Left button down where the finger landed, moves, up where it lifted |
+| Tap | Left click where the pointer is, also when the tap is in the black margin | Left click where tapped; nothing in the margin |
+| Two taps | Two left clicks at the pointer | Two left clicks where tapped |
+| Two-finger tap | Right click at the pointer | Right click under the middle of the two fingers, and no left click |
+| Two fingers together | One wheel step per 16 points, at the pointer, upwards and to the right | The same under the middle of the fingers, upwards and to the left; nothing in the margin |
+| Tap, then a touch 0.14 s later that travels | Click, then left button down, moves, up | Not tried as one gesture; its two halves are the rows above |
+| One finger held still | Nothing | Right click where pressed (see "A press that is held" below) |
+| Pinch | Zoom; nothing sent | Zoom; nothing sent |
+| Three fingers together, zoomed in | The picture pans; nothing sent | The picture pans; nothing sent |
+| Three fingers landing 100 ms apart, then moving up together | Nothing sent. The canvas took it for a pinch, not for a pan | The same |
+
+Zoomed in, Trackpad mode: the picture followed the pointer past the visible
+part, with the keyboard down and with it up. Touch mode with the keyboard up:
+two taps near an edge landed on one pixel and a drag near it did not move the
+picture; raising the keyboard after a tap low on the screen brought the tapped
+place back into view. In view-only, one finger panned the zoomed picture and
+nothing was sent by any gesture.
+
+Only a device can show: how casual fingers divide between scroll and zoom,
+two-finger taps whose fingers do not land together, three fingers, and how
+fast the pointer feels.
 
 ### Also seen
 
@@ -65,6 +100,34 @@ device may still differ.
   down, period down, period up, Command up; with Shift it sent the period
   key's shifted character under both; held, it repeated. The Escape key and a
   plain period arrived as before.
+- **A menu and a bare keyboard.** On iOS 26.5, opening one of the pill's menus
+  while the view for hardware keys was first responder brought up the system
+  keyboard, light and without the key bar, for as long as the menu was open.
+  With no first responder it does not come. So that view gives the keys up
+  when a menu opens and takes them again when it closes. With the system
+  keyboard already up nothing changes: it and its bar stay through a menu.
+- **A press that is held, Touch mode.** Presses of 0.6, 0.9 and 1.4 seconds
+  sent the right click at half a second and then, when the finger lifted, a
+  left click at the same place. A press of 2 seconds sent the right click
+  alone. The tap recognizer still accepts a press that short, and it may run
+  together with the long press. That is older than the pointer modes: the
+  build before them sent the same. Left as it was; row Q26 asks what the
+  second click does to a context menu.
+- **A picture that was pinched back.** Zoomed in, then the canvas changed size
+  (the keyboard came up, the phone turned), then pinched back to the whole
+  screen: the picture was fitted as far down as the old offset had been, up to
+  entirely out of sight, until the next pinch. A rotation could do that before
+  the keyboard could. It is now fitted to the canvas wherever the offset was.
+- **A finger that was down when the mode changed.** Found by reading the code,
+  not by a run: a finger still on the trackpad when the pointer mode changed or
+  the phone folded, and lifted within a third of a second, would have clicked.
+  It now does nothing until it has lifted.
+- **A pill that took no touches.** A view at 35 percent opacity took no
+  touches at all on iOS 26.5 (at 60 percent it did), so the resting pill is
+  drawn faint by its colours and not by the view's opacity.
+- **A menu that did not say it had closed.** SwiftUI's `Menu` reported the end
+  of a menu 35 to 55 seconds late, which left the pill awake for good. The
+  pill's menus are UIKit's.
 - **Caps Lock's dot.** Because the Caps Lock key's own press still carries the
   flag when it switches off, the dot on the bar's Shift key stays on until the
   next hardware key.
@@ -81,6 +144,8 @@ device may still differ.
   engine's start (the audio input unit timed out), on this Mac's simulator,
   where no audio input answers. That the keyboard comes back after the sheet
   was not seen in a run; it is covered by a unit test of the focus rule only.
+- **Pop Out Monitor.** No simulator has Picture in Picture, so the pill's last
+  item was never on screen in a run.
 - **A hardware keyboard remembered.** After hardware keys had been posted,
   the simulator showed no software keyboard and the bar was alone at the
   bottom. On the Duo, flat, the software keyboard also went away after
@@ -91,3 +156,109 @@ device may still differ.
   system's speech recognition prompt (the Dictate key, above), the iOS 26.5
   simulator turned no app at all, whatever orientation it was given, until
   it was restarted. The UI test of the one-row bar fails in that state.
+
+## What the key harness showed
+
+Simulator, with our own X host in our own container
+(`scripts/vnc-perf/serve.sh start --role keys`): a real session and the real
+RoyalVNC adapter against a TigerVNC server whose screen is a program that
+writes down every key, button and pointer event it receives. It says nothing
+about a Mac, about Windows or about a device. CI never runs it.
+
+| # | What was sent | What the host wrote down |
+|---|---|---|
+| L1 | "Hello, World!" as one piece of text | Exactly the 32 events of a US keyboard, with Shift around the H, the W and the "!"; the text; nothing left down |
+| L2 | The 26 named keys and the eight modifier keys, one at a time | One press and one release each, under the number sent |
+| L3, L4 | ⌘ for one letter; a click with ⌘ locked | Super around the "c"; a click that carries Super |
+| L5 | The same with "⌘ sends Ctrl", and a hardware Command key | Control in place of Super |
+| L6 | Every shortcut of the bar, for a Mac and for a PC | Modifiers down, key down and up, modifiers up |
+| L7 | A line break, a tab, the delete key, "é", an emoji | Return, Tab, BackSpace, "é", the emoji |
+| L8 | A hardware key held | Six presses and six releases, ending up |
+| L9 | Wheel steps, also in the middle of a drag | The wheel's buttons; the drag keeps its button |
+| L10 | A locked Shift, a held key and a drag, then each way out that keeps the connection | Button up, key up, Shift up, each time |
+| L11 | A held button, then Disconnect. The same with the connection cut at once | Released. Cut at once, the button stayed down on the host until the next connection's first move: that is what the tenth of a second before a disconnect is for |
+| L12 | Text on a German host; "É" and "Ä" on a US and on a German host | The text; the capitals; the host's Caps Lock never changed |
+| L13 | Twenty seconds of pointer moves, keys and wheel steps together | Every key in order, each press with its release. Once more under the thread sanitizer: no report |
+| L14 | 2,000 characters | The same, in order, typed out in 4.0 seconds |
+| L15 | L1, L4 and L11 with 50 ms of delay on what the host sends | As without it. The delay is on one direction only, so it says little about a slow way to the host |
+| L16, L17 | The 95 printable ASCII characters; "Ab" and "aB" under a locked Shift | The same, with their case |
+
+All 17 passed on 2026-12-13, and so did the two tests that do L1, L3, L4 and
+L10 through the real controls: the pill, the key bar, typed text and taps on
+the canvas.
+
+## The checklist
+
+**Everything below is unconfirmed on device until Aaron fills it in.** Until a
+row has a build and a result, what it describes is "fixed in harness,
+unconfirmed on device (build N)".
+
+What you need: a Mac with Screen Sharing on, saved as a monitor with the
+macOS login; Keyboard Viewer open on that Mac (it lights the modifiers a
+client is holding); TextEdit. A hardware keyboard for Q14 to Q20, and a
+second, non-US layout for Q18. A Windows PC with a VNC server, saved with a
+VNC password, for Q22 to Q24.
+
+**Start with Q21.** Everything with ⌘ and ⌥ on a Mac depends on it, and a
+wrong answer there is fixed on its own, before anything else.
+
+### A Mac host, Standard layout
+
+| # | Do this | Expected | Build | Result |
+|---|---|---|---|---|
+| Q1 | Open a Mac monitor. Touch the screen | The remote screen edge to edge, a small pill in a corner, no title bar. Nothing you touch reaches the Mac (view-only) | | |
+| Q2 | Tap the pill's pointer item ("Enable Control", the crossed-out arrow), then its keyboard item | The pointer item shows Trackpad. The system keyboard with the modifier bar above it; the remote screen shrinks above the bar and stays whole | | |
+| Q3 | In TextEdit type a paragraph with capitals, digits and punctuation. Then type quickly over LAN and over Tailscale. Hold the keyboard's delete key | Exactly what was typed. The Mac's Caps Lock light never changes. Note any lag or key out of order, and whether holding delete deletes more than one character | | |
+| Q4 | Dictate a sentence with the bar's Dictate key, then with the keyboard's microphone key | The sentence once each. The keyboard comes back after the Dictate sheet. Note what the microphone key does | | |
+| Q5 | Dictate three lines with Return. Dictate a long text and hide the keyboard half way | Three lines. The long text stops when the keyboard goes | | |
+| Q6 | Type "é", "ü", "ß", "É", an emoji, a flag, a Chinese character | Note what arrives for each | | |
+| Q7 | Add a Japanese keyboard and type a word | Note whether candidates are offered and what the Mac sees before the word is chosen | | |
+| Q8 | Tap ⇧ then a letter. Tap ⌘ and wait a minute, then tap it again. Double-tap ⌘, look at the bar and at Keyboard Viewer, tap ⌘ | A capital, and ⇧ goes off. Nothing on the Mac during the minute. ⌘ shows locked and lights on the Mac, then off | | |
+| Q9 | Tap ⌘, click one file, tap ⌘, click another. Then lock ⇧ and click a third | Two files selected, then the range. No file is opened | | |
+| Q10 | Lock ⇧ and tap → five times; unlock. Hold → on the bar for three seconds in a long line | Five characters selected. The caret moves at a steady pace, once | | |
+| Q11 | With a hardware keyboard hold "x" for three seconds, then ← | A steady stream of about ten a second that starts after a short pause and stops at once on release, never doubled. A host that repeats by itself shows as a burst in the first half second, before the steady stream, or as a stream much faster than ten a second. Say which: the app's own repeat is then switched off for that kind of host | | |
+| Q12 | Shortcuts page: ⌘C then ⌘V; ⌘Space and type a name; ⌘Q; Mission Control; Screenshot. Lock ⌘, tap tab twice, unlock. fn then ←; swipe to F1 to F9 and tap one | Each does on the Mac what it does on a Mac keyboard; the application switcher stays up while ⌘ is locked; start of line. Note any that do nothing: they depend on the Mac's own settings (Mission Control is sent as Control-Up, Screenshot as ⌘⇧5) | | |
+| Q13 | Lock the Mac's screen. Swipe the bar to its last page, turn Secure Typing on and type the password. Note which keyboard the phone shows while it is on. Hide the keyboard and bring it back | It unlocks. Secure Typing is off again when the keyboard comes back | | |
+
+### A hardware keyboard
+
+| # | Do this | Expected | Build | Result |
+|---|---|---|---|---|
+| Q14 | Enable Control, do not tap the keyboard item, and type the paragraph of Q3. Open and close one of the pill's menus and type again | The same text, with nothing on screen. No keyboard comes up with the menu, and typing goes on after it. Then tap the keyboard item: the bar shows alone at the bottom | | |
+| Q15 | Press Caps Lock and type | Capitals; the Mac's own Caps Lock light stays off | | |
+| Q16 | ⌘C, ⌘V, ⌘Z, ⌘A, ⇧⌘Z, Tab, ⇧Tab, ⇧ with arrows, ⌥ with arrows, esc, ⌘-period. Then hold Tab, and hold ⌘Z, for two seconds each | Each reaches the Mac once, never twice, and neither esc nor ⌘-period closes the Monitor. ⌘-period does what it does on the Mac itself (it cancels a dialog). A held Tab or ⌘Z repeats at one steady pace, not two | | |
+| Q17 | ⌘Tab, ⌘Space, ⌘H, ⌘⇧3 | Note which reach the Mac and which iOS keeps. For the ones iOS keeps, the bar's shortcuts page is the way | | |
+| Q18 | ⌥ and a letter. Then a keyboard set to a layout other than US: text; shortcuts with and without ⇧ (on a German layout ⌘⇧7 is ⌘/); and an accent key followed by a letter, with the keyboard item on and with it off | Note what the Mac types and which shortcut it performs. Text keys type what is printed on them. Accent then letter gives the accented letter, with the keyboard item on and off: the simulator showed that for the US layout's ⌥E only, so note the key and the layout if the bare letter arrives | | |
+| Q19 | Hold a key and switch the keyboard off; hold ⇧ and open the app switcher, then come back; hold ⌘ and click | Nothing keeps repeating; no modifier is stuck on the Mac; a second item is selected | | |
+| Q20 | Tap bar keys with the phone's keyboard clicks on, then off; lock a modifier | A light tap each time, a firmer one for a lock; a click only when clicks are on | | |
+
+### Mapping, and a Windows host
+
+| # | Do this | Expected | Build | Result |
+|---|---|---|---|---|
+| Q21 | On the Mac, with Keyboard Viewer open: lock ⌘, then ⌥, then ⌃, then ⇧ | Each lights its own key. **This is the first row to run: everything with ⌘ and ⌥ depends on it.** If ⌘ lights Option, or nothing, write down what lit | | |
+| Q22 | Open the Windows monitor ("⌘ sends Ctrl" on). The bar reads ctrl, alt, win. ^C and ^V from the shortcuts page; ⌘C on a hardware keyboard; ⌥ with F | Copy and paste; ⌘C copies; the File menu opens | | |
+| Q23 | Start; alt-tab; alt-F4 on a spare window; ctrl-alt-del. Tap alt once and wait ten seconds; tap win once and tap it again a second later | Note what each does. The lone taps do nothing: no menu gets focus, Start does not open | | |
+| Q24 | Type the paragraph of Q3 and the characters of Q6; hold a key; Screenshot | Note each result, and whether a held key repeats twice over | | |
+
+### Pointer
+
+| # | Do this | Expected | Build | Result |
+|---|---|---|---|---|
+| Q25 | Trackpad mode: drag one finger slowly and fast; tap; two-finger tap; two-finger drag; tap then drag a window; tap twice | Precise and fast movement; click; context menu; scroll in the natural direction; a drag that ends on lift; double click | | |
+| Q26 | Pick Touch in the pill's pointer menu: tap a button; drag a window; hold a finger on a file for about a second and lift, then for three seconds; two-finger tap; two-finger drag | It clicks where you tapped; the window moves; a context menu each time; the page scrolls. Say whether the menu of the short hold stays open: in the simulator a hold of 0.9 seconds also sent a left click when the finger lifted | | |
+| Q27 | Pinch with two fingers; then drag two fingers together, casually, ten times. In Touch mode, land one finger, then the second, and drag both | Zoom and no scroll; scroll and no zoom. Count how many of the ten zoomed instead. Ten casual two-finger taps: count the context menus. The staggered one may scroll or may drag, and must never do both | | |
+| Q28 | Zoomed in, drag three fingers: landed together, then landed one after the other; once view-only, once with Control on in each pointer mode | The picture pans. Landed together, nothing is sent to the host. Landed one after the other, note whether the pointer moved, the page scrolled or the picture zoomed first (the simulator zoomed). Note any undo or redo banner of iOS | | |
+| Q29 | Zoomed in, in Trackpad mode, move the pointer off the visible part, with the keyboard down and with it up. Then in Touch mode with the keyboard up: tap twice near an edge, drag near an edge, and raise the keyboard after tapping low on the screen | Trackpad: the picture follows the pointer. Touch: the picture stays still under the finger, the double tap lands on one place, and raising the keyboard brings the tapped place into view | | |
+
+### Layouts and ways out
+
+| # | Do this | Expected | Build | Result |
+|---|---|---|---|---|
+| Q30 | Portrait, no keyboard. Swipe up from the bottom edge once, then again | The picture runs to the edges; nothing of the app's is over it but the pill (and, in a beta build with the diagnostics switch on, the frame numbers). The first swipe shows the home indicator, the second leaves the app | | |
+| Q31 | Leave the pill alone for three seconds; tap its keyboard item; drag it by the small grip at its leading end to each corner; open another monitor | It fades to a ghost and still works on the first tap; it snaps to each corner, never covers the Dynamic Island, and is in the same corner in the other monitor. Say whether the grip is easy to catch | | |
+| Q32 | Close, Back to Sessions; reopen; Close, Disconnect | The monitor is still connected in the list, and still in the mode you left it; then it is gone | | |
+| Q33 | Keyboard up, then down, portrait. Once more zoomed in, and pinch back to the whole screen with the keyboard up | The picture resizes with no jump; a two-row bar whose keys line up with the keyboard's; pinched back, the whole remote screen above the bar | | |
+| Q34 | Rotate to landscape with the keyboard up. Zoom in, type, move the pointer | Full screen, the bar in one row; the view follows the pointer | | |
+| Q35 | iPhone Duo: closed, open flat, laptop pose; fold and unfold while typing and while ⌘ is locked; in the laptop pose tap the trackpad's keyboard button, type, hide the keyboard | Standard layout closed and flat (a one-row bar when flat); the deck in the laptop pose, with the keyboard below the fold and the remote screen above it and not covered; no reconnect; text that was being typed goes on across a fold; a locked ⌘ is still locked on the bar and on the Mac after it; no key or button that a finger was holding stays down; no key of the bar sits on the fold; the trackpad is back | | |
+| Q36 | Lock ⌘, then: switch to another app; Disconnect; turn airplane mode on; force-quit the app. Start dragging a window and force-quit during the drag | After the first two the Mac's Keyboard Viewer shows nothing held. After the others note what it shows, and whether reconnecting and moving the pointer clears a stuck button | | |
