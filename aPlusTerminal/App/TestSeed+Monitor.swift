@@ -2,6 +2,7 @@
 import CoreGraphics
 import Foundation
 import Observation
+import OSLog
 import RemoteCore
 import SwiftUI
 
@@ -52,6 +53,20 @@ final class DebugMonitorInputLog {
 
     func connectionStarted() {
         connections += 1
+    }
+}
+
+/// One line for every call the system makes on the Monitor's key views (a
+/// press, a key command, inserted text, a delete, focus), in the unified log
+/// under the category `monitor.keys`: how to see what a keyboard really
+/// delivers. Only while the recording backend is in use, when nothing typed
+/// reaches any host, so no key meant for a real host is ever logged.
+enum MonitorKeyTrace {
+    private static let log = Logger(subsystem: "com.aaroncx.aplusterminal", category: "monitor.keys")
+
+    static func note(_ line: String) {
+        guard TestSeed.recordsMonitorInput else { return }
+        log.notice("\(line, privacy: .public)")
     }
 }
 
@@ -117,6 +132,9 @@ final class DebugRecordingBackend: RemoteDesktopBackend {
 struct MonitorInputProbe: View {
     /// The pill's state: resting, or fully visible.
     var pillResting: Bool
+    /// Which key view has the keys: `none`, `hardwareKeys` or
+    /// `systemKeyboard`.
+    var focus: MonitorKeyFocus
 
     var body: some View {
         let log = TestSeed.monitorInputLog
@@ -126,11 +144,13 @@ struct MonitorInputProbe: View {
             .accessibilityElement()
             .accessibilityIdentifier("monitor.inputLog")
             .accessibilityLabel("Monitor input log")
-            .accessibilityValue(Self.value(pillResting: pillResting, connections: log.connections, words: log.words))
+            .accessibilityValue(Self.value(pillResting: pillResting, focus: focus, connections: log.connections,
+                                           words: log.words))
     }
 
-    static func value(pillResting: Bool, connections: Int, words: [String]) -> String {
-        "pill=\(pillResting ? "resting" : "visible") connections=\(connections) | " + words.joined(separator: " ")
+    static func value(pillResting: Bool, focus: MonitorKeyFocus, connections: Int, words: [String]) -> String {
+        "pill=\(pillResting ? "resting" : "visible") focus=\(focus) connections=\(connections) | "
+            + words.joined(separator: " ")
     }
 }
 #endif

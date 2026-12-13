@@ -51,7 +51,8 @@ struct VNCMonitorLaptopLayout: Equatable {
 struct VNCMonitorLaptopDeck: View {
     let session: VNCMonitorSession
     let layout: VNCMonitorLaptopLayout
-    /// Opens the Monitor's keyboard sheet.
+    /// Raises the Monitor's keyboard, or puts it away: the same wish the
+    /// pill's keyboard item toggles.
     var onKeyboard: () -> Void
 
     var body: some View {

@@ -92,25 +92,6 @@ extension VNCPointerAction {
     }
 }
 
-/// Non-character keys the Control keyboard exposes.
-enum VNCSpecialKey: Equatable {
-    case `return`
-    case escape
-    case tab
-    case delete
-
-    /// The key as the backend is told it. "Delete" is the key above Return:
-    /// BackSpace on the host.
-    var keysym: RemoteKeysym {
-        switch self {
-        case .return: .return
-        case .escape: .escape
-        case .tab: .tab
-        case .delete: .backspace
-        }
-    }
-}
-
 /// A backend's disconnect error → the session's human-readable failure and
 /// its retry rule. The sentence is the backend's own (for RoyalVNC, the SDK's
 /// LocalizedError description, brief §4.2).
@@ -500,16 +481,6 @@ final class VNCMonitorSession: Identifiable, Hashable {
             releaseAllInput()
         }
         drive { $0.setConfiguration(configuration, at: $1) }
-    }
-
-    func sendText(_ text: String) {
-        guard controlEnabled, state == .connected, !text.isEmpty, let connection else { return }
-        VNCComposeText.typeText(text, on: connection)
-    }
-
-    func sendSpecialKey(_ key: VNCSpecialKey) {
-        guard controlEnabled, state == .connected, let connection else { return }
-        VNCComposeText.pressKey(key, on: connection)
     }
 
     /// Single pop-out slot, mirroring `TerminalSession.pipInvalidate`. Set =

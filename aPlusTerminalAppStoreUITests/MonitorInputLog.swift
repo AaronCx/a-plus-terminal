@@ -42,6 +42,10 @@ struct MonitorInputLog: Equatable {
     /// "visible" or "resting".
     var pill: String? { fields["pill"] }
 
+    /// Which key view has the keys: "none", "hardwareKeys" (the view that
+    /// takes hardware keys and raises no keyboard) or "systemKeyboard".
+    var focus: String? { fields["focus"] }
+
     /// How many connections the app started this launch.
     var connections: Int? { fields["connections"].flatMap { Int($0) } }
 
@@ -144,4 +148,82 @@ struct MonitorInputLog: Equatable {
         }
         return pairs
     }()
+}
+
+/// The Monitor's key bar as a UI test finds it: the bar above the system
+/// keyboard, its keys by their identifiers, and the drag that pages its
+/// strip.
+struct MonitorKeyBar {
+    let app: XCUIApplication
+
+    /// The bar's container, backdrop included.
+    var bar: XCUIElement { app.descendants(matching: .any)["monitor.keybar"].firstMatch }
+
+    /// A key by its id: `esc`, `tab`, `control`, `option`, `command`,
+    /// `windows`, `shift`, `left`, `down`, `up`, `right`, `fn`, `f1` to
+    /// `f12`, `forwardDelete`, `home`, `end`, `pageUp`, `pageDown`,
+    /// `secureTyping`, `dictate`, `hideKeyboard`.
+    func key(_ id: String) -> XCUIElement { app.buttons["monitor.key.\(id)"].firstMatch }
+
+    /// A shortcut by its name: `copy`, `paste`, `cut`, `undo`, `selectAll`,
+    /// `spotlight`, `appSwitcher`, `quit`, `missionControl`, `screenshot`,
+    /// `altTab`, `altF4`, `start`, `ctrlAltDel`.
+    func shortcut(_ name: String) -> XCUIElement { app.buttons["monitor.shortcut.\(name)"].firstMatch }
+
+    /// Whether the system's own keyboard is on screen under the bar. With a
+    /// hardware keyboard connected to the simulator it is not, and the bar
+    /// is alone at the bottom.
+    var softwareKeyboardShown: Bool {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return false }
+        return keyboard.frame.intersects(app.windows.firstMatch.frame)
+    }
+
+    /// Pages the strip one page on (or back): a slow drag across it. A swipe
+    /// that starts on one of its keys is too quick to page it.
+    func pageStrip(back: Bool = false) {
+        let frame = bar.frame
+        let twoRows = frame.height > 80
+        // The strip's middle line, below the page dots.
+        let y = frame.minY + (twoRows ? 28 : 31)
+        // Two rows: the strip is as wide as the bar. One row: it starts
+        // after the ten fixed keys and ends where they began, mirrored.
+        let leading = twoRows ? frame.minX : key("right").frame.maxX
+        let trailing = twoRows ? frame.maxX : frame.maxX - (key("esc").frame.minX - frame.minX)
+        let near = leading + (trailing - leading) * 0.15
+        let far = leading + (trailing - leading) * 0.85
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let from = origin.withOffset(CGVector(dx: back ? near : far, dy: y))
+        let to = origin.withOffset(CGVector(dx: back ? far : near, dy: y))
+        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+        // The page settles.
+        usleep(700_000)
+    }
+
+    /// Locks a modifier of the bar: two taps close together. A double tap
+    /// that the simulator delivers too slowly only arms the modifier and
+    /// lets it go again, which sends nothing, so it is simply made again.
+    /// True when the key reads "locked".
+    @discardableResult
+    func lock(_ modifier: XCUIElement) -> Bool {
+        for _ in 0..<4 {
+            if modifier.value as? String == "locked" { return true }
+            if modifier.value as? String == "on for the next key" {
+                // Armed by a tap that got no partner: one more tap lets go.
+                modifier.tap()
+                usleep(500_000)
+            }
+            modifier.doubleTap()
+            usleep(200_000)
+        }
+        return modifier.value as? String == "locked"
+    }
+
+    /// Pages the strip until `element` is on screen, four pages at most.
+    func bringIntoView(_ element: XCUIElement) {
+        let window = app.windows.firstMatch.frame
+        for _ in 0..<4 where !(element.exists && window.contains(element.frame)) {
+            pageStrip()
+        }
+    }
 }

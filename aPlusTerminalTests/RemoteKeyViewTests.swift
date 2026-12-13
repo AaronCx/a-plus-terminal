@@ -1,0 +1,399 @@
+import RemoteCore
+import UIKit
+import XCTest
+@testable import aPlusTerminal
+
+/// The Monitor's two key views, the rule that says which of them has the
+/// keys, the object that moves focus between them, and the rule that makes
+/// a key command and its press one keystroke. What a real keyboard delivers
+/// to these views is not a unit test's to say: the UI tests and
+/// `docs/qa/remote-keyboard.md` have that.
+@MainActor
+final class RemoteKeyViewTests: XCTestCase {
+    private var window: UIWindow?
+    private var keyWindowBefore: UIWindow?
+
+    override func tearDown() async throws {
+        window?.isHidden = true
+        window = nil
+        keyWindowBefore?.makeKey()
+        keyWindowBefore = nil
+        try await super.tearDown()
+    }
+
+    /// The two views in a key window, wired to a focus object as
+    /// `MonitorKeyInput` wires them.
+    private func makeFocus() throws -> (focus: MonitorKeyboardFocus, capture: RemoteKeyCaptureView, text: RemoteTextInputView) {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene, "the test host's scene")
+        keyWindowBefore = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        self.window = window
+        let capture = RemoteKeyCaptureView()
+        let text = RemoteTextInputView()
+        window.rootViewController?.view.addSubview(capture)
+        window.rootViewController?.view.addSubview(text)
+        let focus = MonitorKeyboardFocus()
+        focus.captureView = capture
+        focus.textView = text
+        capture.focusLost = { [weak focus, weak capture] in
+            if let capture { focus?.viewResigned(capture) }
+        }
+        text.focusLost = { [weak focus, weak text] in
+            if let text { focus?.viewResigned(text) }
+        }
+        return (focus, capture, text)
+    }
+
+    // MARK: - A9, the views
+
+    func testTheTextViewSwitchesOffEverythingThatChangesWhatWasTyped() {
+        let view = RemoteTextInputView()
+        XCTAssertEqual(view.autocapitalizationType, .none)
+        XCTAssertEqual(view.autocorrectionType, .no)
+        XCTAssertEqual(view.spellCheckingType, .no)
+        XCTAssertEqual(view.smartQuotesType, .no)
+        XCTAssertEqual(view.smartDashesType, .no)
+        XCTAssertEqual(view.smartInsertDeleteType, .no)
+        XCTAssertEqual(view.inlinePredictionType, .no)
+        XCTAssertEqual(view.mathExpressionCompletionType, .no)
+        XCTAssertEqual(view.writingToolsBehavior, .none)
+        XCTAssertEqual(view.keyboardType, .default, "emoji and other languages stay available")
+        XCTAssertEqual(view.keyboardAppearance, .dark)
+        XCTAssertEqual(view.returnKeyType, .default)
+        XCTAssertFalse(view.enablesReturnKeyAutomatically, "Return is always a key")
+        XCTAssertFalse(view.isSecureTextEntry, "secure typing is off until the user turns it on")
+        XCTAssertTrue(view.hasText, "so the delete key always calls deleteBackward")
+    }
+
+    func testInsertedTextAndDeleteReachTheHandlers() {
+        let view = RemoteTextInputView()
+        var typed: [String] = []
+        var deletes = 0
+        view.handlers.text = { typed.append($0) }
+        view.handlers.backspace = { deletes += 1 }
+        view.insertText("x")
+        view.insertText("two words")
+        view.deleteBackward()
+        XCTAssertEqual(typed, ["x", "two words"])
+        XCTAssertEqual(deletes, 1)
+    }
+
+    func testTheBarIsTheTextViewsAccessoryView() {
+        let view = RemoteTextInputView()
+        XCTAssertNil(view.inputAccessoryView)
+        let bar = UIView()
+        view.accessoryBar = bar
+        XCTAssertTrue(view.inputAccessoryView === bar)
+        XCTAssertNil(RemoteKeyCaptureView().inputAccessoryView, "the view for hardware keys has no bar")
+    }
+
+    func testBothViewsTakeFocusDrawNothingAndLeaveThreeFingerGesturesAlone() {
+        let capture = RemoteKeyCaptureView()
+        let text = RemoteTextInputView()
+        for view in [capture, text] {
+            XCTAssertTrue(view.canBecomeFirstResponder)
+            XCTAssertEqual(view.editingInteractionConfiguration, .none, "the canvas's three-finger pan")
+            XCTAssertFalse(view.isUserInteractionEnabled)
+            XCTAssertFalse(view.isAccessibilityElement)
+        }
+        // The system ties the keyboard to responders that adopt UIKeyInput.
+        XCTAssertFalse((capture as UIResponder) is UIKeyInput, "this view must never raise a keyboard")
+        XCTAssertTrue((text as UIResponder) is UIKeyInput)
+    }
+
+    func testResigningTellsTheOwnerAndTheFocusObject() throws {
+        let (_, capture, text) = try makeFocus()
+        for view in [capture, text] {
+            var resigned = 0
+            var lost = 0
+            view.handlers.resigned = { resigned += 1 }
+            view.focusLost = { lost += 1 }
+            XCTAssertTrue(view.becomeFirstResponder())
+            XCTAssertTrue(view.isFirstResponder)
+            XCTAssertEqual(resigned, 0)
+            XCTAssertTrue(view.resignFirstResponder())
+            XCTAssertEqual(resigned, 1, "whatever is down is released with the keys' focus")
+            XCTAssertEqual(lost, 1)
+            XCTAssertFalse(view.isFirstResponder)
+            // A view that has no focus has none to give up.
+            view.resignFirstResponder()
+            XCTAssertEqual(resigned, 1)
+            XCTAssertEqual(lost, 1)
+        }
+    }
+
+    func testSecureEntryIsSetAndCleared() {
+        let view = RemoteTextInputView()
+        view.setSecureEntry(true)
+        XCTAssertTrue(view.isSecureTextEntry)
+        view.setSecureEntry(true)
+        XCTAssertTrue(view.isSecureTextEntry)
+        view.setSecureEntry(false)
+        XCTAssertFalse(view.isSecureTextEntry)
+    }
+
+    // MARK: - A10, focus
+
+    func testTheFocusRuleOverEveryCombinationOfItsInputs() {
+        for bits in 0..<32 {
+            let connected = bits & 1 != 0
+            let control = bits & 2 != 0
+            let wanted = bits & 4 != 0
+            let active = bits & 8 != 0
+            let sheet = bits & 16 != 0
+            let target = MonitorKeyFocus.target(connectedOrReconnecting: connected, controlEnabled: control,
+                                                keyboardWanted: wanted, sceneActive: active, sheetPresented: sheet)
+            let expected: MonitorKeyFocus = connected && control && active && !sheet
+                ? (wanted ? .systemKeyboard : .hardwareKeys)
+                : .none
+            XCTAssertEqual(target, expected, """
+                connected \(connected), Control \(control), keyboard wanted \(wanted), active \(active), sheet \(sheet)
+                """)
+        }
+        // The four that matter most, spelled out.
+        XCTAssertEqual(MonitorKeyFocus.target(connectedOrReconnecting: true, controlEnabled: false, keyboardWanted: true,
+                                              sceneActive: true, sheetPresented: false), .none, "view-only")
+        XCTAssertEqual(MonitorKeyFocus.target(connectedOrReconnecting: true, controlEnabled: true, keyboardWanted: false,
+                                              sceneActive: true, sheetPresented: false), .hardwareKeys)
+        XCTAssertEqual(MonitorKeyFocus.target(connectedOrReconnecting: true, controlEnabled: true, keyboardWanted: true,
+                                              sceneActive: true, sheetPresented: false), .systemKeyboard)
+        XCTAssertEqual(MonitorKeyFocus.target(connectedOrReconnecting: true, controlEnabled: true, keyboardWanted: true,
+                                              sceneActive: true, sheetPresented: true), .none, "a sheet has the keys")
+    }
+
+    func testApplyMakesExactlyTheWantedViewFirstResponder() throws {
+        let (focus, capture, text) = try makeFocus()
+        XCTAssertEqual(focus.current, .none)
+
+        focus.apply(.hardwareKeys)
+        XCTAssertTrue(capture.isFirstResponder)
+        XCTAssertFalse(text.isFirstResponder)
+        XCTAssertEqual(focus.current, .hardwareKeys)
+
+        // The swap.
+        focus.apply(.systemKeyboard)
+        XCTAssertFalse(capture.isFirstResponder)
+        XCTAssertTrue(text.isFirstResponder)
+        XCTAssertEqual(focus.current, .systemKeyboard)
+
+        // The same again changes nothing.
+        var resigned = 0
+        text.handlers.resigned = { resigned += 1 }
+        focus.apply(.systemKeyboard)
+        XCTAssertTrue(text.isFirstResponder)
+        XCTAssertEqual(resigned, 0, "a net that is cast again must not release anything")
+
+        focus.apply(.hardwareKeys)
+        XCTAssertTrue(capture.isFirstResponder)
+        XCTAssertEqual(focus.current, .hardwareKeys)
+        XCTAssertEqual(resigned, 1)
+
+        focus.apply(.none)
+        XCTAssertFalse(capture.isFirstResponder)
+        XCTAssertFalse(text.isFirstResponder)
+        XCTAssertEqual(focus.current, .none)
+    }
+
+    func testAViewOutsideAWindowIsNotRecordedAsHavingFocus() {
+        let focus = MonitorKeyboardFocus()
+        let capture = RemoteKeyCaptureView()
+        focus.captureView = capture
+        focus.apply(.hardwareKeys)
+        XCTAssertFalse(capture.isFirstResponder)
+        XCTAssertEqual(focus.current, .none, "tried again when the view has a window")
+    }
+
+    func testAResignationApplyDidNotStartPutsTheRecordRight() throws {
+        let (focus, capture, text) = try makeFocus()
+
+        // The text view: the keyboard was taken down by something else, so
+        // it is no longer wanted, and secure typing goes with it.
+        focus.keyboardWanted = true
+        focus.apply(.systemKeyboard)
+        focus.setSecureTyping(true)
+        XCTAssertTrue(focus.secureTyping)
+        XCTAssertTrue(text.isSecureTextEntry)
+        text.resignFirstResponder()
+        XCTAssertEqual(focus.current, .none)
+        XCTAssertFalse(focus.keyboardWanted, "the next touch on the canvas must not raise it again")
+        XCTAssertFalse(focus.secureTyping)
+        XCTAssertFalse(text.isSecureTextEntry)
+
+        // The capture view: the wish for a keyboard is not its to clear.
+        focus.apply(.hardwareKeys)
+        focus.keyboardWanted = true
+        capture.resignFirstResponder()
+        XCTAssertEqual(focus.current, .none)
+        XCTAssertTrue(focus.keyboardWanted)
+    }
+
+    func testAResignationInsideApplyChangesNoWish() throws {
+        let (focus, _, text) = try makeFocus()
+        focus.keyboardWanted = true
+        focus.apply(.systemKeyboard)
+        XCTAssertTrue(text.isFirstResponder)
+
+        // The dictation sheet: the keyboard is let go by apply, and comes
+        // back when the sheet is gone because it is still wanted.
+        focus.apply(.none)
+        XCTAssertFalse(text.isFirstResponder)
+        XCTAssertTrue(focus.keyboardWanted)
+        XCTAssertEqual(focus.current, .none)
+
+        // The swap to hardware keys keeps it as well.
+        focus.apply(.systemKeyboard)
+        focus.apply(.hardwareKeys)
+        XCTAssertTrue(focus.keyboardWanted)
+    }
+
+    func testSecureTypingNeedsTheSystemKeyboardAndGoesOffWithIt() throws {
+        let (focus, _, text) = try makeFocus()
+        focus.setSecureTyping(true)
+        XCTAssertFalse(focus.secureTyping, "no keyboard is up")
+        XCTAssertFalse(text.isSecureTextEntry)
+
+        focus.apply(.hardwareKeys)
+        focus.setSecureTyping(true)
+        XCTAssertFalse(focus.secureTyping, "the view for hardware keys has no keyboard")
+
+        focus.apply(.systemKeyboard)
+        focus.setSecureTyping(true)
+        XCTAssertTrue(focus.secureTyping)
+        XCTAssertTrue(text.isSecureTextEntry)
+        XCTAssertTrue(text.isFirstResponder, "switching it on does not take the keys away")
+        XCTAssertEqual(focus.current, .systemKeyboard)
+
+        // It goes off when the keyboard goes away, by whatever road.
+        focus.apply(.hardwareKeys)
+        XCTAssertFalse(focus.secureTyping)
+        XCTAssertFalse(text.isSecureTextEntry)
+        focus.apply(.systemKeyboard)
+        XCTAssertFalse(focus.secureTyping, "off each time the keyboard comes up")
+        focus.setSecureTyping(true)
+        focus.apply(.none)
+        XCTAssertFalse(focus.secureTyping)
+        XCTAssertFalse(text.isSecureTextEntry)
+    }
+
+    func testTheFocusObjectKeepsWhereTheBarIs() {
+        let focus = MonitorKeyboardFocus()
+        XCTAssertNil(focus.barTop)
+        focus.barPlaced(top: 472)
+        XCTAssertEqual(focus.barTop, 472)
+        focus.barPlaced(top: 190)
+        XCTAssertEqual(focus.barTop, 190)
+        focus.barPlaced(top: nil)
+        XCTAssertNil(focus.barTop)
+    }
+
+    // MARK: - A11, a key command and its press
+
+    func testAPressThenItsCommandIsOneKeystrokeByThePress() {
+        var pairing = KeyCommandPairing()
+        XCTAssertTrue(pairing.pressShouldForward(name: "c", at: 10))
+        XCTAssertFalse(pairing.commandShouldSend(name: "c", at: 10.01), "the press carries it")
+        pairing.pressEnded(name: "c")
+        // Still inside the window after a quick tap.
+        XCTAssertFalse(pairing.commandShouldSend(name: "c", at: 10.04))
+    }
+
+    func testACommandThenItsPressSwallowsThePress() {
+        var pairing = KeyCommandPairing()
+        XCTAssertTrue(pairing.commandShouldSend(name: "c", at: 10), "nothing else has sent it")
+        XCTAssertFalse(pairing.pressShouldForward(name: "c", at: 10.02), "the command was sent as a shortcut")
+        // Swallowed presses are not counted as down.
+        pairing.pressEnded(name: "c")
+        XCTAssertTrue(pairing.commandShouldSend(name: "c", at: 11))
+        // Only one press is swallowed per command.
+        XCTAssertFalse(pairing.pressShouldForward(name: "c", at: 11.01))
+        XCTAssertTrue(pairing.pressShouldForward(name: "c", at: 11.02))
+    }
+
+    func testACommandAloneIsSentEveryTime() {
+        var pairing = KeyCommandPairing()
+        // The system's own repeat, when only commands arrive.
+        for step in 0..<5 {
+            XCTAssertTrue(pairing.commandShouldSend(name: "\t", at: 20 + Double(step) * 0.1))
+        }
+    }
+
+    func testAnotherKeyInsideTheWindowIsNotSwallowed() {
+        var pairing = KeyCommandPairing()
+        XCTAssertTrue(pairing.commandShouldSend(name: "c", at: 10))
+        XCTAssertTrue(pairing.pressShouldForward(name: "v", at: 10.01), "a fast second key")
+        XCTAssertTrue(pairing.pressShouldForward(name: "x", at: 10.02))
+        XCTAssertTrue(pairing.commandShouldSend(name: "z", at: 10.03), "a press of another key does not hold this back")
+    }
+
+    func testAfterTheWindowBothForward() {
+        var pairing = KeyCommandPairing()
+        XCTAssertEqual(KeyCommandPairing.window, 0.05)
+        XCTAssertTrue(pairing.commandShouldSend(name: "c", at: 10))
+        XCTAssertTrue(pairing.pressShouldForward(name: "c", at: 10.06), "a new keystroke")
+        pairing.pressEnded(name: "c")
+        XCTAssertTrue(pairing.commandShouldSend(name: "c", at: 10.12), "a new keystroke")
+    }
+
+    func testACommandIsDroppedForAsLongAsItsPressIsDown() {
+        var pairing = KeyCommandPairing()
+        XCTAssertTrue(pairing.pressShouldForward(name: "z", at: 10))
+        // The command fires again and again while the keys are held: the
+        // keyboard layer already repeats the held key.
+        for time in [10.2, 10.5, 11.0, 12.0] {
+            XCTAssertFalse(pairing.commandShouldSend(name: "z", at: time), "at \(time)")
+        }
+        pairing.pressEnded(name: "z")
+        XCTAssertTrue(pairing.commandShouldSend(name: "z", at: 12.2), "the press has ended and the window has passed")
+    }
+
+    func testTwoPressesOfOneNameNeedTwoEnds() {
+        var pairing = KeyCommandPairing()
+        // The left and the right key of a pair report one name.
+        XCTAssertTrue(pairing.pressShouldForward(name: "z", at: 10))
+        XCTAssertTrue(pairing.pressShouldForward(name: "z", at: 10.5))
+        pairing.pressEnded(name: "z")
+        XCTAssertFalse(pairing.commandShouldSend(name: "z", at: 12), "one of the two is still down")
+        pairing.pressEnded(name: "z")
+        XCTAssertTrue(pairing.commandShouldSend(name: "z", at: 12.1))
+        // An end with nothing down changes nothing.
+        pairing.pressEnded(name: "z")
+        pairing.pressEnded(name: "never pressed")
+        XCTAssertTrue(pairing.pressShouldForward(name: "z", at: 13))
+    }
+
+    func testTheEightKeyCommands() throws {
+        for view in [RemoteKeyCaptureView(), RemoteTextInputView()] {
+            let commands = try XCTUnwrap(view.keyCommands)
+            XCTAssertEqual(commands.count, 8)
+            for command in commands {
+                XCTAssertTrue(command.wantsPriorityOverSystemBehavior, "\(command.input ?? "?")")
+                XCTAssertFalse(command.allowsAutomaticLocalization, "\(command.input ?? "?")")
+                XCTAssertFalse(command.allowsAutomaticMirroring, "\(command.input ?? "?")")
+                // Not "never repeats": when the command is all that arrives,
+                // the system's repeat is the key's only repeat.
+                XCTAssertEqual(command.repeatBehavior, .automatic, "\(command.input ?? "?")")
+            }
+            let found = commands.map { "\($0.input ?? "?")|\($0.modifierFlags.rawValue)" }
+            let command = UIKeyModifierFlags.command.rawValue
+            let shift = UIKeyModifierFlags.shift.rawValue
+            XCTAssertEqual(found, [
+                "\t|0", "\t|\(shift)", "a|\(command)", "c|\(command)", "v|\(command)", "x|\(command)",
+                "z|\(command)", "z|\(command | shift)",
+            ])
+        }
+        // What each one sends when its press never comes.
+        let rows = RemoteKeyCaptureView.commandRows
+        XCTAssertEqual(rows.map(\.shortcut), [
+            RemoteShortcut([], .named(.tab)),
+            RemoteShortcut([.shift], .named(.tab)),
+            RemoteShortcut([.command], .character("a")),
+            RemoteShortcut([.command], .character("c")),
+            RemoteShortcut([.command], .character("v")),
+            RemoteShortcut([.command], .character("x")),
+            RemoteShortcut([.command], .character("z")),
+            RemoteShortcut([.command, .shift], .character("z")),
+        ])
+    }
+}

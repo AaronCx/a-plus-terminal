@@ -2,15 +2,16 @@ import Metal
 import QuartzCore
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 /// Full-screen monitor of a remote screen: a pinch-zoom/pan canvas that runs
-/// edge to edge, state overlays and a floating pill (the way out, the Control
-/// switch, Quality, the pop-out) — plus opt-in Control mode (tap = click,
-/// drag = drag, long-press = right-click, keyboard sheet) with a
-/// client-rendered cursor. Presented as a full-screen cover so the terminal
-/// tab's NavigationStack (and its delicate tab-bar ownership) stays
-/// untouched. It has no navigation bar of its own: the pill is the only way
-/// out, so it is always there.
+/// edge to edge, state overlays and a floating pill (the way out, the
+/// keyboard, the Control switch, Quality, the pop-out) — plus opt-in Control
+/// mode (tap = click, drag = drag, long-press = right-click, a live keyboard
+/// with a key bar) with a client-rendered cursor. Presented as a full-screen
+/// cover so the terminal tab's NavigationStack (and its delicate tab-bar
+/// ownership) stays untouched. It has no navigation bar of its own: the pill
+/// is the only way out, so it is always there.
 /// On an iPhone Duo in the laptop pose the remote screen sits above the fold
 /// and a trackpad (or, view-only, the connection info) below it.
 struct VNCMonitorScreen: View {
@@ -18,15 +19,27 @@ struct VNCMonitorScreen: View {
     @Environment(PiPCoordinator.self) private var pip
     @Environment(AppSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     let session: VNCMonitorSession
 
-    @State private var showKeyboard = false
+    /// Which of the two key views has the keys, and whether the user wants
+    /// the system keyboard. New with every Monitor that appears, so a
+    /// keyboard never comes up by surprise.
+    @State private var focus = MonitorKeyboardFocus()
+    @State private var showDictation = false
+    /// Text the keyboard refused as too long; the notice goes after three
+    /// seconds.
+    @State private var tooLongNotice = false
     /// Whether the pill has faded to its resting state (the pill reports it).
     @State private var pillResting = false
     /// iPhone Duo laptop mode: the fold, read as the terminal reads it
     /// (`DuoLaptopProbes`); see `laptopLayout`.
     @State private var fold = DuoFold.flat
+    /// The software keyboard's top edge while it is up (`DuoLaptopProbes`).
+    /// For laptop mode's strip only: the Standard layout asks the key bar
+    /// where it is (`keyboardCover`).
+    @State private var keyboardTop: CGFloat?
 
     /// iPhone Duo laptop mode: the remote screen above the fold, the deck
     /// (trackpad or connection info) below it. nil is the normal layout, for
@@ -34,9 +47,52 @@ struct VNCMonitorScreen: View {
     ///
     /// Only values change with it, never the view tree around the canvas:
     /// a fold keeps the same canvas (and its display link), connection,
-    /// Control mode and keyboard sheet, and only resizes the canvas.
+    /// Control mode, key views and keyboard, and only resizes the canvas.
     private var laptopLayout: VNCMonitorLaptopLayout? {
         VNCMonitorLaptopLayout(fold: fold, enabled: settings.laptopLayoutWhenHalfFolded)
+    }
+
+    /// Which key view should be first responder now.
+    private var focusTarget: MonitorKeyFocus {
+        MonitorKeyFocus.target(
+            // While reconnecting the keyboard stays up, so a short drop does
+            // not take it down and raise it again; the session drops keys
+            // meanwhile.
+            connectedOrReconnecting: session.state == .connected || session.state == .reconnecting,
+            controlEnabled: session.controlEnabled,
+            keyboardWanted: focus.keyboardWanted,
+            sceneActive: scenePhase == .active,
+            sheetPresented: showDictation
+        )
+    }
+
+    /// First responder is moved here, by explicit calls at the moments that
+    /// can change the answer, and never from a view update.
+    private func applyFocus() {
+        focus.apply(focusTarget)
+    }
+
+    private var keyHandlers: RemoteKeyCaptureView.Handlers {
+        let session = session
+        return RemoteKeyCaptureView.Handlers(
+            keyDown: { session.keyDown($0) },
+            keyUp: { session.keyUp($0) },
+            shortcut: { session.perform($0) },
+            text: { typeOnHost($0) },
+            backspace: { session.tapKey(.named(.backspace)) },
+            // Whatever is down is let go with the keys' focus: a modifier
+            // that stayed locked with no bar on screen to unlock it would be
+            // a trap.
+            resigned: { session.releaseAllInput() }
+        )
+    }
+
+    /// Text from the system keyboard or from dictation. Text longer than
+    /// the keyboard types at all is refused whole, and the user is told.
+    private func typeOnHost(_ text: String) {
+        if !session.typeText(text) {
+            tooLongNotice = true
+        }
     }
 
     var body: some View {
@@ -45,45 +101,29 @@ struct VNCMonitorScreen: View {
             Color.black.ignoresSafeArea()
 
             // Edge to edge: under the Dynamic Island and the home indicator,
-            // and above the keyboard. In laptop mode it ends at the fold: the
-            // deck below is the screen's bottom inset.
-            VNCFramebufferCanvas(session: session, laptopLayout: laptop != nil)
-                .ignoresSafeArea(.container, edges: laptop == nil ? .all : [])
-
-            switch session.state {
-            case .idle, .connecting:
-                statusCard {
-                    ProgressView("Connecting to \(session.server.name)…")
-                }
-            case .authenticating:
-                statusCard {
-                    ProgressView("Authenticating…")
-                }
-            case .reconnecting:
-                statusCard {
-                    ProgressView("Reconnecting…")
-                }
-            case .suspended:
-                VNCStateCard(
-                    systemImage: "pause.circle.fill",
-                    title: "Monitor Paused",
-                    message: "The connection was closed while the app was in the background.",
-                    primaryLabel: "Reconnect",
-                    onPrimary: { session.retry() },
-                    onClose: { closeSession() }
-                )
-            case .failed(let message):
-                VNCStateCard(
-                    systemImage: "exclamationmark.triangle.fill",
-                    title: "Connection Failed",
-                    message: message,
-                    primaryLabel: "Retry",
-                    onPrimary: { session.retry() },
-                    onClose: { closeSession() }
-                )
-            case .connected, .closed:
-                EmptyView()
+            // and above the keyboard and its key bar. In laptop mode it ends
+            // at the fold: the deck below is the screen's bottom inset.
+            GeometryReader { proxy in
+                VNCFramebufferCanvas(session: session, laptopLayout: laptop != nil, onTouch: applyFocus)
+                    .padding(.bottom, laptop == nil ? keyboardCover(of: proxy) : 0)
             }
+            .ignoresSafeArea([.container, .keyboard], edges: laptop == nil ? .all : [])
+
+            // The two key views. Outside every `if` and `switch`: a view
+            // that is made anew is not first responder.
+            MonitorKeyInput(
+                focus: focus,
+                handlers: keyHandlers,
+                makeBar: {
+                    RemoteKeyBarHost.accessory(session: session, focus: focus, onDictate: dictate)
+                },
+                // On the next turn: the view enters its window in the middle
+                // of a view update.
+                onWindow: { Task { @MainActor in applyFocus() } }
+            )
+            .frame(width: 1, height: 1)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
 
             #if MESHYY
             // Beta-only frame statistics, switched on in Settings →
@@ -96,45 +136,83 @@ struct VNCMonitorScreen: View {
             }
             #endif
 
-            // The pill's room is what is left of the screen for content: the
-            // safe area, less the keyboard, and in laptop mode only what is
-            // above the fold. So it is never under the Dynamic Island, on
-            // the home indicator or on the band.
+            // What is left of the screen for content: the safe area, less
+            // the keyboard and its key bar, and in laptop mode only what is
+            // above the fold. The status cards are centred in it, and it is
+            // the pill's room, so the pill is never under the Dynamic
+            // Island, on the home indicator, behind the key bar or on the
+            // band.
             GeometryReader { proxy in
+                let room = CGSize(
+                    width: proxy.size.width,
+                    height: proxy.size.height - (laptop == nil ? keyboardCover(of: proxy) : 0)
+                )
+                ZStack {
+                    statusOverlay
+                    if tooLongNotice {
+                        Text("Too long to type (10,000 characters at most).")
+                            .font(.footnote)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(.regularMaterial, in: Capsule())
+                            .environment(\.colorScheme, .dark)
+                            .frame(maxHeight: .infinity, alignment: .bottom)
+                            .padding(.bottom, 12)
+                            .transition(.opacity)
+                            .task {
+                                try? await Task.sleep(for: .seconds(3))
+                                tooLongNotice = false
+                            }
+                    }
+                }
+                .frame(width: room.width, height: room.height)
                 VNCMonitorPill(
                     session: session,
-                    area: CGRect(origin: .zero, size: proxy.size),
-                    keyboardUp: showKeyboard,
+                    area: CGRect(origin: .zero, size: room),
+                    keyboardUp: focus.current == .systemKeyboard,
                     resting: $pillResting,
-                    onKeyboard: { showKeyboard = true },
-                    onLeave: { dismiss() }
+                    onKeyboard: { focus.keyboardWanted.toggle() },
+                    onLeave: { leave() }
                 )
             }
 
             #if DEBUG
             if TestSeed.recordsMonitorInput {
-                MonitorInputProbe(pillResting: pillResting)
+                MonitorInputProbe(pillResting: pillResting, focus: focus.current)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             #endif
         }
+        // Where the keyboard begins is the key bar's own word
+        // (`keyboardCover`), not SwiftUI's keyboard safe area, which was
+        // seen to be off by the home indicator's inset under a view that
+        // ignores the container's safe area, and stale after a rotation
+        // with the key bar alone at the bottom (iOS 26.5 and 27.2).
+        .ignoresSafeArea(.keyboard)
         // Laptop mode only: the band and the deck, from the fold's top
         // edge to the bottom of the window (`DuoLaptopProbes` lets the
         // screen run there). The canvas, the status cards, the telemetry
         // overlay and the pill above all end at the fold.
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let laptop {
-                VNCMonitorLaptopDeck(session: session, layout: laptop) {
-                    showKeyboard = true
+                VStack(spacing: 0) {
+                    // Whatever part of the keyboard reaches above the band
+                    // (its key bar, if the system puts it there): a clear
+                    // strip it comes up over, so it never sits on the remote
+                    // picture.
+                    Color.clear
+                        .frame(height: keyboardStrip(above: laptop))
+                    VNCMonitorLaptopDeck(session: session, layout: laptop) {
+                        focus.keyboardWanted.toggle()
+                    }
                 }
             }
         }
-        // The keyboard comes up only in the keyboard sheet, so the
-        // keyboard's top edge is not needed here.
-        .modifier(DuoLaptopProbes(fold: $fold, keyboardTop: .constant(nil), laptop: laptop != nil))
-        .sheet(isPresented: $showKeyboard) {
-            VNCKeyboardSheet(session: session)
-                .presentationDetents([.height(280)])
+        .modifier(DuoLaptopProbes(fold: $fold, keyboardTop: $keyboardTop, laptop: laptop != nil))
+        .sheet(isPresented: $showDictation, onDismiss: applyFocus) {
+            DictationSheet { text, appendReturn in
+                typeOnHost(appendReturn ? text + "\n" : text)
+            }
         }
         // The navigation bar that sat under the status bar is gone, and its
         // clock would sit on the remote picture.
@@ -145,6 +223,36 @@ struct VNCMonitorScreen: View {
         // user out of the app.
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .bottom)
+        .animation(.easeOut(duration: 0.2), value: tooLongNotice)
+        // Who has the keys follows these five, and nothing else.
+        .onChange(of: session.state) { _, state in
+            if state != .connected && state != .reconnecting {
+                focus.keyboardWanted = false
+            }
+            applyFocus()
+        }
+        .onChange(of: session.controlEnabled) { _, enabled in
+            if !enabled {
+                focus.keyboardWanted = false
+            }
+            applyFocus()
+        }
+        .onChange(of: focus.keyboardWanted) { applyFocus() }
+        // A sheet takes first responder and nothing gives it back.
+        .onChange(of: showDictation) { applyFocus() }
+        .onChange(of: scenePhase) { applyFocus() }
+        .onChange(of: HardwareKeyboardMonitor.shared.isConnected) { _, connected in
+            // Its keys' releases will never be reported.
+            if !connected {
+                session.releaseHardwareKeys()
+            }
+        }
+        .onChange(of: laptop != nil) {
+            // The screen changed shape under the fingers: what a touch holds
+            // is let go. Text that is being typed, locked modifiers and the
+            // keyboard itself stay.
+            session.releaseTouchInput()
+        }
         .onAppear { pip.vncScreenAppeared(session) }
         .onDisappear {
             // "Back to Sessions" leaves the session connected: nothing may
@@ -154,9 +262,81 @@ struct VNCMonitorScreen: View {
         }
     }
 
+    /// How much of a view's bottom the keyboard and its key bar cover: the
+    /// view is `proxy`'s, and the top edge is where the key bar says it is
+    /// on the screen. Nothing while the system keyboard is not up, and
+    /// never so much that less than a strip of the view is left.
+    private func keyboardCover(of proxy: GeometryProxy) -> CGFloat {
+        guard focus.current == .systemKeyboard, let top = focus.barTop else { return 0 }
+        let frame = proxy.frame(in: .global)
+        return min(max(0, frame.maxY - top), max(0, frame.height - 80))
+    }
+
+    /// Laptop mode: how much of the keyboard reaches above the fold's band.
+    /// Zero when the keyboard is down, or starts at or below the band. Never
+    /// more than the key bar is tall: UIKit sends scaled keyboard frames in
+    /// the middle of a rotation, and one of those must not swallow the canvas.
+    private func keyboardStrip(above laptop: VNCMonitorLaptopLayout) -> CGFloat {
+        let overlap = keyboardTop.map { max(0, laptop.split.band.minY - $0) } ?? 0
+        return min(overlap, RemoteBarLayout(width: laptop.split.band.width).height)
+    }
+
+    /// The bar's Dictate key. The keyboard is let go first, by `apply`, so
+    /// that it comes back when the sheet is gone.
+    private func dictate() {
+        focus.apply(.none)
+        showDictation = true
+    }
+
+    /// Leaves the Monitor; the session stays as it is. The keys' focus goes
+    /// first: a first responder must not outlive its screen.
+    private func leave() {
+        focus.apply(.none)
+        dismiss()
+    }
+
     private func closeSession() {
         vncManager.close(session)
-        dismiss()
+        leave()
+    }
+
+    /// The card for a session that is not connected.
+    @ViewBuilder
+    private var statusOverlay: some View {
+        switch session.state {
+        case .idle, .connecting:
+            statusCard {
+                ProgressView("Connecting to \(session.server.name)…")
+            }
+        case .authenticating:
+            statusCard {
+                ProgressView("Authenticating…")
+            }
+        case .reconnecting:
+            statusCard {
+                ProgressView("Reconnecting…")
+            }
+        case .suspended:
+            VNCStateCard(
+                systemImage: "pause.circle.fill",
+                title: "Monitor Paused",
+                message: "The connection was closed while the app was in the background.",
+                primaryLabel: "Reconnect",
+                onPrimary: { session.retry() },
+                onClose: { closeSession() }
+            )
+        case .failed(let message):
+            VNCStateCard(
+                systemImage: "exclamationmark.triangle.fill",
+                title: "Connection Failed",
+                message: message,
+                primaryLabel: "Retry",
+                onPrimary: { session.retry() },
+                onClose: { closeSession() }
+            )
+        case .connected, .closed:
+            EmptyView()
+        }
     }
 
     private func statusCard(@ViewBuilder content: () -> some View) -> some View {
@@ -199,78 +379,6 @@ private struct VNCStateCard: View {
     }
 }
 
-/// Text entry forwarded to the host — the way past a locked Mac's password
-/// field from the phone. Secure by default (passwords are the primary use).
-private struct VNCKeyboardSheet: View {
-    let session: VNCMonitorSession
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    @State private var secure = true
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        VStack(spacing: 14) {
-            Text("Type on \(session.server.name)")
-                .font(.headline)
-            HStack {
-                Group {
-                    if secure {
-                        SecureField("Text to send", text: $text)
-                    } else {
-                        TextField("Text to send", text: $text)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                    }
-                }
-                .textFieldStyle(.roundedBorder)
-                .focused($focused)
-                .onSubmit { sendWithReturn() }
-                Button {
-                    secure.toggle()
-                    // Swapping SecureField/TextField drops first-responder;
-                    // re-focus so typing continues uninterrupted.
-                    focused = true
-                } label: {
-                    Image(systemName: secure ? "eye.slash" : "eye")
-                }
-                .accessibilityLabel(secure ? "Show text" : "Hide text")
-            }
-            HStack(spacing: 10) {
-                Button("Send") { send(appendReturn: false) }
-                    .buttonStyle(.bordered)
-                    .disabled(text.isEmpty)
-                Button("Send + Return") { sendWithReturn() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(text.isEmpty)
-            }
-            HStack(spacing: 10) {
-                Button("Esc") { session.sendSpecialKey(.escape) }
-                Button("Tab") { session.sendSpecialKey(.tab) }
-                Button("Delete") { session.sendSpecialKey(.delete) }
-                Button("Return") { session.sendSpecialKey(.return) }
-            }
-            .buttonStyle(.bordered)
-            .font(.callout)
-        }
-        .padding(20)
-        .onAppear { focused = true }
-    }
-
-    private func sendWithReturn() {
-        send(appendReturn: true)
-    }
-
-    private func send(appendReturn: Bool) {
-        guard !text.isEmpty else { return }
-        session.sendText(text)
-        if appendReturn {
-            session.sendSpecialKey(.return)
-        }
-        text = ""
-    }
-}
-
 /// UIScrollView-hosted canvas showing the remote screen, with the
 /// client-rendered cursor overlay and (in Control mode) tap/drag/long-press
 /// forwarding. View-only unless the session's Control mode is enabled.
@@ -283,6 +391,8 @@ struct VNCFramebufferCanvas: UIViewRepresentable {
     let session: VNCMonitorSession
     /// iPhone Duo laptop mode: the canvas ends at the fold.
     var laptopLayout = false
+    /// A touch began on the canvas.
+    var onTouch: () -> Void = {}
 
     func makeUIView(context: Context) -> VNCCanvasScrollView {
         let view = VNCCanvasScrollView()
@@ -297,6 +407,7 @@ struct VNCFramebufferCanvas: UIViewRepresentable {
     }
 
     func updateUIView(_ view: VNCCanvasScrollView, context: Context) {
+        view.onTouch = onTouch
         view.laptopLayout = laptopLayout
         view.display(
             size: session.framebufferSize,
@@ -320,6 +431,10 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     /// Pointer events mapped to framebuffer pixels (Control mode only).
     var onPointer: ((VNCPointerAction, CGPoint) -> Void)?
     var onTap: ((CGPoint) -> Void)?
+    /// A touch began on the canvas, in any mode. The screen makes sure the
+    /// keys' focus is where it should be: a cheap net under everything that
+    /// can move first responder without telling it.
+    var onTouch: (() -> Void)?
 
     /// The zooming container: its bounds are the coordinate space of
     /// `VNCPointMapping`, the cursor layer and the Metal view, whatever the
@@ -363,6 +478,7 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     private var lastActiveTick: CFTimeInterval = 0
     private static let idleInterval: CFTimeInterval = 0.5
 
+    private let touchReporter = VNCTouchBeganReporter()
     private lazy var tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap))
     private lazy var longPressRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress))
     private lazy var dragRecognizer: UIPanGestureRecognizer = {
@@ -429,6 +545,9 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
                                                name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appWillEnterForeground),
                                                name: UIApplication.willEnterForegroundNotification, object: nil)
+
+        touchReporter.onTouch = { [weak self] in self?.onTouch?() }
+        addGestureRecognizer(touchReporter)
 
         tapRecognizer.delegate = self
         longPressRecognizer.delegate = self
@@ -710,6 +829,25 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         )
         cursorLayer.isHidden = false
         CATransaction.commit()
+    }
+}
+
+/// Tells of the first touch of every touch sequence on the canvas, and then
+/// fails: it never recognizes, so it never competes with a recognizer that
+/// acts on the touch, and it holds no touch back from the views.
+private final class VNCTouchBeganReporter: UIGestureRecognizer {
+    var onTouch: (() -> Void)?
+
+    init() {
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        onTouch?()
+        state = .failed
     }
 }
 
