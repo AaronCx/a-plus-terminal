@@ -6,6 +6,19 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: the handshake, internal to the package, as a state machine with
+  no socket and no clock: versions 3.3, 3.7 and 3.8 (a greeting above 3.8,
+  such as a Mac's 3.889, is answered with 3.8), security types None and VNC
+  authentication, ClientInit and ServerInit, with every length of
+  `docs/protocol/rfb.md`, section 19, rows 1, 2 and 5 checked before a byte
+  is kept. The VNC password response is DES through CommonCrypto with each
+  key byte mirrored (section 3.7 of the notes has the vectors). A
+  credential's bytes live in a buffer that is wiped after its one use and
+  never shown. The login by account (type 30) is not built yet, and until it
+  is nothing is taken from a host that offers it: such a host's VNC password
+  challenge is never answered, so an account's password cannot leave as a
+  response whose key can be searched for offline. CommonCrypto joins the
+  allowed imports.
 - `PlusRFB`: the byte stream the client will read and write, and its first
   carrier, both internal to the package. `RemoteByteStream` is the seam
   between the client and whatever carries its bytes: bytes arrive only when

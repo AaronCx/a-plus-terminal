@@ -31,7 +31,7 @@ products='PlusARD PlusRFB RemoteCore'
 test_targets='PlusARDTests PlusRFBTests RemoteCoreTests'
 # Modules a source or test file may import. Extend it in the commit that
 # needs the framework; a module that is not Apple's or ours never goes here.
-allowed_imports='CoreGraphics Foundation IOSurface Network PlusARD PlusRFB RemoteCore Synchronization XCTest'
+allowed_imports='CommonCrypto CoreGraphics Foundation IOSurface Network PlusARD PlusRFB RemoteCore Synchronization XCTest'
 forbidden_sources='LibVNC TigerVNC noVNC UltraVNC Marionette iShareScreen Pippin OrchardScreen OpenScreens'
 
 fail=0
