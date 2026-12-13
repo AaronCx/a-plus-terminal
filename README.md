@@ -2,7 +2,7 @@
 
 **The only agent control surface that works with any agent, on your own machine, over your own network, with no account and no relay.**
 
-An agent asks for permission; your phone tells you; one tap answers it — and none of it touches a server that isn't yours. a+Terminal is a privacy-first iOS SSH terminal, **agent- and multiplexer-agnostic**: any CLI AI coding agent (Claude Code, Codex, aider, Gemini CLI, Hermes, …), any multiplexer (tmux, zellij, screen), over plug-and-play profiles you can extend yourself. The zero-data-collection claim is CI-enforced: a build fails if a network symbol appears outside the audited SSH/meshyy/VNC layers.
+An agent asks for permission; your phone tells you; one tap answers it — and none of it touches a server that isn't yours. a+Terminal is a privacy-first iOS SSH terminal, **agent- and multiplexer-agnostic**: any CLI AI coding agent (Claude Code, Codex, aider, Gemini CLI, Hermes, …), any multiplexer (tmux, zellij, screen), over plug-and-play profiles you can extend yourself. The zero-data-collection claim is CI-enforced: a build fails if a network symbol appears outside the audited SSH/meshyy/VNC layers (the VNC layer includes our own client, PlusRFB, in `Packages/PlusRemote`).
 
 [![Download on the App Store](https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg)](https://apps.apple.com/app/id6779393452)
 
