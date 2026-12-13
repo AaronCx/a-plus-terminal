@@ -17,7 +17,10 @@ encodes.
   sees both.
 - **Dependency policy is closed.** SwiftTerm, Citadel, swift-crypto, meshyy,
   XcodeGen (build-time), and the vendored RoyalVNCKit. Proposing a new
-  dependency is a design discussion, not a commit.
+  dependency is a design discussion, not a commit, and
+  `scripts/check-deps.sh` fails the build on one. `Packages/PlusRemote` is
+  the project's own code with no dependencies; it has its own rules in
+  `Packages/PlusRemote/CLAUDE.md`, including which sources may be read.
 - **The Xcode project is generated.** Edit `project.yml`, run
   `make generate`; never commit `aPlusTerminal.xcodeproj` edits.
 - **Tests ride with the change.** Live meshyy tests skip cleanly on machines
@@ -37,6 +40,8 @@ make generate   # XcodeGen → project
 make build      # first available iPhone simulator
 make test       # full suite
 make build-appstore test-appstore check-appstore   # App Store candidate (no meshyy)
+make test-plusremote       # Packages/PlusRemote alone: swift build, swift test (also part of make test)
+make test-plusremote-ios   # the same package, built and tested for the iOS simulator
 ```
 
 ## Reporting bugs
