@@ -186,6 +186,9 @@ struct ReferenceDecoder {
     var listed: Set<Int> = [1, 5, 16, -239, -223, -224]
     /// rfb.md 19, row 19.
     var cursorSideLimit = 1024
+    /// rfb.md 19, row 5.
+    var framebufferSideLimit = 16_384
+    var framebufferPixelLimit = 40_000_000
 
     /// ZRLE's one zlib stream for the whole connection (rfb.md 7.7).
     private let stream = ReferenceInflater()
@@ -517,7 +520,7 @@ struct ReferenceDecoder {
         // The same size as now: nothing at all.
         if w == width && h == height { return }
         // rfb.md 19, row 5.
-        if w < 1 || h < 1 || w > 16_384 || h > 16_384 || w * h > 40_000_000 {
+        if w < 1 || h < 1 || w > framebufferSideLimit || h > framebufferSideLimit || w * h > framebufferPixelLimit {
             throw Refusal(reason: "framebuffer \(w)x\(h)")
         }
         // The top-left part both sizes share is kept; the rest is black.
@@ -571,6 +574,8 @@ struct ReferenceDecoder {
 final class ReferenceInflater {
     private let state: UnsafeMutablePointer<z_stream>
     private var usable: Bool
+    /// Bytes of the last input that the stream's end left unread.
+    private(set) var unread = 0
 
     init() {
         state = UnsafeMutablePointer<z_stream>.allocate(capacity: 1)
@@ -624,6 +629,7 @@ final class ReferenceInflater {
                 // waits.
                 if written < room.count { break }
             }
+            unread = Int(state.pointee.avail_in)
             state.pointee.next_in = nil
             state.pointee.avail_in = 0
         }

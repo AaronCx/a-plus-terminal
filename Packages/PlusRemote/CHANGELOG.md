@@ -6,6 +6,16 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: fuzz tests for everything that reads what a host sends: the
+  handshake, the framer, each decoder at each pixel format, one ZRLE tile,
+  Hextile's lengths, the bounded inflate, pointer shapes, clipboard text, and
+  the whole client. In this process, from fixed seeds and with a fixed number
+  of cases, so a run can be had again. Each case asks for eight things, from
+  "no store outside the pixels" to "the same picture as the plain decoder of
+  the tests"; `Tests/PlusRFBTests/FuzzTests.swift` lists them. A file names the
+  case that is running, and a watchdog ends one that does not end itself.
+  In the client they have found nothing wrong so far; in the notes, the bound
+  of section 19, row 25, which was one item too low.
 - `PlusRFB`: a ledger of the memory the client asks for itself, internal to
   the package and only there for tests. `RFBLimits.memory` counts every
   buffer whose size follows from something a host sent (a field of the

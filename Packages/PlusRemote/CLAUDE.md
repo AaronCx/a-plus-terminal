@@ -132,3 +132,17 @@ two share, the same tests twice more:
 swift test -c release -Xswiftc -enable-testing    # the optimiser moves Swift's own run-time checks, and what ships is optimised
 swift test --sanitize=thread
 ```
+
+By hand, before a change to anything that reads what a host sends:
+
+```sh
+PLUSRFB_FUZZ_CASES=500000 swift test --filter FuzzTests    # so many inputs for each target, where an ordinary run tries a few thousand
+swift test --sanitize=address
+```
+
+A fuzz test makes its inputs from fixed seeds, so every run tries the same
+ones. One that fails prints its name, `<target>:<seed>:<case>`, and
+`PLUSRFB_FUZZ_ONLY=<target>:<seed>:<case> swift test --filter FuzzTests` runs
+that input again and prints it. After a crash the name is in the file the run
+named at its start. Whatever is found is cut down by hand and becomes a named
+test of the part that was wrong, beside the fix.

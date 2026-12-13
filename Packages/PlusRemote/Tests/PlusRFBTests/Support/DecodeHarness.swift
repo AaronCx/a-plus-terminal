@@ -45,14 +45,43 @@ final class DecodeHarness {
     private(set) var resizes: [RemotePixelSize] = []
     private(set) var cutTexts: [[UInt8]] = []
 
+    // What the client did to get there, and what it held.
+    /// Pieces handed to the framer.
+    private(set) var pieces = 0
+    /// Items the framer made.
+    private(set) var items = 0
+    /// The most by which twice a piece's items exceeded its bytes: 6 at
+    /// most (docs/protocol/rfb.md, section 19, row 25).
+    private(set) var mostItemsAheadOfBytes = 0
+    /// The most bytes the framer held of a unit it was putting together.
+    private(set) var mostAssembling = 0
+    private(set) var largestPiece = 0
+    /// The largest framebuffer there was, by its pixels.
+    private(set) var largestSize: RemotePixelSize
+    /// The rectangles that began on each of `earlier`.
+    private(set) var begunEarlier: [[PixelRect]] = []
+    private let limits: RFBLimits
+    /// The framebuffer in use, on the ledger of the client's own memory, as
+    /// `RFBFramebuffer.make` puts one there.
+    private var canvasMemory: CountedMemory?
+
+    /// - Parameter scratch: the decoders' memory, for a caller that makes
+    ///   thousands of harnesses and will not build a colour table for each.
     init?(width: Int, height: Int, format: RFBPixelFormat, listed: [Int32] = DecodeHarness.listed,
-          limits: RFBLimits = .standard, atStart: Bool = false, patterned: Bool = true) {
-        guard let canvas = GuardedCanvas(width: width, height: height, atStart: atStart, patterned: patterned),
-              let decoder = try? RectangleDecoder(format: format, limits: limits) else { return nil }
+          limits: RFBLimits = .standard, atStart: Bool = false, patterned: Bool = true, scratch: DecodeScratch? = nil) {
+        guard let canvas = GuardedCanvas(width: width, height: height, atStart: atStart, patterned: patterned) else { return nil }
+        if let scratch {
+            decoder = RectangleDecoder(scratch: scratch, limits: limits)
+        } else {
+            guard let made = try? RectangleDecoder(format: format, limits: limits) else { return nil }
+            decoder = made
+        }
         self.format = format
         self.canvas = canvas
-        self.decoder = decoder
         self.atStart = atStart
+        self.limits = limits
+        largestSize = RemotePixelSize(width: width, height: height)
+        canvasMemory = limits.counted(4 * width * height)
         framer = ServerMessageFramer(format: format, size: RemotePixelSize(width: width, height: height),
                                      listed: ListedExtensions(encodings: listed), limits: limits, ledger: ledger)
     }
@@ -65,6 +94,8 @@ final class DecodeHarness {
     var isBetweenMessages: Bool { framer.isBetweenMessages }
     /// Received bytes that something still refers to.
     var retainedBytes: Int { ledger.retained }
+    /// The most received bytes that were held at any moment.
+    var mostRetainedBytes: Int { ledger.peak }
 
     /// Feeds `stream`, cut into pieces as `chunking` says, each piece a
     /// chunk of its own. Returns the failure, if this or an earlier call
@@ -76,13 +107,19 @@ final class DecodeHarness {
             // larger buffer does not.
             let padded = Data([0x5a, 0xa5, 0x5a] + piece)
             let chunk = Chunk(padded[3...], ledger: ledger)
+            let before = items
             do {
                 try framer.consume(chunk.whole) { (item: FramedItem) throws(RFBFailure) in
+                    self.items += 1
                     try self.handle(item)
                 }
             } catch {
                 failure = error
             }
+            pieces += 1
+            largestPiece = max(largestPiece, piece.count)
+            mostItemsAheadOfBytes = max(mostItemsAheadOfBytes, 2 * (items - before) - piece.count)
+            mostAssembling = max(mostAssembling, framer.assemblingBytes)
         }
         return failure
     }
@@ -110,10 +147,14 @@ final class DecodeHarness {
             guard let next = GuardedCanvas(width: size.width, height: size.height, atStart: atStart, patterned: false) else {
                 throw .outOfMemory(width: size.width, height: size.height)
             }
+            let nextMemory = limits.counted(4 * size.width * size.height)
             try next.framebuffer.copySharedTopLeft(from: canvas.framebuffer)
             next.rebase()
             earlier.append(canvas)
+            begunEarlier.append(begun)
             canvas = next
+            canvasMemory = nextMemory
+            if size.width * size.height > largestSize.width * largestSize.height { largestSize = size }
             begun = []
             completed = []
             resizes.append(size)
@@ -123,6 +164,13 @@ final class DecodeHarness {
         case .cutText(let slice, _):
             cutTexts.append(slice.withBytes { Array($0) })
         }
+    }
+
+    /// Whether nothing changed outside the rectangles the framer accepted,
+    /// in every framebuffer there was.
+    var isContained: Bool {
+        for (one, rectangles) in zip(earlier, begunEarlier) where !one.isUnchanged(outside: rectangles) { return false }
+        return canvas.isUnchanged(outside: begun)
     }
 
     // MARK: The checks every decoder test ends with

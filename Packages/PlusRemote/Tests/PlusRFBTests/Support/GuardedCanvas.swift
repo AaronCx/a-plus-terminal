@@ -1,4 +1,6 @@
+import Foundation
 import RemoteCore
+import Synchronization
 import XCTest
 @testable import PlusRFB
 
@@ -31,18 +33,30 @@ final class GuardedCanvas {
         self.height = height
         self.framebuffer = framebuffer
         baseline = []
-        if patterned {
-            var generator = SplitMix64(seed: seed)
-            var words: [UInt32] = []
-            words.reserveCapacity(width * height)
-            for _ in 0..<(width * height) {
-                let drawn = UInt32(truncatingIfNeeded: generator.next())
-                // A fourth byte from 0x40 to 0x7f: never 255, never 0.
-                words.append((drawn & 0x00ff_ffff) | (0x40 + ((drawn >> 24) & 0x3f)) << 24)
-            }
-            write(words)
-        }
+        if patterned { write(Self.pattern(width * height, seed: seed)) }
         baseline = pixels()
+    }
+
+    /// The longest pattern made so far, with its seed. Every shorter one
+    /// with that seed is its beginning, so thousands of canvases cost one
+    /// pattern.
+    private static let longest = Mutex<(seed: UInt64, words: [UInt32])>((0, []))
+
+    private static func pattern(_ count: Int, seed: UInt64) -> [UInt32] {
+        longest.withLock { longest in
+            if longest.seed != seed || longest.words.count < count {
+                var generator = SplitMix64(seed: seed)
+                var words: [UInt32] = []
+                words.reserveCapacity(count)
+                for _ in 0..<count {
+                    let drawn = UInt32(truncatingIfNeeded: generator.next())
+                    // A fourth byte from 0x40 to 0x7f: never 255, never 0.
+                    words.append((drawn & 0x00ff_ffff) | (0x40 + ((drawn >> 24) & 0x3f)) << 24)
+                }
+                longest = (seed, words)
+            }
+            return Array(longest.words[..<count])
+        }
     }
 
     /// Every pixel as it is now, row by row.
@@ -70,12 +84,14 @@ final class GuardedCanvas {
             XCTFail("the guarded canvas could not be written")
             return
         }
-        for y in 0..<height {
-            guard let row = try? canvas.row(y) else {
-                XCTFail("row \(y) of the guarded canvas could not be written")
-                return
+        words.withUnsafeBufferPointer { source in
+            for y in 0..<height {
+                guard let row = try? canvas.row(y), let from = source.baseAddress else {
+                    XCTFail("row \(y) of the guarded canvas could not be written")
+                    return
+                }
+                row.update(from: from + y * width, count: width)
             }
-            for x in 0..<width { row[x] = words[y * width + x] }
         }
         framebuffer.endWriting()
     }
@@ -101,6 +117,38 @@ final class GuardedCanvas {
         }
         XCTAssertEqual(wrong, 0, "pixels stored without 255 in the fourth byte; the first: \(first) \(message)",
                        file: file, line: line)
+    }
+
+    /// Whether no pixel outside every one of `rectangles` has changed. The
+    /// same question as `assertUnchanged` asks, answered by comparing whole
+    /// rows of memory: for a caller that asks it many thousand times.
+    func isUnchanged(outside rectangles: [PixelRect]) -> Bool {
+        var now = pixels()
+        // With the old pixels put back inside the rectangles, nothing may
+        // differ anywhere.
+        for rect in rectangles where rect.width > 0 && rect.isInside(width: width, height: height) {
+            now.withUnsafeMutableBufferPointer { target in
+                baseline.withUnsafeBufferPointer { source in
+                    guard let target = target.baseAddress, let source = source.baseAddress else { return }
+                    for y in rect.y..<(rect.y + rect.height) {
+                        let at = y * width + rect.x
+                        (target + at).update(from: source + at, count: rect.width)
+                    }
+                }
+            }
+        }
+        return Self.areSame(now, baseline)
+    }
+
+    /// Whether two pictures hold the same words, compared as memory.
+    static func areSame(_ one: [UInt32], _ other: [UInt32]) -> Bool {
+        guard one.count == other.count else { return false }
+        return one.withUnsafeBytes { one in
+            other.withUnsafeBytes { other in
+                guard let first = one.baseAddress, let second = other.baseAddress else { return true }
+                return memcmp(first, second, one.count) == 0
+            }
+        }
     }
 
     /// No pixel outside every one of `rectangles` has changed.
