@@ -25,6 +25,13 @@ enum PixelFault: Error, Equatable, Sendable {
     /// Hextile: a subrectangle that does not lie inside its tile
     /// (docs/protocol/rfb.md, section 19, row 10).
     case hextileSubrectangle(x: Int, y: Int, width: Int, height: Int, tileWidth: Int, tileHeight: Int)
+    /// ZRLE: a subencoding that is unused or not allowed (rfb.md 7.6; 19,
+    /// row 12).
+    case zrleSubencoding(Int)
+    /// ZRLE: a palette index at or beyond the palette's size.
+    case zrlePaletteIndex(index: Int, size: Int)
+    /// ZRLE: a run of more pixels than its tile has left.
+    case zrleRun(length: Int, left: Int)
 
     /// The failure this becomes. `encoding` names the decoder for the
     /// detail, which holds numbers the client parsed and never bytes of the
@@ -35,6 +42,12 @@ enum PixelFault: Error, Equatable, Sendable {
             return .internalError
         case .hextileSubrectangle(let x, let y, let width, let height, let tileWidth, let tileHeight):
             return .protocolError("\(encoding): subrectangle \(x),\(y) \(width)x\(height) outside its \(tileWidth)x\(tileHeight) tile")
+        case .zrleSubencoding(let number):
+            return .protocolError("\(encoding): subencoding \(number)")
+        case .zrlePaletteIndex(let index, let size):
+            return .protocolError("\(encoding): palette index \(index) in a palette of \(size)")
+        case .zrleRun(let length, let left):
+            return .protocolError("\(encoding): a run of \(length) pixels where \(left) are left in its tile")
         }
     }
 }

@@ -1,3 +1,5 @@
+import zlib
+
 /// A second decoder, written from docs/protocol/rfb.md alone and as plainly
 /// as it can be: a whole stream in one array, one rectangle at a time in the
 /// order of the wire, a new array wherever one is handy, nothing streamed and
@@ -181,11 +183,13 @@ struct ReferenceDecoder {
 
     /// The numbers the client listed in SetEncodings. Raw may arrive
     /// whether listed or not (rfb.md 2.4).
-    var listed: Set<Int> = [1, 5, -239, -223, -224]
+    var listed: Set<Int> = [1, 5, 16, -239, -223, -224]
     /// rfb.md 19, row 19.
     var cursorSideLimit = 1024
 
-    private var stream: [UInt8] = []
+    /// ZRLE's one zlib stream for the whole connection (rfb.md 7.7).
+    private let stream = ReferenceInflater()
+    private var bytes: [UInt8] = []
     private var at = 0
 
     /// `pixels` is what the framebuffer holds to begin with: `width *
@@ -202,9 +206,9 @@ struct ReferenceDecoder {
     /// Decodes every message of `bytes`, which must end where a message
     /// ends.
     mutating func decode(_ bytes: [UInt8]) throws(Refusal) {
-        stream = bytes
+        self.bytes = bytes
         at = 0
-        while at < stream.count {
+        while at < self.bytes.count {
             let type = try u8()
             switch type {
             case 0: try framebufferUpdate()
@@ -251,6 +255,7 @@ struct ReferenceDecoder {
             case 0: try raw(x, y, w, h)
             case 1: try copyRect(x, y, w, h)
             case 5: try hextile(x, y, w, h)
+            case 16: try zrle(x, y, w, h)
             case -239: try cursor(x, y, w, h)
             case -223: try desktopSize(w, h)
             default: throw Refusal(reason: "unknown encoding \(encoding)")
@@ -376,6 +381,110 @@ struct ReferenceDecoder {
         rectangles.append([x, y, w, h])
     }
 
+    // MARK: ZRLE (rfb.md 7.5 to 7.7)
+
+    private mutating func zrle(_ x: Int, _ y: Int, _ w: Int, _ h: Int) throws(Refusal) {
+        try checkInside(x, y, w, h, "ZRLE")
+        let length = try u32()
+        let size = format.bytesPerCPixel
+        // rfb.md 19, row 11.
+        let tiles = ((w + 63) / 64) * ((h + 63) / 64)
+        if length > 2 * (tiles + w * h * (size + 1)) + 1024 {
+            throw Refusal(reason: "ZRLE length \(length)")
+        }
+        // All of the rectangle's bytes go through the connection's one
+        // stream, and what comes out is the rectangle's tiles.
+        let compressed = try take(length)
+        let (data, streamEnded) = try stream.inflate(compressed)
+        var at = 0
+        func next(_ count: Int) throws(Refusal) -> [UInt8] {
+            if count > data.count - at { throw Refusal(reason: "ZRLE data ends inside a tile") }
+            let bytes = Array(data[at..<at + count])
+            at += count
+            return bytes
+        }
+        func colour() throws(Refusal) -> UInt32 {
+            format.word(ofValue: format.value(ofCPixel: try next(size)))
+        }
+        var tileY = 0
+        while tileY < h {
+            let tileHeight = min(64, h - tileY)
+            var tileX = 0
+            while tileX < w {
+                let tileWidth = min(64, w - tileX)
+                let count = tileWidth * tileHeight
+                // The tile's pixels in reading order.
+                var tile: [UInt32] = []
+                let subencoding = Int(try next(1)[0])
+                /// A run length: the bytes are added up, the first that is
+                /// not 255 ends them, and 1 is added. A sum beyond what the
+                /// tile has left is refused as soon as it is reached.
+                func runLength() throws(Refusal) -> Int {
+                    var run = 1
+                    while true {
+                        let byte = Int(try next(1)[0])
+                        run += byte
+                        if run > count - tile.count { throw Refusal(reason: "ZRLE run of \(run) with \(count - tile.count) pixels left") }
+                        if byte != 255 { return run }
+                    }
+                }
+                if subencoding == 0 {
+                    for _ in 0..<count { tile.append(try colour()) }
+                } else if subencoding == 1 {
+                    let pixel = try colour()
+                    tile = [UInt32](repeating: pixel, count: count)
+                } else if subencoding >= 2 && subencoding <= 16 {
+                    var palette: [UInt32] = []
+                    for _ in 0..<subencoding { palette.append(try colour()) }
+                    let bits = subencoding == 2 ? 1 : (subencoding <= 4 ? 2 : 4)
+                    let rowBytes = (tileWidth * bits + 7) / 8
+                    for _ in 0..<tileHeight {
+                        let row = try next(rowBytes)
+                        for column in 0..<tileWidth {
+                            // The leftmost pixel is in the most significant
+                            // bits.
+                            let shift = 8 - bits - (column * bits) % 8
+                            let index = (Int(row[(column * bits) / 8]) >> shift) & ((1 << bits) - 1)
+                            if index >= subencoding { throw Refusal(reason: "ZRLE palette index \(index) of \(subencoding)") }
+                            tile.append(palette[index])
+                        }
+                    }
+                } else if subencoding == 128 {
+                    while tile.count < count {
+                        let pixel = try colour()
+                        let run = try runLength()
+                        tile += [UInt32](repeating: pixel, count: run)
+                    }
+                } else if subencoding >= 130 {
+                    let colours = subencoding - 128
+                    var palette: [UInt32] = []
+                    for _ in 0..<colours { palette.append(try colour()) }
+                    while tile.count < count {
+                        let byte = Int(try next(1)[0])
+                        let index = byte % 128
+                        if index >= colours { throw Refusal(reason: "ZRLE palette index \(index) of \(colours)") }
+                        var run = 1
+                        if byte >= 128 { run = try runLength() }
+                        tile += [UInt32](repeating: palette[index], count: run)
+                    }
+                } else {
+                    // 17 to 127, and 129.
+                    throw Refusal(reason: "ZRLE subencoding \(subencoding)")
+                }
+                for row in 0..<tileHeight {
+                    for column in 0..<tileWidth {
+                        pixels[(y + tileY + row) * width + x + tileX + column] = tile[row * tileWidth + column]
+                    }
+                }
+                tileX += 64
+            }
+            tileY += 64
+        }
+        if at != data.count { throw Refusal(reason: "ZRLE data left after the last tile") }
+        if streamEnded { throw Refusal(reason: "ZRLE zlib stream ended") }
+        rectangles.append([x, y, w, h])
+    }
+
     // MARK: Cursor (rfb.md 8.1)
 
     private mutating func cursor(_ hotspotX: Int, _ hotspotY: Int, _ w: Int, _ h: Int) throws(Refusal) {
@@ -426,12 +535,12 @@ struct ReferenceDecoder {
     // MARK: Reading
 
     private mutating func take(_ count: Int) throws(Refusal) -> [UInt8] {
-        guard count >= 0, count <= stream.count - at else {
+        guard count >= 0, count <= bytes.count - at else {
             throw Refusal(reason: "the stream ends inside a message")
         }
-        let bytes = Array(stream[at..<at + count])
+        let taken = Array(bytes[at..<at + count])
         at += count
-        return bytes
+        return taken
     }
 
     private mutating func u8() throws(Refusal) -> Int {
@@ -453,5 +562,72 @@ struct ReferenceDecoder {
     private mutating func s32() throws(Refusal) -> Int {
         let value = try u32()
         return value >= 0x8000_0000 ? value - 0x1_0000_0000 : value
+    }
+}
+
+/// One zlib stream for the reference decoder, decompressed with the
+/// system's zlib: all of a rectangle's bytes in, everything they give out.
+/// An object, because zlib's state must stay where it is.
+final class ReferenceInflater {
+    private let state: UnsafeMutablePointer<z_stream>
+    private var usable: Bool
+
+    init() {
+        state = UnsafeMutablePointer<z_stream>.allocate(capacity: 1)
+        state.initialize(to: z_stream())
+        // rfb.md 7.7: `inflateInit` is a macro; this is the function behind
+        // it.
+        usable = inflateInit_(state, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK
+    }
+
+    deinit {
+        if usable { inflateEnd(state) }
+        state.deallocate()
+    }
+
+    /// Everything `bytes` decompress to, and whether zlib said the stream
+    /// has ended. Refuses damaged data and a stream that asks for a
+    /// dictionary.
+    func inflate(_ bytes: [UInt8]) throws(ReferenceDecoder.Refusal) -> (data: [UInt8], ended: Bool) {
+        guard usable else { throw ReferenceDecoder.Refusal(reason: "zlib could not start") }
+        // zlib is never handed a null address: with no bytes there is
+        // nothing to ask it.
+        guard !bytes.isEmpty else { return ([], false) }
+        var input = bytes
+        var out: [UInt8] = []
+        var ended = false
+        var failure: Int32?
+        input.withUnsafeMutableBufferPointer { source in
+            state.pointee.next_in = source.baseAddress
+            state.pointee.avail_in = UInt32(source.count)
+            var room = [UInt8](repeating: 0, count: 4_096)
+            while true {
+                var result: Int32 = 0
+                let written: Int = room.withUnsafeMutableBufferPointer { target in
+                    state.pointee.next_out = target.baseAddress
+                    state.pointee.avail_out = UInt32(target.count)
+                    result = zlib.inflate(state, Z_SYNC_FLUSH)
+                    return target.count - Int(state.pointee.avail_out)
+                }
+                out += room[..<written]
+                if result == Z_STREAM_END {
+                    ended = true
+                    break
+                }
+                // Z_BUF_ERROR: nothing more can be done with what is
+                // there, which is not an error.
+                if result != Z_OK && result != Z_BUF_ERROR {
+                    failure = result
+                    break
+                }
+                // Room was left over: every byte was used and nothing more
+                // waits.
+                if written < room.count { break }
+            }
+            state.pointee.next_in = nil
+            state.pointee.avail_in = 0
+        }
+        if let failure { throw ReferenceDecoder.Refusal(reason: "zlib error \(failure)") }
+        return (out, ended)
     }
 }

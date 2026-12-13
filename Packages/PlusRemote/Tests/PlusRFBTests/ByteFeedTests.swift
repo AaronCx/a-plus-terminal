@@ -161,11 +161,14 @@ final class ByteFeedTests: XCTestCase {
     }
 
     func testTheScratchMemoryIsMadeOnceAndCountsWhatItAsksFor() throws {
-        // A table for 8 and for 16 bits, none for 32; the unit buffer for
-        // each.
-        XCTAssertEqual(try scratch(.bits32).allocations, 1)
-        XCTAssertEqual(try scratch(.bits16).allocations, 2)
-        XCTAssertEqual(try scratch(.bits8).allocations, 2)
+        // A table for 8 and for 16 bits, none for 32; for each the unit
+        // buffer, the buffer ZRLE decompresses into and its palette.
+        XCTAssertEqual(try scratch(.bits32).allocations, 3)
+        XCTAssertEqual(try scratch(.bits16).allocations, 4)
+        XCTAssertEqual(try scratch(.bits8).allocations, 4)
+        XCTAssertEqual(try scratch(.bits32).inflated.count, 2 * 16_385)
+        XCTAssertEqual(try scratch(.bits16).inflated.count, 2 * 12_289)
+        XCTAssertEqual(try scratch(.bits8).inflated.count, 2 * 8_320)
         // A layout points into the scratch memory that made it, so that
         // memory is kept for as long as the layout is looked at.
         let sixteen = try scratch(.bits16)

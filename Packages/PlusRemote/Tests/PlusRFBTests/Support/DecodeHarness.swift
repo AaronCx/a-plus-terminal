@@ -16,7 +16,7 @@ final class DecodeHarness {
     /// What the tests list in SetEncodings unless they say otherwise:
     /// everything a decoder exists for.
     static let listed: [Int32] = [
-        RFBNumbers.Encoding.copyRect, RFBNumbers.Encoding.hextile,
+        RFBNumbers.Encoding.copyRect, RFBNumbers.Encoding.hextile, RFBNumbers.Encoding.zrle,
         RFBNumbers.PseudoEncoding.cursor, RFBNumbers.PseudoEncoding.desktopSize, RFBNumbers.PseudoEncoding.lastRect,
     ]
 

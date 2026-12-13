@@ -106,7 +106,8 @@ final class NoAllocationTests: DecoderTestCase {
     func testAHundredUpdatesOfEachEncodingAskTheScratchMemoryForNothing() throws {
         var generator = SplitMix64(seed: 7_120)
         for named in Self.clientFormats {
-            // One update each: Raw, Hextile, CopyRect and a pointer shape.
+            // One update each: Raw, Hextile, CopyRect, a pointer shape and
+            // ZRLE, whose stream goes on from update to update.
             let image = TestImage.desktop(width: 64, height: 48, format: named.reference, colours: 5, using: &generator)
             var shape = TestEncoders.raw(image.cropped(x: 0, y: 0, width: 9, height: 7), format: named.reference).bytes
             shape += [UInt8](repeating: 0xa5, count: 2 * 7)
@@ -120,16 +121,23 @@ final class NoAllocationTests: DecoderTestCase {
                 update([rectHeader(1, 1, 9, 7, RFBNumbers.PseudoEncoding.cursor) + shape]),
             ]
             let stream = updates.flatMap { $0 }
+            let server = ZRLEStream(.deflate(level: 6))
+            let tiles = TestEncoders.zrleTiles(image, format: named.reference, using: &generator)
+            func zrleUpdate() -> [UInt8] {
+                TestEncoders.update([TestEncoders.rectangle(x: 0, y: 0, width: 64, height: 48, encoding: RFBNumbers.Encoding.zrle,
+                                                            TestEncoders.zrle(tiles: tiles, on: server))]).bytes
+            }
             let harness = try makeHarness(width: 64, height: 48, format: named.format, patterned: false)
             // The warm-up, in pieces so that cut tiles and pixels are put
             // together in the scratch buffer too.
-            XCTAssertNil(harness.play(stream, chunking: .seeded(3)), named.name)
+            XCTAssertNil(harness.play(stream + zrleUpdate(), chunking: .seeded(3)), named.name)
             let before = harness.scratchAllocations
             for round in 0..<100 {
-                XCTAssertNil(harness.play(stream, chunking: round % 2 == 0 ? .whole : .seeded(UInt64(round))), named.name)
+                XCTAssertNil(harness.play(stream + zrleUpdate(), chunking: round % 2 == 0 ? .whole : .seeded(UInt64(round))),
+                             named.name)
             }
             XCTAssertEqual(harness.scratchAllocations, before, named.name)
-            XCTAssertEqual(harness.updatesEnded, 101 * updates.count, named.name)
+            XCTAssertEqual(harness.updatesEnded, 101 * (updates.count + 1), named.name)
             XCTAssertEqual(harness.cursors.count, 101, named.name)
         }
     }

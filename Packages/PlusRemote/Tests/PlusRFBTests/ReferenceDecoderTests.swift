@@ -40,7 +40,8 @@ final class ReferenceDecoderTests: XCTestCase {
     }
 
     private func picture(_ rows: [String]) -> [UInt32] {
-        let table: [Character: UInt32] = ["W": white, "K": black, "R": red, "G": green, "B": blue, ".": untouched]
+        let table: [Character: UInt32] = ["W": white, "K": black, "R": red, "G": green, "B": blue, ".": untouched,
+                                          "g": 0xff80_8080]
         return rows.flatMap { row in row.compactMap { table[$0] } }
     }
 
@@ -248,6 +249,163 @@ final class ReferenceDecoderTests: XCTestCase {
                 }
             }
         }
+    }
+
+    // MARK: ZRLE (rfb.md 7.6, 7.7)
+
+    /// One ZRLE rectangle of one tile at 0,0, alone on a new stream of
+    /// stored blocks.
+    private func oneTile(_ text: String, _ width: Int, _ height: Int) -> [UInt8] {
+        let data = ZRLEStream(.stored).compress(hex(text))
+        return update([rectHeader(0, 0, width, height, 16) + u32(UInt32(data.count)) + data])
+    }
+
+    func testTheSevenZRLETiles() {
+        let whiteRow = String(repeating: "W", count: 64)
+        let tiles: [(String, Int, Int, [String])] = [
+            ("00  00 00 ff  00 ff 00  ff 00 00  ff ff ff", 2, 2, ["RG", "BW"]),
+            ("01  80 80 80", 3, 2, ["ggg", "ggg"]),
+            ("02  00 00 00  00 00 ff  a0 50 f0 00 80", 4, 5, ["RKRK", "KRKR", "RRRR", "KKKK", "RKKK"]),
+            ("03  ff ff ff  00 00 ff  ff 00 00  19 00  aa 40", 5, 2, ["WRBRW", "BBBBR"]),
+            ("05  ff ff ff  00 00 00  00 00 ff  00 ff 00  ff 00 00  40 30  12 40", 3, 2, ["BWG", "KRB"]),
+            ("80  ff ff ff  ff 2c  ff 00 00  13", 64, 5,
+             [whiteRow, whiteRow, whiteRow, whiteRow, String(repeating: "W", count: 44) + String(repeating: "B", count: 20)]),
+            ("83  ff ff ff  00 00 00  00 ff 00  80 06  01  82 08  01", 6, 3, ["WWWWWW", "WKGGGG", "GGGGGK"]),
+        ]
+        for (text, width, height, rows) in tiles {
+            XCTAssertEqual(decode(oneTile(text, width, height), width: width, height: height, format: .bits32).pixels,
+                           picture(rows), text)
+        }
+        // The raw tile in three more formats.
+        var bigEndian = Format.bits32
+        bigEndian.bigEndian = true
+        for (format, text) in [(Format.bits16, "00  00 f8  e0 07  1f 00  ff ff"), (.bits8, "00  e0 1c 03 ff"),
+                               (bigEndian, "00  ff 00 00  00 ff 00  00 00 ff  ff ff ff")] {
+            XCTAssertEqual(decode(oneTile(text, 2, 2), width: 2, height: 2, format: format).pixels, picture(["RG", "BW"]), text)
+        }
+    }
+
+    func testTheElevenZRLETilesToRefuse() {
+        let tiles: [(String, Int, Int)] = [
+            ("11 00 00 00", 2, 2), ("7f 00 00 00", 2, 2), ("81 00 00 00", 2, 2),
+            ("03  ff ff ff  00 00 ff  ff 00 00  1b 00", 5, 1),
+            ("05  ff ff ff  00 00 00  00 00 ff  00 ff 00  ff 00 00  45 00", 3, 1),
+            ("83  ff ff ff  00 00 00  00 ff 00  83 11", 6, 3),
+            ("80  ff ff ff  08", 4, 2),
+            ("83  ff ff ff  00 00 00  00 ff 00  80 12", 6, 3),
+            ("80  ff ff ff  ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff", 4, 2),
+            ("03  ff ff ff  00 00", 2, 2),
+            ("02  00 00 00  00 00 ff  a0 50 f0", 4, 5),
+        ]
+        for (text, width, height) in tiles {
+            XCTAssertNotNil(refusal(oneTile(text, width, height), width: width, height: height, format: .bits32), text)
+        }
+    }
+
+    func testTheTwoZRLERectanglesOnOneStream() {
+        let storedA = hex("""
+            00 00 00 01  00 00 00 00 00 44 00 05 00 00 00 10  00 00 00 22
+            78 01  00 16 00 e9 ff
+            80 ff ff ff ff 2c ff 00 00 13  02 00 00 00 00 00 ff a0 50 f0 00 80
+            00 00 00 ff ff
+            """)
+        let storedB = hex("""
+            00 00 00 01  00 0a 00 08 00 06 00 03 00 00 00 10  00 00 00 1a
+            00 10 00 ef ff  83 ff ff ff 00 00 00 00 ff 00 80 06 01 82 08 01  00 00 00 ff ff
+            """)
+        let deflatedA = hex("78 9c 6a f8 0f 04 3a ff 19 18 84 99 18 40 e0 ff 82 80 0f 0c 0d 00 00 00 00 ff ff")
+        let deflatedB = hex("6a 06 0a 82 79 0c 0d 6c 8c 4d 1c 8c 00 00 00 00 ff ff")
+        var rows: [String] = []
+        for tail in ["RKRK", "KRKR", "RRRR", "KKKK"] { rows.append(String(repeating: "W", count: 64) + tail + "..") }
+        rows.append(String(repeating: "W", count: 44) + String(repeating: "B", count: 20) + "RKKK..")
+        for _ in 5..<8 { rows.append(String(repeating: ".", count: 70)) }
+        for middle in ["WWWWWW", "WKGGGG", "GGGGGK"] {
+            rows.append(String(repeating: ".", count: 10) + middle + String(repeating: ".", count: 54))
+        }
+        rows.append(String(repeating: ".", count: 70))
+        let expected = picture(rows)
+        XCTAssertEqual(expected.count, 70 * 12)
+        XCTAssertEqual(decode(storedA + storedB, width: 70, height: 12, format: .bits32).pixels, expected)
+        let real = update([rectHeader(0, 0, 68, 5, 16) + u32(27) + deflatedA]) + update([rectHeader(10, 8, 6, 3, 16) + u32(18) + deflatedB])
+        XCTAssertEqual(decode(real, width: 70, height: 12, format: .bits32).pixels, expected)
+        // Our encoder's stored blocks are the notes' bytes. (What the
+        // system's compressor writes for the same tiles is its own
+        // business, and may differ from one system to the next: only what
+        // it decompresses to is tested, everywhere.)
+        let server = ZRLEStream(.stored)
+        XCTAssertEqual(server.compress(hex("80 ff ff ff ff 2c ff 00 00 13  02 00 00 00 00 00 ff a0 50 f0 00 80")), Array(storedA[20...]))
+        XCTAssertEqual(server.compress(hex("83 ff ff ff 00 00 00 00 ff 00 80 06 01 82 08 01")), Array(storedB[20...]))
+
+        // The inputs to refuse: B alone; A cut 9 bytes short; A with four
+        // bytes more before its flush; a stream that ends; and the two with
+        // damage after a tile.
+        XCTAssertNotNil(refusal(storedB, width: 70, height: 12, format: .bits32))
+        var short = storedA
+        short.removeLast(9)
+        short[19] = 0x19
+        XCTAssertNotNil(refusal(short, width: 70, height: 12, format: .bits32))
+        var long = storedA
+        long.insert(contentsOf: hex("00 04 00 fb ff 01 80 80 80"), at: long.count - 5)
+        long[19] = 0x2b
+        XCTAssertNotNil(refusal(long, width: 70, height: 12, format: .bits32))
+        let ending = update([rectHeader(0, 0, 3, 2, 16) + u32(15) + hex("78 01 01 04 00 fb ff 01 80 80 80 03 08 01 82")])
+        XCTAssertNotNil(refusal(ending, width: 70, height: 12, format: .bits32))
+        for damaged in ["78 01  00 08 00 f7 ff  01 80 80 80  11 00 00 00  00 00 00 ff ff  07 ff ff",
+                        "78 01  00 04 00 fb ff  01 80 80 80  00 00 00 ff ff  07 ff ff"] {
+            let data = hex(damaged)
+            XCTAssertNotNil(refusal(update([rectHeader(0, 0, 128, 1, 16) + u32(UInt32(data.count)) + data]),
+                                    width: 128, height: 1, format: .bits32), damaged)
+        }
+        // A length above its limit, 2 * (1 + 4 * 4) + 1024 for 2 by 2.
+        XCTAssertNotNil(refusal(update([rectHeader(0, 0, 2, 2, 16) + u32(1059)]), width: 2, height: 2, format: .bits32))
+    }
+
+    func testEveryKindOfOurZRLEEncoderGivesBackItsPicture() {
+        var generator = SplitMix64(seed: 7_650)
+        for format in [Format.bits32, .bits16, .bits8] {
+            var kinds: [TestEncoders.ZRLEKind] = [.raw, .plainRuns, .any, .packed(colours: nil), .paletteRuns(colours: nil)]
+            kinds += [.packed(colours: 2), .packed(colours: 3), .packed(colours: 5), .packed(colours: 16),
+                      .paletteRuns(colours: 2), .paletteRuns(colours: 16), .paletteRuns(colours: 127)]
+            for (index, kind) in kinds.enumerated() {
+                for mode in [ZRLEStream.Mode.stored, .deflate(level: 6)] {
+                    let server = ZRLEStream(mode)
+                    let image = TestImage.desktop(width: 70, height: 67, format: format, colours: 1 + index % 3, using: &generator)
+                    let data = TestEncoders.zrle(image, format: format, on: server, kind: kind, longRunsOfOne: index % 2 == 1,
+                                                 using: &generator)
+                    // The field it reports is the length, and says what
+                    // follows it.
+                    XCTAssertEqual(data.fields, [Encoded.Field(kind: .zrleLength, offset: 0, size: 4)])
+                    XCTAssertEqual(Array(data.bytes[..<4]), u32(UInt32(data.bytes.count - 4)))
+                    let stream = TestEncoders.update([TestEncoders.rectangle(x: 0, y: 0, width: 70, height: 67, encoding: 16, data)])
+                    // What the reference decodes is the picture, less the
+                    // bits a CPIXEL does not carry.
+                    let expected = image.values.map { format.word(ofValue: format.value(ofCPixel: format.cpixel(ofValue: $0))) }
+                    XCTAssertEqual(decode(stream.bytes, width: 70, height: 67, format: format).pixels, expected,
+                                   "\(format.bitsPerPixel) bits, \(kind), \(mode)")
+                }
+            }
+            // A solid tile.
+            let server = ZRLEStream(.stored)
+            let flat = TestImage(width: 9, height: 4, value: 0x1234 & ((1 << format.bitsPerPixel) - 1))
+            let tiles = TestEncoders.zrleTiles(flat, format: format, kind: .solid, using: &generator)
+            XCTAssertEqual(tiles.count, 1 + format.bytesPerCPixel)
+            XCTAssertEqual(tiles[0], 1)
+            let data = TestEncoders.zrle(tiles: tiles, on: server)
+            let stream = TestEncoders.update([TestEncoders.rectangle(x: 0, y: 0, width: 9, height: 4, encoding: 16, data)])
+            XCTAssertEqual(decode(stream.bytes, width: 9, height: 4, format: format).pixels,
+                           [UInt32](repeating: format.word(ofValue: flat.values[0]), count: 36))
+        }
+        // The subencoding each kind writes.
+        let two = TestImage(width: 4, height: 1, values: [7, 9, 7, 7])
+        XCTAssertEqual(TestEncoders.zrleTile(two, format: .bits8, kind: .raw, using: &generator), [0, 7, 9, 7, 7])
+        XCTAssertEqual(TestEncoders.zrleTile(two, format: .bits8, kind: .packed(colours: nil), using: &generator), [2, 7, 9, 0x40])
+        XCTAssertEqual(TestEncoders.zrleTile(two, format: .bits8, kind: .plainRuns, using: &generator), [128, 7, 0, 9, 0, 7, 1])
+        XCTAssertEqual(TestEncoders.zrleTile(two, format: .bits8, kind: .paletteRuns(colours: nil), using: &generator),
+                       [130, 7, 9, 0, 1, 0x80, 1])
+        XCTAssertEqual(TestEncoders.zrleTile(two, format: .bits8, kind: .paletteRuns(colours: nil), longRunsOfOne: true, using: &generator),
+                       [130, 7, 9, 0x80, 0, 0x81, 0, 0x80, 1])
+        XCTAssertEqual(TestEncoders.zrleTile(two, format: .bits8, kind: .packed(colours: 5), using: &generator).first, 5)
+        XCTAssertEqual(TestEncoders.zrleTile(two, format: .bits8, kind: .paletteRuns(colours: 100), using: &generator).first, 228)
     }
 
     // MARK: Pseudo-encodings and the other messages (rfb.md 6.2 to 6.4, 8.1 to 8.3)

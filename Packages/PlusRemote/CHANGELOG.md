@@ -6,6 +6,20 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: ZRLE and the bounded inflate, internal to the package.
+  `Inflater` is one zlib stream of a connection, decompressed with the
+  system's zlib into room the caller offers and never a byte more, which is
+  the guard against data built to expand without end. `ZRLEDecoder` reads
+  every kind of tile of `docs/protocol/rfb.md`, section 7.6, also those no
+  server has been seen to send, from the connection's one stream: the
+  decompressed bytes land in a fixed buffer of twice the largest tile, whole
+  tiles are drawn from it, and every one of a rectangle's bytes goes through
+  the decompressor, the flush after the last tile included. What a rectangle
+  decodes to, and the failure a bad one ends in, depend on its bytes alone
+  and never on the pieces they arrived in; section 7.7 of the notes now says
+  why that needs care with zlib and has the vector. `InflateBlock`, for
+  rectangles whose decompressed size is known beforehand, lets exactly that
+  many bytes out. zlib joins the allowed imports.
 - `PlusRFB`: the framebuffer and the first decoders, all internal to the
   package. `RFBFramebuffer` is the remote screen as one IOSurface in exactly
   the layout `RemoteFrameSurface` asks for, with its size checked against
