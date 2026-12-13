@@ -94,10 +94,18 @@ The device still has to confirm it.
 
 In the laptop pose the Monitor puts the remote screen above the fold and,
 below it, a trackpad (Control on) or the connection info (view-only). Every
-other pose, and the setting off, keeps today's Monitor. You need a monitor
-whose host you can watch: a Mac with Screen Sharing, or any VNC server with
-a desktop. The trackpad moves the host's pointer relatively, like a laptop's
-trackpad, not to where you touch.
+other pose, and the setting off, keeps the Monitor's normal layout. You need a
+monitor whose host you can watch: a Mac with Screen Sharing, or any VNC server
+with a desktop. The trackpad moves the host's pointer relatively, like a
+laptop's trackpad, not to where you touch. The remote screen above the fold
+takes touches too, in the monitor's own pointer mode (Trackpad or Touch).
+
+The Monitor has no title bar: a small pill in a corner of the remote screen
+holds the way out, the keyboard, the pointer item (Control, and the pointer
+mode) and Quality. The keyboard types straight into the host, with a key bar
+above it. In this pose the system keyboard covers the trackpad while it is up;
+that is how it is until the laptop pose gets a keyboard of its own.
+`docs/qa/remote-keyboard.md` is the checklist for the keyboard itself.
 
 What the simulator showed, against a TigerVNC test server logging the X
 input it received. Simulator touches are synthesized, so none of this says
@@ -115,22 +123,27 @@ how real fingers land:
   view-only panel sent nothing.
 - On the same run, one connection, with Control on, lasted through flat,
   laptop, flat, laptop, closed, book, laptop and flat, and the remote screen
-  kept updating after each fold. An earlier run on the same simulator
-  showed an open keyboard sheet, with its typed text, surviving a fold.
+  kept updating after each fold.
+- The live keyboard, iPhone Duo simulator, iOS 27.2, real fold: the key bar
+  sat above the fold, its lower edge on the band's upper edge, and the remote
+  screen ended above the bar. The keys were below the band and covered the
+  trackpad, and hiding the keyboard brought the trackpad back. Folded flat and
+  back with the keyboard up, the keyboard stayed and a locked Shift stayed
+  locked.
 
 So D5's casual two-finger taps are the row to watch.
 
 | # | Do this | Expected |
 |---|---|---|
 | D1 | Laptop pose, open a monitor, leave it view-only. | Above the fold: the remote screen, whole and aspect-fit. On the fold: nothing. Below it: the monitor's name, address, user (if it has one), the remote resolution, "Connected since" and a "Turn On Control" button. No trackpad. |
-| D2 | Tap "Turn On Control" below the fold. | The lower half becomes a grey trackpad with a keyboard button in its corner. The toolbar's control icon shows Control is on. |
+| D2 | Tap "Turn On Control" below the fold. | The lower half becomes a grey trackpad with a keyboard button in its corner. The pill on the remote screen gets a keyboard item, and its pointer item shows the pointer mode instead of the crossed-out arrow. |
 | D3 | Drag one finger slowly across the trackpad, then quickly. | The host's pointer follows: a slow drag moves it a short, precise distance, a quick one across most of the screen. It stops at the screen's edges. The pointer drawn on the remote screen above the fold moves with it. |
 | D4 | Tap the trackpad once. | A left click where the pointer is (not where you tapped). Tap twice quickly: a double click (select a word). |
 | D5 | Tap with two fingers, casually, ten times, without trying to land both fingers at once. Then tap once with one finger and, straight after, tap with two. | A right click at the pointer every time: the host's context menu opens. Note how many of the ten did nothing or left-clicked. After the single tap: a left click, then the context menu, with nothing dragged or selected. |
 | D6 | Drag two fingers up, then down, in a long page. Then tap once with one finger and straight away drag two fingers. | The page scrolls like a page on the phone: fingers up shows what is below. Drag two fingers left and right in something wide (a spreadsheet): it scrolls sideways the same way. After the single tap the page only scrolls: nothing is selected or dragged. |
 | D7 | Tap, then within a moment touch again and drag (tap-and-drag), over a window's title bar or across text. | The window moves, or the text is selected, until you lift the finger. The button goes down once the finger has moved a little, where the pointer was when you touched. Lifting releases it: the window stays where you left it. |
-| D8 | Tap the trackpad's keyboard button. | The same "Type on …" sheet as the toolbar's keyboard button. Typing and Send reach the host. The toolbar's keyboard button still works. |
-| D9 | Start a tap-and-drag (D7) across text and, with that finger still down, tap the toolbar's control icon (back to view-only). Lift, then touch the lower half. Turn Control back on, drag one finger, then tap. | The drag ends where it was: the selection stops growing when Control goes off. The connection info is back, and nothing you touch there reaches the host. Back in Control, the drag only moves the pointer (nothing is selected) and the tap clicks. |
+| D8 | Tap the trackpad's keyboard button, type a few words, then tap ⌘ on the key bar and A on the keyboard. Then hide the keyboard with the bar's last key, or with the pill's keyboard item. | The keyboard comes up below the fold and covers the trackpad; its key bar sits just above the fold, with nothing on the fold, and the remote screen ends above the bar. Every key reaches the host as you press it: there is no sheet and no Send. With the keyboard hidden the trackpad is back and works at once. The pill's keyboard item does the same as the button. |
+| D9 | Start a tap-and-drag (D7) across text and, with that finger still down, choose View Only from the pill's pointer item. Lift, then touch the lower half. Turn Control back on, drag one finger, then tap. | The drag ends where it was: the selection stops growing when Control goes off. The connection info is back, and nothing you touch there reaches the host. Back in Control, the drag only moves the pointer (nothing is selected) and the tap clicks. |
 | D10 | Settings → Display → turn "Laptop layout when half-folded" OFF, then reopen the monitor in the laptop pose. | Today's Monitor: the remote screen fills the screen across the fold, no trackpad. Turn it back ON: D1's layout returns. |
 
 ### Folding mid-session in the Monitor
@@ -139,15 +152,15 @@ So D5's casual two-finger taps are the row to watch.
 |---|---|---|
 | D11 | Control on, laptop pose. Unfold to flat, then fold back to laptop. | No "Reconnecting". Control stays on. Flat: the remote screen fills the screen as today, no trackpad. Laptop again: the trackpad is back and works at once. The remote screen keeps updating throughout (watch something that moves). |
 | D12 | Zoom into the remote screen (pinch, above the fold), then unfold to flat. | The whole remote screen again, fitted to the new size, with the pointer drawn where the host's pointer is. Pinch-zoom works again. Same folding back. |
-| D13 | Open the keyboard sheet, type a few letters without sending, then fold or unfold. | The sheet stays open with your letters in it. Send delivers them. |
+| D13 | Keyboard up, ⌘ locked on the key bar (tap it twice), then fold or unfold in the middle of typing. | The keyboard stays up and typing goes on in the new pose. ⌘ is still locked on the bar, and on the host, until you tap it again. Nothing you typed is lost or typed twice. |
 | D14 | View-only, laptop pose: fold flat and back. | View-only stays. The connection info returns below the fold. |
 
 ### Hardware keyboard in the Monitor
 
 | # | Do this | Expected |
 |---|---|---|
-| D15 | Bluetooth keyboard connected, laptop pose, Control on. | The same trackpad below the fold (the Monitor has no key palette). The trackpad's keyboard button opens the sheet, and typing on the hardware keyboard fills its field; Send reaches the host. |
-| D16 | Keyboard connected: fold flat and back with the sheet closed, then with it open. | As D11 and D13. |
+| D15 | Bluetooth keyboard connected, laptop pose, Control on. Type without tapping anything. Then tap the trackpad's keyboard button. | The same trackpad below the fold (the Monitor has no key palette), and every key you press reaches the host at once, with no keyboard on screen. The button brings up the key bar alone, with no software keyboard. Note where the bar sits and whether the trackpad stays usable. |
+| D16 | Keyboard connected: fold flat and back, typing after each step, with the key bar hidden, then with it up. | As D11 and D13. Every key reaches the host without touching the screen. |
 
 ## Report
 

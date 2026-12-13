@@ -5,8 +5,32 @@ unreleased work accumulates at the top.
 
 ## Unreleased
 
-These are compiled out of the 1.0.4 and 1.0.5 App Store builds; TestFlight
-builds from `develop` carry them.
+In the first build after 79, App Store and TestFlight alike:
+
+- **Monitor: a live keyboard.** What you type reaches the remote computer as
+  you press it, in place of the "Type on" sheet with its Send button. Above the
+  keyboard sits a key bar: esc, tab, the arrows and ⌃ ⌥ ⌘ ⇧ (tap one for the
+  next key or click, tap it twice to lock it), and pages of shortcuts, F1 to
+  F12, navigation keys, secure typing for passwords, and Dictate. A hardware
+  keyboard types straight into the remote computer too. Held keys repeat, and
+  nothing stays pressed over there when you leave.
+- **Monitor: trackpad or touch.** With Control on, the screen is now a trackpad
+  for a monitor that signs in with the macOS login: a finger moves the pointer
+  from where it is, and a tap clicks where the pointer is, **not where you tap,
+  as it did before**. Touch, which clicks where you tap, is one choice away in
+  the pointer menu and stays the default for other computers. In both, two
+  fingers tap to right-click and drag to scroll, and a pinch zooms. Zoomed in,
+  the picture follows the trackpad's pointer.
+- **Monitor: the whole screen.** The title bar is gone. A small pill floats in
+  a corner, fades after three seconds, and can be dragged to another corner by
+  its grip. It holds Back to Sessions and Disconnect, the keyboard, Control and
+  the pointer mode, Quality, and the pop-out. A monitor still opens view-only.
+- **Windows and Linux monitors:** "⌘ sends Ctrl" in the monitor's edit screen,
+  on by default unless it signs in with the macOS login. The key bar then shows
+  Ctrl, Alt and a Windows key, and Ctrl shortcuts.
+
+The rest is compiled out of the 1.0.4 and 1.0.5 App Store builds; TestFlight
+builds from `develop` carry it.
 
 - **Scroll trace (diagnostics):** Settings → Diagnostics → Scroll trace
   records, on this iPhone only, how each recent swipe was routed and what it
