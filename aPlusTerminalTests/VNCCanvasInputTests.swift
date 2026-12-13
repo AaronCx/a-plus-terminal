@@ -1016,6 +1016,41 @@ final class VNCCanvasInputTests: XCTestCase {
         }
     }
 
+    /// Zoomed in with the keyboard up, the keyboard goes away: the canvas
+    /// grows taller than the picture laid out for what was left above the
+    /// keyboard. The picture is laid out again, so nothing of the canvas is
+    /// black or dead as a trackpad. A canvas that grows and is still covered
+    /// keeps its layout, and so does one that gets shorter.
+    func testHidingTheKeyboardWhileZoomedFillsTheTallerCanvas() {
+        for (short, tall) in [(CGSize(width: 402, height: 472), CGSize(width: 402, height: 874)),
+                              (CGSize(width: 874, height: 190), CGSize(width: 874, height: 402))] {
+            let canvas = VNCCanvasScrollView(frame: CGRect(origin: .zero, size: short))
+            canvas.layoutIfNeeded()
+            canvas.input = VNCCanvasScrollView.InputState(pointerMode: .trackpad, keyboardUp: true)
+            show(nil, on: canvas, control: true)
+            canvas.setZoomScale(1.5, animated: false)
+            canvas.layoutIfNeeded()
+
+            canvas.frame = CGRect(origin: .zero, size: tall)
+            canvas.layoutIfNeeded()
+            XCTAssertEqual(canvas.zoomScale, 1.5, accuracy: 1e-6, "the zoom stays: \(tall)")
+            XCTAssertEqual(canvas.imageView.bounds.size, tall)
+            XCTAssertEqual(canvas.contentSize.height, tall.height * 1.5, accuracy: 0.01)
+            let bottom = CGPoint(x: canvas.contentOffset.x + 2, y: canvas.contentOffset.y + tall.height - 2)
+            XCTAssertTrue(canvas.hitTest(bottom, with: nil) === canvas.trackpadSurface, "\(tall): the lowest row")
+
+            // 2.5 times the shorter height covers the taller canvas.
+            canvas.setZoomScale(1, animated: false)
+            canvas.frame = CGRect(origin: .zero, size: short)
+            canvas.layoutIfNeeded()
+            canvas.setZoomScale(2.5, animated: false)
+            canvas.layoutIfNeeded()
+            canvas.frame = CGRect(origin: .zero, size: tall)
+            canvas.layoutIfNeeded()
+            XCTAssertEqual(canvas.imageView.bounds.size, short, "still covered: the layout stays")
+        }
+    }
+
     /// What was in the middle near an edge of the remote screen, or in the
     /// margin beside it: the nearest place that can be in view.
     func testARotationWhileZoomedNearACornerStaysInsideThePicture() {

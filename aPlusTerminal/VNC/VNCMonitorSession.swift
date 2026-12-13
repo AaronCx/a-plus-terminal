@@ -446,6 +446,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
         for event in events {
             connection.key(event.keysym, down: event.down)
         }
+        if sent || !events.isEmpty { lastSentAt = inputClock.now() }
         refreshKeyboardMirrors()
         scheduleWake()
         return sent || !events.isEmpty
@@ -485,6 +486,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
             let position = cursorPosition ?? .zero
             connection.pointer(x: Int(position.x), y: Int(position.y), buttons: [])
             heldButtons = []
+            lastSentAt = inputClock.now()
             // An armed modifier the click was holding down.
             drive { $0.pointerButtonsDidGoUp(at: $1) }
         }

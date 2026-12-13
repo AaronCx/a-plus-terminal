@@ -730,7 +730,8 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
             // flag's setter asks for this layout pass again.
             setZoomScale(minimumZoomScale, animated: false)
             contentOffset = .zero
-        } else if contentSizeSet, bounds.width != fittedSize.width, zoomScale != minimumZoomScale, !isZooming {
+        } else if contentSizeSet, zoomScale != minimumZoomScale, !isZooming,
+                  bounds.width != fittedSize.width || imageView.frame.height < bounds.height {
             fitKeepingZoom()
         }
         if !contentSizeSet || zoomScale == minimumZoomScale {
@@ -759,8 +760,9 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         visibleMiddle = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: imageView)
     }
 
-    /// The canvas changed its width while it was zoomed (a rotation): the
-    /// picture is fitted to the new size, at the same zoom and around the
+    /// The canvas changed its width while it was zoomed (a rotation), or grew
+    /// taller than the zoomed layout (the keyboard went away): the picture is
+    /// fitted to the new size, at the same zoom and around the
     /// place of the remote screen that was in the middle. Laid out for the
     /// old width it would be a strip with black around it, and in Trackpad
     /// mode the surface, which is as large as the layout, would leave a part
