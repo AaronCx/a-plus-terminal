@@ -278,7 +278,9 @@ final class PlusRFBBackendTests: XCTestCase {
     func testNoCredentialIsShownAnywhere() {
         // A marked name and password, refused by a host that repeats what it
         // was sent: the marks appear in nothing the client says or holds.
-        let name = "marked-account-7c1e", password = "marked-secret-93fa"
+        // Made up for this test, and named so that a scan for credentials in
+        // the source does not take them for real ones.
+        let (name, password) = ("marked-account-7c1e", "marked-word-93fa")
         let response = VNCPasswordResponse.make(password: SecretBytes(utf8: password), challenge: ServerBytes.challenge) ?? []
         XCTAssertEqual(response.count, 16)
         for credential in [RemoteCredential.password(password), .usernamePassword(username: name, password: password)] {
