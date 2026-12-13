@@ -74,6 +74,14 @@ enum RemoteKeyLayout {
         return character
     }
 
+    /// The letter an accented letter is made of: "e" for "é". Anything that
+    /// is not one letter with marks on it is returned as it is.
+    static func withoutAccent(_ character: Character) -> Character {
+        let scalars = String(character).decomposedStringWithCanonicalMapping.unicodeScalars
+        guard scalars.count > 1, let first = scalars.first, first.properties.isAlphabetic else { return character }
+        return Character(first)
+    }
+
     /// A letter of a script that is not Latin (Cyrillic, Greek, Hebrew and
     /// so on). The Latin letters, with and without marks, are the letters
     /// below U+0250 and those of U+1E00 to U+1EFF.

@@ -144,11 +144,13 @@ the modifiers, Caps Lock); characters come from what the system reported.
    is what the user's layout gives for it: without Shift the key's character
    with no modifier (`charactersIgnoringModifiers`, or the US character of
    the position when that is unusable); with Shift the capital of a letter
-   or the US pair of any other key; and for a key that is no letter, where
-   the user's own Shift is held, Option is not, and the system reported one
-   usable character that is not the plain key, that character. German
-   Command, Shift and 7 is `Super_L↓ Shift_L↓ /↓`. A letter is always the
-   letter: what the system reports for it beyond that is an accent (item 5).
+   or the US pair of any other key; and where the user's own Shift is held,
+   Option is not, and the system reported one usable character that is not
+   the plain key, that character, unless both are letters. German Command,
+   Shift and 7 is `Super_L↓ Shift_L↓ /↓`, and French Command, Shift and the
+   key of "é" ends in `2↓`. Where both are letters, what the system reports
+   is the letter with an accent on it (item 5), and the shortcut is the
+   letter's.
    **A letter that is not a Latin one** (a Russian, Greek, Hebrew or Arabic
    layout) is replaced by the US character of its position: the key of
    Command-C is "c" on every host, whatever the letter on the key. What a
@@ -184,7 +186,9 @@ the modifiers, Caps Lock); characters come from what the system reported.
      "é" for the next key. Sending that too would give the accent twice, so
      the next key goes out as itself: `Alt_L↓ e↓ e↑ Alt_L↑ e↓ e↑`. Shift and
      Caps Lock apply to it. A key that does not combine goes out alone, and a
-     space as a space. The wait ends with that key, with a key that has a
+     space as a space. A character the key gives without any accent goes out
+     as it is, because the system may have had none waiting any more. The
+     wait ends with that key, with a key that has a
      name, and with a shortcut. On a host that makes nothing of the Alt
      chord, the plain letter is what arrives.
    - *In a shortcut* an accent has no part: the key is the letter.
@@ -361,3 +365,12 @@ A known limit of shortcuts on a layout without Latin letters (section 6,
 item 2): only a letter is replaced. Where such a layout has a punctuation
 mark on a key that is a letter on a US keyboard (Hebrew has "/" on the key of
 Q), the shortcut goes out with that mark.
+
+Accents of two kinds in a row are not right, on a layout that has accent keys
+without Option and is also used with Option accents. Option and N, then the
+"´" key: if the system reports the first accent alone for the second key, as
+it does after two Option accents, that accent is typed although the host has
+it. The "´" key, then Option and U: the first accent is lost, and the letter
+after it carries one accent on each side. What iOS reports for an accent key
+without Option has not been observed (section 6, item 5), so no rule was made
+for it. The same holds for such a key followed by Return.

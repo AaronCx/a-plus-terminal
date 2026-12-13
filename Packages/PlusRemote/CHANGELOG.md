@@ -15,7 +15,9 @@ can change in any commit, and each change is listed here.
   went on as another combination, such as a plain "z" after Command-Z. A
   shortcut on a layout without Latin letters sends the Latin letter of the
   key's position. A letter in a shortcut never carries an accent the system
-  put on it. `docs/keyboard.md` has the rules, and now says what the pace of
+  put on it, while a digit on a key that is a letter without Shift (French)
+  stays a digit, in a shortcut and after an accent. `docs/keyboard.md` has the
+  rules and what is open, and now says what the pace of
   typed text bounds: characters in one call, not key events.
 - `RemoteCore`: `RemoteKeyboard`, the keyboard layer, with
   `RemoteKeyboard.Configuration`. It turns text, key bar taps, sticky

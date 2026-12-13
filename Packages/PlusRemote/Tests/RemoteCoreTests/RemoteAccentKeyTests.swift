@@ -82,6 +82,25 @@ final class RemoteAccentKeyTests: RemoteKeyboardTestCase {
         XCTAssertEqual(held, "")
     }
 
+    /// The key after an Option accent on a layout whose digit row holds
+    /// letters (French): what the system reported beside the accent, or
+    /// alone when it had no accent waiting any more, is the key's own
+    /// character under Shift, and not the letter the key is without it.
+    func testADigitOnAKeyThatIsALetterAfterAnOptionAccent() {
+        for reported in ["˜2", "2"] {
+            keyboard = RemoteKeyboard()
+            XCTAssertEqual(pressOptionAccent(0x11, "n"), "Alt_L↓ n↓ n↑ Alt_L↑")
+            XCTAssertEqual(keyDown(hardwareKey(0xE1, "", "", [.shift])), "Shift_L↓")
+            XCTAssertEqual(press(0x1F, reported, "é", [.shift]), "Shift_L↑ 2↓ Shift_L↓ 2↑", "reported \(reported)")
+            XCTAssertEqual(keyUp(0xE1), "Shift_L↑")
+            XCTAssertEqual(held, "")
+        }
+        // The letter itself, which has its accent from the layout.
+        keyboard = RemoteKeyboard()
+        XCTAssertEqual(pressOptionAccent(0x11, "n"), "Alt_L↓ n↓ n↑ Alt_L↑")
+        XCTAssertEqual(press(0x1F, "˜é", "é"), "0xE9↓ 0xE9↑")
+    }
+
     /// D4. Two Option accents in a row: the second reports the first one's
     /// bare accent and leaves its own waiting, so the key after it is still
     /// the host's to compose.
