@@ -58,6 +58,7 @@ struct FramerRun {
     var retainedAfterwards = 0
     /// How many of the stream's bytes had been handed over.
     var offered = 0
+    var largestPiece = 0
 
     static func play(_ stream: [UInt8], chunking: StreamChunking = .whole,
                      format: RFBPixelFormat = .bits32,
@@ -83,6 +84,7 @@ struct FramerRun {
             let padded = Data([0xa5, 0x5a, 0xa5] + piece)
             let chunk = Chunk(padded[3...], ledger: ledger)
             offered += piece.count
+            largestPiece = max(largestPiece, piece.count)
             var fromThisChunk = 0
             do {
                 try framer.consume(chunk.whole) { item in

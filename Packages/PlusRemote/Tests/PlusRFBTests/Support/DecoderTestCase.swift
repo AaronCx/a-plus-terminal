@@ -139,6 +139,8 @@ class DecoderTestCase: XCTestCase {
                                        pixels: pixels)
         decoder.listed = Set(listed.map { Int($0) })
         decoder.cursorSideLimit = limits.cursorSide
+        decoder.framebufferSideLimit = limits.framebufferSide
+        decoder.framebufferPixelLimit = limits.framebufferPixels
         do {
             try decoder.decode(stream)
         } catch {
