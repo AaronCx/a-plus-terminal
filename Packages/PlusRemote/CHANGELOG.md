@@ -6,6 +6,16 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: the byte stream the client will read and write, and its first
+  carrier, both internal to the package. `RemoteByteStream` is the seam
+  between the client and whatever carries its bytes: bytes arrive only when
+  they are asked for, one piece for each request, which is how a client that
+  is behind holds a host back. `NetworkByteStream` carries them over one TCP
+  connection of the system's network stack, to the host and port it is
+  given, with every keep-alive figure set so that a path that died is
+  noticed in about 45 seconds. It is the only source file of the package
+  that imports Network. Nothing connects yet: no code of the module makes a
+  stream.
 - `PlusRFB`: the first pieces of the client, written from
   `docs/protocol/rfb.md` and all internal: the client's limits (section 19 of
   those notes, one value a test can lower), its closed list of failures with
