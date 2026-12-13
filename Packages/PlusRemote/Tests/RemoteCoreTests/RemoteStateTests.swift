@@ -40,9 +40,10 @@ final class RemoteStateTests: XCTestCase {
             var credential: RemoteCredential
         }
         for credential in credentials {
-            // `dump` and `Mirror` walk a value's parts and never ask for its
-            // description, so they are checked as well: on the credential
-            // alone, inside a struct and inside a collection.
+            // `dump` takes a value's own line from `debugDescription` and
+            // then lists the value's parts, which `Mirror` supplies, so both
+            // are checked as well: on the credential alone, inside a struct
+            // and inside a collection.
             var dumped = ""
             dump(credential, to: &dumped)
             dump(Holder(credential: credential), to: &dumped)

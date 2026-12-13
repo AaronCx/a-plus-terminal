@@ -42,10 +42,10 @@ extension RemoteCredential: CustomStringConvertible, CustomDebugStringConvertibl
     public var debugDescription: String { description }
 }
 
-// Nor does it show it to reflection. `dump`, `Mirror` and whatever prints a
-// value by walking its parts do not go through `description`: without this
-// they would list the associated values, of a credential and of any value
-// that holds one.
+// Nor does it show it to reflection. `dump` takes a value's own line from
+// `debugDescription` and then lists the value's parts, which `Mirror`
+// supplies: without this the associated values would be listed under that
+// line, for a credential and for any value that holds one.
 extension RemoteCredential: CustomReflectable {
     public var customMirror: Mirror {
         Mirror(self, children: [], displayStyle: .enum)

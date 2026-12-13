@@ -35,7 +35,7 @@ Requirements: Swift 6.2 or later, the macOS 26 or iOS 26 SDK or later.
 
 ## API
 
-Everything public is in `RemoteCore`. Each declaration has a documentation
+Everything public is in `RemoteCore`. Every public type has a documentation
 comment that states its contract. This is the list: every public type, one
 list item each, with its members.
 
@@ -55,9 +55,10 @@ list item each, with its members.
   and `backend(_:didReceiveClipboard:)`, which has a default implementation
   that ignores the text.
 - `RemoteBackendCapabilities` (option set, its `rawValue` a `UInt32`): the
-  optional things a backend can do. `clipboardSend`, `clipboardReceive`,
-  `displaySizeRequest`, `updateStatistics`. A backend without a capability
-  returns false from the matching call and sends nothing.
+  optional things a backend can do. `init(rawValue:)`, and the options
+  `clipboardSend`, `clipboardReceive`, `displaySizeRequest` and
+  `updateStatistics`. A backend without a capability returns false from the
+  matching call and sends nothing.
 
 **State, errors and credentials**
 
@@ -77,8 +78,8 @@ list item each, with its members.
 
 - `RemoteKeysym`: an X11 keysym. `rawValue` (a `UInt32`), `init(rawValue:)`,
   `init(_:)`, and the constants `backspace`, `tab`, `return` and `escape`.
-- `RemotePointerButtons` (option set, its `rawValue` a `UInt8`): `left`,
-  `middle`, `right`.
+- `RemotePointerButtons` (option set, its `rawValue` a `UInt8`):
+  `init(rawValue:)`, and the buttons `left`, `middle` and `right`.
 
 **Frames**
 
