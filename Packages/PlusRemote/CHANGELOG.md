@@ -6,6 +6,9 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `RemoteCore`: `RemoteCredential` is `CustomReflectable`. `dump` and
+  `Mirror` now show the name of its case and nothing it holds, as
+  `description` and `debugDescription` already did.
 - `RemoteCore`: the first version of the backend interface.
   `RemoteDesktopBackend` and `RemoteDesktopBackendDelegate`; connection state
   and errors (`RemoteConnectionState`, `RemoteBackendError`); credentials

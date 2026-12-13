@@ -35,11 +35,25 @@ final class RemoteStateTests: XCTestCase {
             .password(hidden),
             .usernamePassword(username: account, password: hidden),
         ]
+        /// A value that holds a credential, as a backend's own state does.
+        struct Holder {
+            var credential: RemoteCredential
+        }
         for credential in credentials {
-            for text in [String(describing: credential), String(reflecting: credential), "\(credential)"] {
+            // `dump` and `Mirror` walk a value's parts and never ask for its
+            // description, so they are checked as well: on the credential
+            // alone, inside a struct and inside a collection.
+            var dumped = ""
+            dump(credential, to: &dumped)
+            dump(Holder(credential: credential), to: &dumped)
+            dump([credential], to: &dumped)
+            let texts = [String(describing: credential), String(reflecting: credential), "\(credential)", dumped]
+            for text in texts {
                 XCTAssertFalse(text.contains(hidden), text)
                 XCTAssertFalse(text.contains(account), text)
             }
+            XCTAssertTrue(dumped.contains("<redacted>"), dumped)
+            XCTAssertTrue(Mirror(reflecting: credential).children.isEmpty)
         }
     }
 }
