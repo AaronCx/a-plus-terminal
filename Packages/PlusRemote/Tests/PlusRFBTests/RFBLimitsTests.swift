@@ -54,10 +54,12 @@ final class RFBLimitsTests: XCTestCase {
     }
 
     func testTheNumbersThatDependOnEachOther() {
-        // Row 25: one received piece adds at most half its bytes in items
-        // (an update of no rectangles is 4 bytes and two items), so the
-        // count cannot pass the mark and that: 163,840.
-        XCTAssertEqual(limits.inboxItemHighWater + limits.receiveChunk / 2, 163_840)
+        // Row 25: a piece is asked for only while fewer items than the mark
+        // wait, and one received piece adds at most half its bytes in items
+        // and one more (an update of no rectangles is 4 bytes and two
+        // items, and the first byte of a piece can complete three), so the
+        // count cannot pass 163,840.
+        XCTAssertEqual((limits.inboxItemHighWater - 1) + (limits.receiveChunk / 2 + 1), 163_840)
         // Row 35: a dead path is noticed after about 45 seconds.
         XCTAssertEqual(limits.keepAliveIdleSeconds + limits.keepAliveIntervalSeconds * limits.keepAliveProbes, 45)
         // Reading resumes below the mark it stopped at.
