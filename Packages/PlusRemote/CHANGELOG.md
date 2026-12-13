@@ -6,6 +6,18 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: the parts the client's two lanes will share, all internal to the
+  package. `Inbox` is the first-in first-out queue between the reader and the
+  decoder: it wakes the decoder only when no drain is under way, lets go of an
+  item's bytes the moment the item is taken, and never refuses one, because a
+  full queue is for the reader to notice. `LatestSlot` holds one value for the
+  main actor, the newest. `InputEncoder` turns keys, the pointer and the wheel
+  into messages (`docs/protocol/rfb.md`, sections 5.4 and 5.5), with the
+  positions clamped, the wheel released at the end of every step, and the
+  modifier keysyms of section 15.5, row 11 for a host that greets as a Mac
+  does. `CutText` converts clipboard text to and from Latin-1 (section 14.2).
+  `UpdateMeter` splits the time of an update into decoding, waiting for bytes
+  and the owner's callbacks.
 - `PlusRFB`: ZRLE and the bounded inflate, internal to the package.
   `Inflater` is one zlib stream of a connection, decompressed with the
   system's zlib into room the caller offers and never a byte more, which is
