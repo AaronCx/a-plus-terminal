@@ -77,9 +77,46 @@ list item each, with its members.
 **Input**
 
 - `RemoteKeysym`: an X11 keysym. `rawValue` (a `UInt32`), `init(rawValue:)`,
-  `init(_:)`, and the constants `backspace`, `tab`, `return` and `escape`.
+  `init(_:)`, and the constants `backspace`, `tab`, `return`, `escape`,
+  `insert`, `forwardDelete`, `home`, `end`, `pageUp`, `pageDown`,
+  `leftArrow`, `upArrow`, `rightArrow`, `downArrow`, `shiftLeft`,
+  `shiftRight`, `controlLeft`, `controlRight`, `altLeft`, `altRight`,
+  `superLeft` and `superRight`. `docs/protocol/rfb.md` has the value of each
+  and where it comes from.
 - `RemotePointerButtons` (option set, its `rawValue` a `UInt8`):
   `init(rawValue:)`, and the buttons `left`, `middle` and `right`.
+
+**Keyboard values**
+
+Plain values for what a person did on a keyboard and for what goes to the
+host, so that no user-interface framework is needed to describe either.
+
+- `RemoteKeyEvent`: one key going down or coming up on the host. `keysym`,
+  `down` and `init(keysym:down:)`.
+- `RemoteModifier`: the modifiers of a keyboard, by what the key is called
+  on the client: `control`, `option`, `shift`, `command`, `windows` and
+  `function`. Its `rawValue` is a `String`, and `allCases` lists them.
+- `RemoteModifierState`: a modifier as a key bar shows it: `off`, `armed`
+  (it applies to the next key or click) or `locked`.
+- `RemoteModifierFlags` (option set, its `rawValue` a `UInt8`): the modifier
+  state a hardware keyboard reports with a key press. `capsLock`, `shift`,
+  `control`, `option`, `command`, `numericPad`.
+- `RemoteNamedKey`: a key that has a name and no character. `escape`, `tab`,
+  `return`, `backspace`, `forwardDelete`, `insert`, `home`, `end`, `pageUp`,
+  `pageDown`, `leftArrow`, `upArrow`, `rightArrow`, `downArrow` and `f1` to
+  `f12`. Its `rawValue` is a `String`, and `allCases` lists them.
+- `RemoteKey`: the key of a key bar or of a shortcut: `character(_:)` or
+  `named(_:)`.
+- `RemoteKeyPress`: one physical key going down, named by its USB key number
+  (a position on the keyboard, not a character).
+  `init(source:usage:characters:charactersIgnoringModifiers:modifiers:)`,
+  `id`, `characters`, `charactersIgnoringModifiers` and `modifiers`. Its
+  `RemoteKeyPress.Source` is `hardware` (the two strings and the flags are
+  what the system reported) or `drawn` (a key an app drew, which has a
+  position only). Its `RemoteKeyPress.ID` names the key for its release:
+  `source`, `usage` and `init(source:usage:)`.
+- `RemoteShortcut`: a key combination sent as one action. `init(_:_:)`,
+  `modifiers` and `key`, which is nil for the modifiers alone.
 
 **Frames**
 

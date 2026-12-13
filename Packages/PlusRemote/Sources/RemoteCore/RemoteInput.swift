@@ -19,11 +19,9 @@ public struct RemotePointerButtons: OptionSet, Sendable, Hashable {
 /// An X11 keysym: the number that names a key in
 /// `RemoteDesktopBackend.key(_:down:)`, whatever the host is.
 ///
-/// Only the four keys the app sends by name today are named here. The full
-/// table, the rule that turns a character into a keysym, the map from
-/// hardware key codes and the keyboard layer that produces key events with
-/// real timing arrive with the remote keyboard (docs/protocol/rfb.md says
-/// where each value comes from).
+/// Four keys are named here. The other named keys, and the rule that turns
+/// a character into a keysym, are in RemoteKeysymTable.swift.
+/// docs/protocol/rfb.md says where each value comes from.
 public struct RemoteKeysym: RawRepresentable, Sendable, Hashable {
     public let rawValue: UInt32
 
