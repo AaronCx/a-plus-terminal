@@ -55,7 +55,16 @@ enum VNCCanvasGesture: Hashable, Sendable, CaseIterable {
 
     /// The pairs that never run together. Every other pair may, as before.
     private static let exclusive: [Set<VNCCanvasGesture>] = [
+        // A press held for half a second is a right click. A tap may take
+        // over a second, so without this pair the same press was a left
+        // click too when it lifted, on whatever the right click had opened
+        // (seen in the simulator). A quick tap ends before a long press
+        // begins, so it is not affected.
+        [.tap, .longPress],
         [.drag, .canvasPan],                // the old rule, now in both orders
+        // Whichever begins first: a pinch whose first finger has already
+        // moved must not hold the host's button down while it zooms.
+        [.drag, .canvasPinch],
         [.drag, .twoFingerScroll],          // a scroll must not also drag
         [.drag, .twoFingerTap],
         [.twoFingerScroll, .canvasPinch],   // scroll or zoom, never both
@@ -82,6 +91,8 @@ enum VNCCanvasGesture: Hashable, Sendable, CaseIterable {
         /// A two-finger scroll of this touch sequence has already reached
         /// the host.
         var hostScrolled: Bool
+        /// How many fingers are down on the canvas.
+        var fingerCount: Int
         /// Trackpad mode: what the two fingers on the surface have done.
         var fingers: VNCTwoFingerIntent
         /// The canvas's own pinch is zooming it.
@@ -93,10 +104,12 @@ enum VNCCanvasGesture: Hashable, Sendable, CaseIterable {
     /// Whether this recognizer may begin. A refusal fails it for the rest
     /// of the touch sequence. Nil: not the canvas's to decide.
     ///
-    /// - The canvas's pinch: always in view-only. In Trackpad mode the
-    ///   fingers decide, once (more spread than travel is a pinch, unless
-    ///   the host was scrolled already). In Touch mode whichever of the
-    ///   scroll and the pinch began first wins.
+    /// - The canvas's pinch: always in view-only. In Control mode only with
+    ///   two fingers: a third makes it the canvas's pan, and fingers that
+    ///   land one after the other were a pinch before they were three. In
+    ///   Trackpad mode the fingers then decide, once (more spread than
+    ///   travel is a pinch, unless the host was scrolled already). In Touch
+    ///   mode whichever of the scroll and the pinch began first wins.
     /// - The two-finger scroll: not while the canvas zooms, so a zoom is not
     ///   turned into a scroll half way.
     /// - The canvas's pan, which takes three fingers in Control mode: only
@@ -105,6 +118,7 @@ enum VNCCanvasGesture: Hashable, Sendable, CaseIterable {
         switch self {
         case .canvasPinch:
             guard moment.controlEnabled else { return true }
+            guard moment.fingerCount <= 2 else { return false }
             switch moment.pointerMode {
             case .trackpad: return moment.fingers.prefersPinch(hostScrolled: moment.hostScrolled)
             case .touch: return !moment.hostScrolled
