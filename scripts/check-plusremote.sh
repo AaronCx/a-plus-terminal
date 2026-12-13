@@ -65,15 +65,17 @@ if [[ ! -f "$pkg/Package.swift" ]]; then
     exit 1
 fi
 
-# Tracked files plus new ones that are not ignored. core.quotePath=false:
-# git otherwise prints a name that is not ASCII inside quotes with escapes,
-# which names no file, and every rule would skip it.
-repo_files=$(git -c core.quotePath=false ls-files --cached --others --exclude-standard | while IFS= read -r f; do if [[ -f "$f" ]]; then echo "$f"; fi; done)
+# Tracked files plus new ones that are not ignored. -z: git otherwise prints
+# a name inside quotes, with escapes, when it holds a quote, a backslash, a
+# control character or a byte that is not ASCII. That names no file, and
+# every rule would skip it.
+repo_files=$(git ls-files -z --cached --others --exclude-standard | tr '\0' '\n' | while IFS= read -r f; do if [[ -f "$f" ]]; then echo "$f"; fi; done)
 pkg_files=$(printf '%s\n' "$repo_files" | grep -E "^$pkg/" || true)
 pkg_swift=$(printf '%s\n' "$pkg_files" | grep -E '\.swift$' || true)
 
 # "file:line:text" for every line of the listed files that matches. A file
-# that is not text (a captured stream) has no lines to match. A pattern that
+# that is not text (a captured stream) has no lines to match; a Swift file is
+# always read as text, because one stray NUL byte in it still compiles. A pattern that
 # grep cannot compile and a file that it cannot read are printed as findings
 # too: neither may pass as "no match".
 hits() {  # hits <file list> <extended regex> [extra grep option]
@@ -86,7 +88,9 @@ hits() {  # hits <file list> <extended regex> [extra grep option]
     printf '%s\n' "$1" | while IFS= read -r file; do
         [[ -z "$file" ]] && continue
         status=0
-        found=$(grep -nIE ${3:+"$3"} -- "$2" "$file") || status=$?
+        binary=-I
+        [[ "$file" == *.swift ]] && binary=-a
+        found=$(grep -nE "$binary" ${3:+"$3"} -- "$2" "$file") || status=$?
         if [[ $status -gt 1 ]]; then
             echo "$file: grep could not read it (status $status), so this rule did not check it."
         elif [[ -n "$found" ]]; then
@@ -166,7 +170,7 @@ entries() {  # entries <file list> <folder with a trailing slash, or "" for the 
 # One alternative per line, as one expression.
 alternatives() { printf '%s' "$1" | { grep -v '^$' || true; } | ere | tr '\n' '|' | sed 's/|$//'; }
 
-tracked_top=$(entries "$(git -c core.quotePath=false ls-files --cached)" "")
+tracked_top=$(entries "$(git ls-files -z --cached | tr '\0' '\n')" "")
 pkg_top=$(entries "$pkg_files" "$pkg/")
 holder=${pkg%/*}
 plain_folders=""
@@ -177,6 +181,8 @@ while IFS= read -r entry; do
     name=${entry%/}
     case "$name" in "$app_name"*) continue ;; esac  # rule 2 reports these
     if [[ "$entry" == "$holder/" ]]; then
+        # The folder that holds the package is outside it too.
+        plain_folders="$plain_folders$holder"$'\n'
         while IFS= read -r beside; do
             [[ -z "$beside" || "$beside" == "${pkg##*/}/" ]] && continue
             inner_paths="$inner_paths$holder/${beside%/}"$'\n'

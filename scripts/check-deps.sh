@@ -80,12 +80,12 @@ listed() { grep -qxF -- "$1" <<<"$2"; }
 # Files of interest: in a git checkout, tracked files plus new ones that are
 # not ignored, so a new manifest or lockfile is seen before it is staged;
 # every file on disk otherwise (a copy made to test this script).
-# core.quotePath=false: git otherwise prints a path that is not ASCII inside
-# quotes with escapes, and a manifest in such a folder would match no pattern
-# below.
+# -z: git otherwise prints a path inside quotes, with escapes, when it holds
+# a quote, a backslash, a control character or a byte that is not ASCII, and
+# a manifest in such a folder would match no pattern below.
 files() {
     if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        git -c core.quotePath=false ls-files --cached --others --exclude-standard
+        git ls-files -z --cached --others --exclude-standard | tr '\0' '\n'
     else
         find . \( -name .git -o -name .build -o -name .swiftpm -o -name DerivedData \) -prune \
             -o -type f -print | sed 's|^\./||'
