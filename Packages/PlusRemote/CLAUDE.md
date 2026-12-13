@@ -101,8 +101,12 @@ host's own names) and says how in its own documents, never in these.
 8. **No secrets and no personal hosts** in tests, captures or documents: no
    host names (a name on a home network ends in `.local` as often as not),
    addresses, account names or passwords. Captured streams are scrubbed
-   before they are committed. The script finds addresses, home folders and
-   local host names; it cannot recognise an account name or a password.
+   before they are committed. The script finds private and tailnet
+   addresses, home folders and mounted volumes, local host names, and an
+   account at a host in an ssh command. It cannot recognise a bare host
+   name, an account name anywhere else, or a password. A Swift member named
+   `local` or `lan` that is read through a dot looks like a local host name
+   to it, and has to be given another name.
 9. **Names that ship.** Everything in a library product is compiled into
    every app that links it, including an App Store build. Do not name a type,
    a symbol or a string after a beta-only feature of an app.
