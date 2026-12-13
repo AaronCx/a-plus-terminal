@@ -550,23 +550,25 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
 
 /// A connection that takes the collector, as `RoyalVNCConnectionAdapter` does.
 @MainActor
-private final class TelemetryFeedingConnection: VNCConnecting, VNCFrameTelemetryFeeding {
-    weak var delegate: VNCConnectingDelegate?
-    var frameTelemetry: VNCFrameTelemetry?
+private final class TelemetryFeedingConnection: RemoteDesktopBackend {
+    weak var delegate: (any RemoteDesktopBackendDelegate)?
+    let capabilities: RemoteBackendCapabilities = [.updateStatistics]
+    var frameSink: (any RemoteFrameSink)?
+    var statsSink: (any RemoteStatsSink)?
     /// The collector as it was when `connect()` ran: the adapter installs the
     /// SDK hook there, so a hand-over after it would be too late.
     private(set) var telemetryAtConnect: VNCFrameTelemetry?
     private(set) var totalsAtConnect: VNCFrameTelemetry.Totals?
 
     func connect() {
-        telemetryAtConnect = frameTelemetry
-        totalsAtConnect = frameTelemetry?.totals()
+        telemetryAtConnect = statsSink as? VNCFrameTelemetry
+        totalsAtConnect = telemetryAtConnect?.totals()
     }
 
     func disconnect() {}
-    func sendPointer(_ action: VNCPointerAction, x: UInt16, y: UInt16) {}
-    func sendText(_ text: String) {}
-    func sendSpecialKey(_ key: VNCSpecialKey) {}
+    func key(_ keysym: RemoteKeysym, down: Bool) {}
+    func pointer(x: Int, y: Int, buttons: RemotePointerButtons) {}
+    func scroll(x: Int, y: Int, dx: Int, dy: Int) {}
 }
 
 @MainActor
@@ -595,7 +597,7 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         XCTAssertEqual(session.frameTelemetry.totals().updates, 1)
 
         // …do not carry into the next one: same collector, started from zero.
-        created[0].delegate?.vncConnection(created[0], didChangeState: .connected)
+        created[0].delegate?.backend(created[0], didChangeState: .connected)
         session.suspend()
         session.retry()
         XCTAssertEqual(created.count, 2)
@@ -623,7 +625,7 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         session.connect()
         XCTAssertEqual(session.frameTelemetry.report().quality, .sharp)
 
-        created[0].delegate?.vncConnection(created[0], didChangeState: .connected)
+        created[0].delegate?.backend(created[0], didChangeState: .connected)
         server.vncQuality = .fast
         session.reconnect(applying: server)
         XCTAssertEqual(created.count, 2)
@@ -682,10 +684,10 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         let server = Server(name: "studio", host: "example.invalid", username: "", kind: .vncMonitor,
                             vncAuthMethod: VNCAuthMethod.none)
         let adapter = RoyalVNCConnectionAdapter(server: server)
-        adapter.frameTelemetry = telemetry
+        adapter.statsSink = telemetry
         let renderer = VNCFramebufferRenderer()
         renderer.frameTelemetry = telemetry
-        adapter.framebufferRenderer = renderer
+        adapter.frameSink = renderer
         let sdk = VNCFramebufferUpdateFixture.makeConnection()
         // The framebuffer first: creating it notifies the delegate of a
         // resize, which in the app only ever happens inside a message.

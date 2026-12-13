@@ -114,53 +114,73 @@ final class VNCLatestFrameBox: @unchecked Sendable {
 /// callbacks while the main actor owns the property it backs.
 private final class LockedRendererBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var renderer: VNCFramebufferRenderer?
+    private var renderer: (any RemoteFrameSink)?
 
-    func set(_ renderer: VNCFramebufferRenderer?) {
+    func set(_ renderer: (any RemoteFrameSink)?) {
         lock.lock()
         defer { lock.unlock() }
         self.renderer = renderer
     }
 
-    func get() -> VNCFramebufferRenderer? {
+    func get() -> (any RemoteFrameSink)? {
         lock.lock()
         defer { lock.unlock() }
         return renderer
     }
 }
 
-/// Real RoyalVNCKit-backed implementation of `VNCConnecting`. Bridges the
-/// SDK's background-queue delegate callbacks onto the main actor (state,
-/// credentials, cursor, framebuffer size), converts credential types, and
-/// feeds the session's `VNCFramebufferRenderer` directly from the SDK's
-/// threads: the framebuffer and its dirty rectangles from the delegate
-/// callbacks, and the copy into the presentation texture from the SDK's
-/// per-message handler (vendor patch), the one point where the surface is
-/// consistent. Frames never hop to the main actor or through SwiftUI.
+/// RoyalVNCKit behind `RemoteDesktopBackend`: the Monitor's one backend
+/// today. Bridges the SDK's background-queue delegate callbacks onto the main
+/// actor (state, credentials, cursor, framebuffer size), converts the SDK's
+/// credential and error types to RemoteCore's, and feeds the session's frame
+/// sink (its `VNCFramebufferRenderer`) directly from the SDK's threads: the
+/// framebuffer and its dirty rectangles from the delegate callbacks, and the
+/// copy into the presentation texture from the SDK's per-message handler
+/// (vendor patch), the one point where the surface is consistent. Frames
+/// never hop to the main actor or through SwiftUI.
 @MainActor
-final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting, VNCFramebufferRendererFeeding {
-    weak var delegate: VNCConnectingDelegate?
+final class RoyalVNCConnectionAdapter: NSObject, RemoteDesktopBackend {
+    weak var delegate: (any RemoteDesktopBackendDelegate)?
 
-    private let connection: VNCConnection
+    /// Not private: tests read what it has queued to send.
+    let connection: VNCConnection
     private let rendererBox = LockedRendererBox()
 
     /// The session's renderer, handed over before `connect()`, which installs
     /// the SDK's per-message handler that drives it.
-    var framebufferRenderer: VNCFramebufferRenderer? {
+    var frameSink: (any RemoteFrameSink)? {
         get { rendererBox.get() }
         set { rendererBox.set(newValue) }
     }
 
+    /// The session's frame-statistics collector, handed over before
+    /// `connect()`. Read in beta builds only (see `capabilities`): there, nil
+    /// means the SDK measures no reads and nothing is recorded.
+    var statsSink: (any RemoteStatsSink)?
+
     #if MESHYY
-    /// Beta-only: the session's frame-statistics collector, handed over
-    /// before `connect()`. Nil = the SDK measures no reads and nothing is
-    /// recorded.
-    var frameTelemetry: VNCFrameTelemetry?
     /// Beta-only: times this adapter's own work in the SDK delegate callbacks
     /// that a FramebufferUpdate message causes, so the collector can tell it
     /// apart from decoding. See the callbacks below.
     private let frameTelemetryCallbackTimer = VNCFrameTelemetry.CallbackTimer()
     #endif
+
+    /// RoyalVNC has no call that sends or receives clipboard text and none
+    /// that asks for a display size, so neither is listed and both requests
+    /// keep the protocol's answer, false. Statistics exist in beta builds
+    /// only: the code that measures is compiled out of the App Store build.
+    var capabilities: RemoteBackendCapabilities {
+        #if MESHYY
+        return [.updateStatistics]
+        #else
+        return []
+        #endif
+    }
+
+    /// The buttons RoyalVNC was last told are down: what `pointer` compares
+    /// the next set with. A new adapter has a new SDK connection, which
+    /// starts with none.
+    private var sentButtons: RemotePointerButtons = []
 
     init(server: Server) {
         self.connection = VNCConnection(settings: Self.connectionSettings(for: server))
@@ -201,13 +221,13 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting, VNCFramebufferRe
     }
 
     func disconnect() {
-        framebufferRenderer?.detach(source: self)
+        frameSink?.detach(source: self)
         connection.disconnect()
     }
 
-    /// Makes this connection the renderer's source and installs the SDK's
-    /// per-message handler: it drives the renderer and, in beta builds, the
-    /// frame telemetry. Called on the main actor before the connection
+    /// Makes this connection the frame sink's source and installs the SDK's
+    /// per-message handler: it drives the sink and, in beta builds, the
+    /// frame statistics. Called on the main actor before the connection
     /// starts: the SDK reads the handler from its receive task without a
     /// lock, so it is set once here and never changed.
     ///
@@ -215,15 +235,15 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting, VNCFramebufferRe
     /// test can install the handler on an SDK connection it drives with
     /// scripted bytes, without opening a socket.
     func installFramebufferUpdateHandler(on connection: VNCConnection) {
-        let renderer = framebufferRenderer
+        let renderer = frameSink
         renderer?.attach(source: self)
         #if MESHYY
-        if frameTelemetry != nil {
+        if statsSink != nil {
             // Byte counts, and the socket wait that has to come out of the
             // message's total time before it can be called decode time.
             connection.measuresFramebufferUpdateReads = true
         }
-        let observer = frameTelemetry.map {
+        let observer = statsSink.map {
             Self.frameTelemetryHandler(telemetry: $0, callbackTimer: frameTelemetryCallbackTimer, connection: connection)
         }
         #else
@@ -237,10 +257,10 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting, VNCFramebufferRe
 
     /// Built in a nonisolated context on purpose: the SDK calls the handler
     /// on its receive task, so it must not inherit this class's main-actor
-    /// isolation. `observer` (beta telemetry) runs first; the renderer's copy
+    /// isolation. `observer` (beta statistics) runs first; the renderer's copy
     /// runs after the SDK has stopped the message's clock.
     nonisolated static func framebufferUpdateHandler(
-        renderer: VNCFramebufferRenderer?, source: AnyObject,
+        renderer: (any RemoteFrameSink)?, source: AnyObject,
         observer: ((VNCConnection.FramebufferUpdateInfo) -> Void)?
     ) -> (VNCConnection.FramebufferUpdateInfo) -> Void {
         { [weak source] info in
@@ -249,59 +269,127 @@ final class RoyalVNCConnectionAdapter: NSObject, VNCConnecting, VNCFramebufferRe
         }
     }
 
-    func sendPointer(_ action: VNCPointerAction, x: UInt16, y: UInt16) {
-        Self.send(action, x: x, y: y, on: connection)
+    // MARK: Input
+
+    /// RoyalVNC's public calls change one button at a time, and each one
+    /// sends a pointer event carrying every button the SDK holds. So: no
+    /// change is a move, and each changed button is its own down or up.
+    func pointer(x: Int, y: Int, buttons: RemotePointerButtons) {
+        // RFB carries 16-bit positions; the session has already kept the
+        // point inside the framebuffer, whose sides are 16-bit too.
+        let column = UInt16(clamping: x)
+        let row = UInt16(clamping: y)
+        let held = buttons.intersection([.left, .middle, .right])
+        let changed = held.symmetricDifference(sentButtons)
+        sentButtons = held
+        guard !changed.isEmpty else {
+            connection.mouseMove(x: column, y: row)
+            return
+        }
+        for (button, sdkButton) in Self.sdkButtons where changed.contains(button) {
+            if held.contains(button) {
+                connection.mouseButtonDown(sdkButton, x: column, y: row)
+            } else {
+                connection.mouseButtonUp(sdkButton, x: column, y: row)
+            }
+        }
     }
 
-    /// The RoyalVNC calls for one pointer action. `connection` is always this
-    /// adapter's own; a parameter so that a test can read what an unconnected
-    /// SDK connection queues.
-    static func send(_ action: VNCPointerAction, x: UInt16, y: UInt16, on connection: VNCConnection) {
-        switch action {
-        case .move:
+    private static let sdkButtons: [(RemotePointerButtons, VNCMouseButton)] = [
+        (.left, .left), (.middle, .middle), (.right, .right),
+    ]
+
+    func scroll(x: Int, y: Int, dx: Int, dy: Int) {
+        let column = UInt16(clamping: x)
+        let row = UInt16(clamping: y)
+        turnWheel(dy > 0 ? .down : .up, steps: dy.magnitude, x: column, y: row)
+        turnWheel(dx > 0 ? .right : .left, steps: dx.magnitude, x: column, y: row)
+    }
+
+    /// One step per SDK call: `mouseWheel` sends the wheel button pressed and
+    /// clears it only in its own state, so the release would go out with the
+    /// next pointer event, whenever that is. A move to the same point is that
+    /// event, now. It carries the buttons still held, so a drag in progress
+    /// keeps its left button.
+    private func turnWheel(_ wheel: VNCMouseWheel, steps: UInt, x: UInt16, y: UInt16) {
+        for _ in 0..<steps {
+            connection.mouseWheel(wheel, x: x, y: y, steps: 1)
             connection.mouseMove(x: x, y: y)
-        case .leftDown:
-            connection.mouseButtonDown(.left, x: x, y: y)
-        case .leftUp:
-            connection.mouseButtonUp(.left, x: x, y: y)
-        case .rightClick:
-            connection.mouseButtonDown(.right, x: x, y: y)
-            connection.mouseButtonUp(.right, x: x, y: y)
-        case .scroll(let direction):
-            // One step per call: the SDK sends `steps` pressed events and no
-            // release. The session's `.move` right after this is the release.
-            connection.mouseWheel(direction.wheel, x: x, y: y, steps: 1)
         }
     }
 
-    func sendText(_ text: String) {
-        for key in VNCKeyCode.keyCodesFrom(characters: text) {
-            connection.keyDown(key)
-            connection.keyUp(key)
+    /// The keysym goes to the SDK as it is. For a host that announces Apple's
+    /// protocol version the SDK itself swaps the Alt and Super keysyms for
+    /// the ones a Mac expects (VNCKeyCode.rawValue(forAppleRemoteDesktop:)),
+    /// which is this backend's share of the rule in `RemoteDesktopBackend.key`.
+    func key(_ keysym: RemoteKeysym, down: Bool) {
+        let code = VNCKeyCode(keysym.rawValue)
+        if down {
+            connection.keyDown(code)
+        } else {
+            connection.keyUp(code)
         }
     }
 
-    func sendSpecialKey(_ key: VNCSpecialKey) {
-        let code: VNCKeyCode
-        switch key {
-        case .return: code = .return
-        case .escape: code = .escape
-        case .tab: code = .tab
-        case .delete: code = .delete
+    /// A RoyalVNC error as the backend interface carries it: whether it is an
+    /// authentication failure (the session never retries one), and the SDK's
+    /// own sentence, which the failure card shows.
+    nonisolated static func backendError(for error: Error) -> RemoteBackendError {
+        if let vncError = error as? VNCError {
+            return RemoteBackendError(vncError.isAuthenticationError ? .authentication : .connection,
+                                      message: vncError.localizedDescription)
         }
-        connection.keyDown(code)
-        connection.keyUp(code)
+        return RemoteBackendError(.connection, message: error.localizedDescription)
+    }
+
+    /// What the session is asked for when RoyalVNC wants a credential of
+    /// this type: Apple Remote Desktop and UltraVNC's MS-Logon II want an
+    /// account, classic VNC authentication wants a password only. Nil for a
+    /// type a later SDK might add: there is nothing to ask for.
+    nonisolated static func credentialRequest(for type: VNCAuthenticationType) -> RemoteCredentialRequest? {
+        switch type {
+        case .vnc:
+            return RemoteCredentialRequest(form: .password)
+        case .appleRemoteDesktop, .ultraVNCMSLogonII:
+            return RemoteCredentialRequest(form: .usernameAndPassword)
+        @unknown default:
+            return nil
+        }
     }
 }
 
-private extension VNCScrollDirection {
-    var wheel: VNCMouseWheel {
-        switch self {
-        case .up: .up
-        case .down: .down
-        case .left: .left
-        case .right: .right
+/// The "Type on Host" sheet's text and its four keys, as key events.
+///
+/// The sheet sends a whole string at once, so there is no real key timing to
+/// carry: every key is a down followed at once by its up. Which characters
+/// are typed, and as which keysym, is still RoyalVNC's own rule
+/// (`VNCKeyCode.keyCodesFrom(characters:)`: no Shift for a capital, a line
+/// break types nothing), so the sheet types exactly what it typed before.
+/// That is why this lives in the RoyalVNC backend's file. The keys
+/// themselves travel through `RemoteDesktopBackend.key` like any others.
+///
+/// The sheet, `VNCMonitorSession.sendText` and `sendSpecialKey`,
+/// `VNCSpecialKey` and this type go together when the remote keyboard
+/// replaces them.
+enum VNCComposeText {
+    static func keysyms(for text: String) -> [RemoteKeysym] {
+        VNCKeyCode.keyCodesFrom(characters: text).map { RemoteKeysym($0.rawValue) }
+    }
+
+    /// Types `text`: each key down, then up, in order.
+    @MainActor
+    static func typeText(_ text: String, on backend: any RemoteDesktopBackend) {
+        for keysym in keysyms(for: text) {
+            backend.key(keysym, down: true)
+            backend.key(keysym, down: false)
         }
+    }
+
+    /// Presses and releases one of the sheet's four keys.
+    @MainActor
+    static func pressKey(_ key: VNCSpecialKey, on backend: any RemoteDesktopBackend) {
+        backend.key(key.keysym, down: true)
+        backend.key(key.keysym, down: false)
     }
 }
 
@@ -322,15 +410,15 @@ extension RoyalVNCConnectionAdapter: VNCConnectionDelegate {
         let error = connectionState.error
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let wire: VNCWireState
+            let wire: RemoteConnectionState
             switch status {
             case .connecting: wire = .connecting
             case .connected: wire = .connected
             case .disconnecting: wire = .disconnecting
-            case .disconnected: wire = .disconnected(error)
-            @unknown default: wire = .disconnected(error)
+            case .disconnected: wire = .disconnected(error.map(RoyalVNCConnectionAdapter.backendError(for:)))
+            @unknown default: wire = .disconnected(error.map(RoyalVNCConnectionAdapter.backendError(for:)))
             }
-            self.delegate?.vncConnection(self, didChangeState: wire)
+            self.delegate?.backend(self, didChangeState: wire)
         }
     }
 
@@ -340,7 +428,11 @@ extension RoyalVNCConnectionAdapter: VNCConnectionDelegate {
                 completion(nil)
                 return
             }
-            delegate.vncConnection(self, credentialFor: authenticationType) { supplied in
+            guard let request = RoyalVNCConnectionAdapter.credentialRequest(for: authenticationType) else {
+                completion(nil)
+                return
+            }
+            delegate.backend(self, didRequest: request) { supplied in
                 switch supplied {
                 case .password(let password):
                     completion(VNCPasswordCredential(password: password))
@@ -387,7 +479,7 @@ extension RoyalVNCConnectionAdapter: VNCConnectionDelegate {
         let hotspot = cursor.cgHotspot
         Task { @MainActor [weak self] in
             guard let self else { return }
-            self.delegate?.vncConnection(self, didUpdateCursorShape: shape, hotspot: hotspot)
+            self.delegate?.backend(self, didUpdateCursorShape: shape, hotspot: hotspot)
         }
     }
 
@@ -401,7 +493,7 @@ extension RoyalVNCConnectionAdapter: VNCConnectionDelegate {
         let position = CGPoint(x: CGFloat(x), y: CGFloat(y))
         Task { @MainActor [weak self] in
             guard let self else { return }
-            self.delegate?.vncConnection(self, didMovePointerTo: position)
+            self.delegate?.backend(self, didMovePointerTo: position)
         }
     }
 
@@ -413,14 +505,14 @@ extension RoyalVNCConnectionAdapter: VNCConnectionDelegate {
         let size = framebuffer.cgSize
         Task { @MainActor [weak self] in
             guard let self else { return }
-            self.delegate?.vncConnection(self, didChangeFramebufferSize: size)
+            self.delegate?.backend(self, didChangeFramebufferSize: size)
         }
     }
 }
 
 #if MESHYY
-extension RoyalVNCConnectionAdapter: VNCFrameTelemetryFeeding {
-    /// The telemetry half of the SDK's per-message handler (see
+extension RoyalVNCConnectionAdapter {
+    /// The statistics half of the SDK's per-message handler (see
     /// `installFramebufferUpdateHandler`). Built in a nonisolated context on
     /// purpose: the SDK calls it on its receive task, so it must not inherit
     /// this class's main-actor isolation.
@@ -428,21 +520,20 @@ extension RoyalVNCConnectionAdapter: VNCFrameTelemetryFeeding {
     /// The handler runs after every delegate callback of its message, so what
     /// `callbackTimer` holds at that point is this message's callback time.
     nonisolated static func frameTelemetryHandler(
-        telemetry: VNCFrameTelemetry, callbackTimer: VNCFrameTelemetry.CallbackTimer, connection: VNCConnection
+        telemetry: any RemoteStatsSink, callbackTimer: VNCFrameTelemetry.CallbackTimer, connection: VNCConnection
     ) -> (VNCConnection.FramebufferUpdateInfo) -> Void {
         { [weak connection] info in
-            telemetry.recordUpdate(
+            // The receive task is also the only writer of `framebuffer`, so
+            // this read cannot race a resize.
+            let size = connection?.framebuffer?.size
+            telemetry.backendDidFinishUpdate(RemoteUpdateStats(
                 rectangleEncodings: info.rectangleEncodings,
                 duration: info.duration,
                 readWait: info.readWaitDuration,
                 callbackTime: callbackTimer.takeElapsed(),
-                byteCount: info.byteCount
-            )
-            // The receive task is also the only writer of `framebuffer`, so
-            // this read cannot race a resize.
-            if let size = connection?.framebuffer?.size {
-                telemetry.recordFramebufferSize(width: Int(size.width), height: Int(size.height))
-            }
+                byteCount: info.byteCount,
+                framebufferSize: size.map { RemotePixelSize(width: Int($0.width), height: Int($0.height)) }
+            ))
         }
     }
 }

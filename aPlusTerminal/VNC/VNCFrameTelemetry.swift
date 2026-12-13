@@ -3,6 +3,7 @@
 // features), so App Store candidates compile it out.
 #if MESHYY
 import Foundation
+import RemoteCore
 
 /// Frame statistics for one VNC monitor session (Settings → Diagnostics →
 /// Monitor telemetry overlay).
@@ -487,12 +488,16 @@ extension VNCFrameTelemetry.Report {
     }
 }
 
-/// A connection that can feed a session's frame telemetry. A beta-only seam
-/// beside `VNCConnecting` (which stays the same in both app targets): the
-/// session hands its collector to any connection that adopts this, before
-/// `connect()`.
-@MainActor
-protocol VNCFrameTelemetryFeeding: AnyObject {
-    var frameTelemetry: VNCFrameTelemetry? { get set }
+/// The session hands this collector to each connection as its `statsSink`,
+/// before `connect()`. One update's figures become the two records the
+/// overlay is built from.
+extension VNCFrameTelemetry: RemoteStatsSink {
+    func backendDidFinishUpdate(_ stats: RemoteUpdateStats) {
+        recordUpdate(rectangleEncodings: stats.rectangleEncodings, duration: stats.duration,
+                     readWait: stats.readWait, callbackTime: stats.callbackTime, byteCount: stats.byteCount)
+        if let size = stats.framebufferSize {
+            recordFramebufferSize(width: size.width, height: size.height)
+        }
+    }
 }
 #endif

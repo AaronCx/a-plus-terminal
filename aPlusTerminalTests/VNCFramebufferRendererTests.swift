@@ -1093,7 +1093,7 @@ final class VNCMonitorReleaseTests: XCTestCase {
                             vncAuthMethod: VNCAuthMethod.none)
         let adapter = RoyalVNCConnectionAdapter(server: server)
         let renderer = VNCFramebufferRenderer()
-        adapter.framebufferRenderer = renderer
+        adapter.frameSink = renderer
         let sdk = VNCFramebufferUpdateFixture.makeConnection()
         adapter.installFramebufferUpdateHandler(on: sdk)
         let framebuffer = try VNCFramebufferUpdateFixture.makeFramebuffer(for: sdk)
@@ -1140,7 +1140,7 @@ final class VNCMonitorReleaseTests: XCTestCase {
         references.session = session
         references.renderer = session.framebufferRenderer
         session.connect()
-        XCTAssertTrue(references.adapter?.framebufferRenderer === session.framebufferRenderer,
+        XCTAssertTrue(references.adapter?.frameSink === session.framebufferRenderer,
                       "the session hands its renderer to the connection before connecting")
         for _ in 0..<100 {
             if case .failed = session.state { break }

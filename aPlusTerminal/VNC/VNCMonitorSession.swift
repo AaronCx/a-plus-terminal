@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import Observation
-import RoyalVNCKit
+import RemoteCore
 
 /// Session states for a VNC monitor, mirroring the SSH session model
 /// (brief §4.2). `suspended` is the background-disconnect analog of the SSH
@@ -30,29 +30,16 @@ enum VNCMonitorSessionState: Equatable {
     }
 }
 
-/// Transport-level state reported by a VNC connection implementation.
-enum VNCWireState {
-    case connecting
-    case connected
-    case disconnecting
-    case disconnected(Error?)
-}
-
-/// Credential the session supplies back to the wire on an auth request.
-enum VNCSuppliedCredential: Equatable {
-    case password(String)
-    case usernamePassword(username: String, password: String)
-}
-
 /// A pointer event the app can inject when the user enables Control mode.
+/// This is the vocabulary of the Monitor's views (the canvas's gestures, the
+/// laptop trackpad). The session turns each one into `RemoteDesktopBackend`
+/// calls with `send(to:x:y:held:)`.
 enum VNCPointerAction: Equatable {
     case move
     case leftDown
     case leftUp
     case rightClick
-    /// One wheel step. The session follows it with a `.move` to the same
-    /// point, which is what releases the wheel button on the host (see
-    /// `VNCMonitorSession.sendPointer`).
+    /// One wheel step.
     case scroll(VNCScrollDirection)
 }
 
@@ -64,22 +51,45 @@ enum VNCScrollDirection: Equatable {
     case down
     case left
     case right
+
+    /// One step this way as `RemoteDesktopBackend.scroll` counts it: `dy`
+    /// above zero shows what is below, `dx` above zero what is to the right.
+    var wheelStep: (dx: Int, dy: Int) {
+        switch self {
+        case .up: (0, -1)
+        case .down: (0, 1)
+        case .left: (-1, 0)
+        case .right: (1, 0)
+        }
+    }
 }
 
-/// Seam between the session state machine and RoyalVNCKit, so the state
-/// machine is unit-testable against a mock (brief §4.7). All calls and
-/// delegate events are main-actor.
-@MainActor
-protocol VNCConnecting: AnyObject {
-    var delegate: VNCConnectingDelegate? { get set }
-    func connect()
-    func disconnect()
-    /// Coordinates are framebuffer pixels, pre-clamped by the session.
-    func sendPointer(_ action: VNCPointerAction, x: UInt16, y: UInt16)
-    /// Types text on the host (character key events).
-    func sendText(_ text: String)
-    /// A special (non-character) key press.
-    func sendSpecialKey(_ key: VNCSpecialKey)
+extension VNCPointerAction {
+    /// The backend calls for this action at (`x`, `y`), in framebuffer pixels
+    /// the caller has clamped. `held` is the caller's record of the buttons
+    /// that are down on the host: a move carries it, so a drag keeps its
+    /// button, and a press or a release updates it. A right click is a press
+    /// and a release in one. A scroll is one whole wheel step; the backend
+    /// releases the wheel itself and keeps `held` down.
+    @MainActor
+    func send(to backend: any RemoteDesktopBackend, x: Int, y: Int, held: inout RemotePointerButtons) {
+        switch self {
+        case .move:
+            backend.pointer(x: x, y: y, buttons: held)
+        case .leftDown:
+            held.insert(.left)
+            backend.pointer(x: x, y: y, buttons: held)
+        case .leftUp:
+            held.remove(.left)
+            backend.pointer(x: x, y: y, buttons: held)
+        case .rightClick:
+            backend.pointer(x: x, y: y, buttons: held.union(.right))
+            backend.pointer(x: x, y: y, buttons: held)
+        case .scroll(let direction):
+            let step = direction.wheelStep
+            backend.scroll(x: x, y: y, dx: step.dx, dy: step.dy)
+        }
+    }
 }
 
 /// Non-character keys the Control keyboard exposes.
@@ -88,47 +98,38 @@ enum VNCSpecialKey: Equatable {
     case escape
     case tab
     case delete
-}
 
-@MainActor
-protocol VNCConnectingDelegate: AnyObject {
-    func vncConnection(_ connection: VNCConnecting, didChangeState state: VNCWireState)
-    func vncConnection(
-        _ connection: VNCConnecting,
-        credentialFor authenticationType: VNCAuthenticationType,
-        completion: @escaping (VNCSuppliedCredential?) -> Void
-    )
-    /// A new framebuffer (at the handshake or on a resize), in pixels. The
-    /// pixels themselves go to the session's renderer, never through here.
-    func vncConnection(_ connection: VNCConnecting, didChangeFramebufferSize size: CGSize)
-    /// The server sent a new cursor shape (nil = the empty cursor).
-    func vncConnection(_ connection: VNCConnecting, didUpdateCursorShape shape: CGImage?, hotspot: CGPoint)
-    /// The server reported the remote pointer's position (PointerPos —
-    /// framebuffer pixels). Only some servers send it.
-    func vncConnection(_ connection: VNCConnecting, didMovePointerTo position: CGPoint)
-}
-
-/// RoyalVNCKit errors → human-readable session errors, using the SDK's
-/// LocalizedError descriptions (brief §4.2).
-enum VNCErrorMapper {
-    static func isAuthenticationFailure(_ error: Error?) -> Bool {
-        (error as? VNCError)?.isAuthenticationError ?? false
-    }
-
-    static func message(for error: Error?) -> String {
-        guard let error else { return "Connection closed." }
-        if let vncError = error as? VNCError {
-            if vncError.isAuthenticationError {
-                return "Authentication failed — check the username and password. \(vncError.localizedDescription)"
-            }
-            return vncError.localizedDescription
+    /// The key as the backend is told it. "Delete" is the key above Return:
+    /// BackSpace on the host.
+    var keysym: RemoteKeysym {
+        switch self {
+        case .return: .return
+        case .escape: .escape
+        case .tab: .tab
+        case .delete: .backspace
         }
-        return error.localizedDescription
     }
 }
 
-/// One VNC monitor of a remote screen. Owns the connection (via the
-/// `VNCConnecting` seam), the renderer that draws its frames, the client-rendered
+/// A backend's disconnect error → the session's human-readable failure and
+/// its retry rule. The sentence is the backend's own (for RoyalVNC, the SDK's
+/// LocalizedError description, brief §4.2).
+enum VNCErrorMapper {
+    static func isAuthenticationFailure(_ error: RemoteBackendError?) -> Bool {
+        error?.category == .authentication
+    }
+
+    static func message(for error: RemoteBackendError?) -> String {
+        guard let error else { return "Connection closed." }
+        if error.category == .authentication {
+            return "Authentication failed — check the username and password. \(error.message)"
+        }
+        return error.message
+    }
+}
+
+/// One VNC monitor of a remote screen. Owns the connection (via
+/// `RemoteDesktopBackend`), the renderer that draws its frames, the client-rendered
 /// cursor state, and the state machine. Opens view-only: every input path
 /// is gated on the per-session Control mode, which defaults off.
 @MainActor
@@ -242,18 +243,12 @@ final class VNCMonitorSession: Identifiable, Hashable {
         )
         cursorPosition = clamped
         inputPriorityUntil = Date().addingTimeInterval(0.5)
-        let x = UInt16(clamped.x), y = UInt16(clamped.y)
-        connection.sendPointer(action, x: x, y: y)
-        if action == .leftDown { leftButtonHeld = true }
-        if action == .leftUp { leftButtonHeld = false }
-        if case .scroll = action {
-            // RoyalVNC's mouseWheel sends the wheel button pressed and clears
-            // it only in its own state: the release goes out with the next
-            // pointer event, whenever that is. A move to the same point is
-            // that event, now. It carries the buttons still held, so a drag
-            // in progress keeps its left button.
-            connection.sendPointer(.move, x: x, y: y)
-        }
+        // The backend is told the whole button state with every event. Only
+        // the left button is ever held: a right click is a press and a
+        // release in one, and the backend releases the wheel itself.
+        var held: RemotePointerButtons = leftButtonHeld ? [.left] : []
+        action.send(to: connection, x: Int(clamped.x), y: Int(clamped.y), held: &held)
+        leftButtonHeld = held.contains(.left)
     }
 
     /// A full tap: move there, press, release.
@@ -264,13 +259,13 @@ final class VNCMonitorSession: Identifiable, Hashable {
     }
 
     func sendText(_ text: String) {
-        guard controlEnabled, state == .connected, !text.isEmpty else { return }
-        connection?.sendText(text)
+        guard controlEnabled, state == .connected, !text.isEmpty, let connection else { return }
+        VNCComposeText.typeText(text, on: connection)
     }
 
     func sendSpecialKey(_ key: VNCSpecialKey) {
-        guard controlEnabled, state == .connected else { return }
-        connection?.sendSpecialKey(key)
+        guard controlEnabled, state == .connected, let connection else { return }
+        VNCComposeText.pressKey(key, on: connection)
     }
 
     /// Single pop-out slot, mirroring `TerminalSession.pipInvalidate`. Set =
@@ -289,8 +284,8 @@ final class VNCMonitorSession: Identifiable, Hashable {
     @ObservationIgnored var onStateChange: (() -> Void)?
 
     private let passwords: PasswordStore
-    private let makeConnection: (Server) -> VNCConnecting
-    private var connection: VNCConnecting?
+    private let makeConnection: (Server) -> any RemoteDesktopBackend
+    private var connection: (any RemoteDesktopBackend)?
     /// One automatic reconnect per unexpected drop (mirrors the SSH retry
     /// spirit without a full backoff loop); further failures surface.
     private var reconnectAttempted = false
@@ -307,7 +302,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
     init(
         server: Server,
         passwords: PasswordStore,
-        makeConnection: @escaping (Server) -> VNCConnecting,
+        makeConnection: @escaping (Server) -> any RemoteDesktopBackend,
         framebufferRenderer: VNCFramebufferRenderer = VNCFramebufferRenderer()
     ) {
         self.server = server
@@ -397,7 +392,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
         let fresh = makeConnection(server)
         // Before connect(): that is when the adapter makes itself the
         // renderer's source and installs the SDK's per-message handler.
-        (fresh as? VNCFramebufferRendererFeeding)?.framebufferRenderer = framebufferRenderer
+        fresh.frameSink = framebufferRenderer
         #if MESHYY
         // Handed over before connect(): that is when the adapter installs the
         // SDK hook, which cannot be changed once the connection is running.
@@ -405,7 +400,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
         // The preset this connection was built with, so a perf log says
         // which one ran.
         frameTelemetry.recordQuality(server.effectiveVNCQuality)
-        (fresh as? VNCFrameTelemetryFeeding)?.frameTelemetry = frameTelemetry
+        fresh.statsSink = frameTelemetry
         #endif
         connection = fresh
         // A new connection starts with no buttons down on the host.
@@ -415,29 +410,27 @@ final class VNCMonitorSession: Identifiable, Hashable {
         fresh.connect()
     }
 
-    /// Resolve the stored credential for the wire's auth request. ARD wants
-    /// username + password; classic VNC wants password only (the server uses
-    /// just the first 8 characters — surfaced in the connect form's helper
-    /// text). A request we have no credential for completes nil and the
-    /// resulting auth failure surfaces normally.
-    private func credential(for authenticationType: VNCAuthenticationType) -> VNCSuppliedCredential? {
+    /// Resolve the stored credential for the backend's request. An account
+    /// login (ARD) wants username + password; classic VNC wants password only
+    /// (the server uses just the first 8 characters — surfaced in the connect
+    /// form's helper text). A request we have no credential for completes nil
+    /// and the resulting auth failure surfaces normally.
+    private func credential(for request: RemoteCredentialRequest) -> RemoteCredential? {
         let password = server.passwordRef.flatMap { passwords.password(for: $0) } ?? ""
-        switch authenticationType {
-        case .appleRemoteDesktop, .ultraVNCMSLogonII:
+        switch request.form {
+        case .usernameAndPassword:
             guard !server.username.isEmpty, !password.isEmpty else { return nil }
             return .usernamePassword(username: server.username, password: password)
-        case .vnc:
+        case .password:
             guard !password.isEmpty else { return nil }
             return .password(password)
-        @unknown default:
-            return nil
         }
     }
 }
 
-extension VNCMonitorSession: VNCConnectingDelegate {
-    func vncConnection(_ connection: VNCConnecting, didChangeState wireState: VNCWireState) {
-        guard connection === self.connection else { return }
+extension VNCMonitorSession: RemoteDesktopBackendDelegate {
+    func backend(_ backend: any RemoteDesktopBackend, didChangeState wireState: RemoteConnectionState) {
+        guard backend === self.connection else { return }
         switch wireState {
         case .connecting:
             if state != .authenticating && state != .reconnecting {
@@ -453,38 +446,38 @@ extension VNCMonitorSession: VNCConnectingDelegate {
         }
     }
 
-    func vncConnection(
-        _ connection: VNCConnecting,
-        credentialFor authenticationType: VNCAuthenticationType,
-        completion: @escaping (VNCSuppliedCredential?) -> Void
+    func backend(
+        _ backend: any RemoteDesktopBackend,
+        didRequest request: RemoteCredentialRequest,
+        completion: @escaping @MainActor (RemoteCredential?) -> Void
     ) {
-        guard connection === self.connection else {
+        guard backend === self.connection else {
             completion(nil)
             return
         }
         if state == .connecting {
             state = .authenticating
         }
-        completion(credential(for: authenticationType))
+        completion(credential(for: request))
     }
 
-    func vncConnection(_ connection: VNCConnecting, didChangeFramebufferSize size: CGSize) {
-        guard connection === self.connection else { return }
+    func backend(_ backend: any RemoteDesktopBackend, didChangeFramebufferSize size: CGSize) {
+        guard backend === self.connection else { return }
         framebufferSize = size
     }
 
-    func vncConnection(_ connection: VNCConnecting, didUpdateCursorShape shape: CGImage?, hotspot: CGPoint) {
-        guard connection === self.connection else { return }
+    func backend(_ backend: any RemoteDesktopBackend, didUpdateCursorShape shape: CGImage?, hotspot: CGPoint) {
+        guard backend === self.connection else { return }
         cursorShape = shape
         cursorHotspot = hotspot
     }
 
-    func vncConnection(_ connection: VNCConnecting, didMovePointerTo position: CGPoint) {
-        guard connection === self.connection else { return }
+    func backend(_ backend: any RemoteDesktopBackend, didMovePointerTo position: CGPoint) {
+        guard backend === self.connection else { return }
         cursorPosition = position
     }
 
-    private func handleDisconnect(_ error: Error?) {
+    private func handleDisconnect(_ error: RemoteBackendError?) {
         if state == .closed { return }
         if suspending {
             suspending = false

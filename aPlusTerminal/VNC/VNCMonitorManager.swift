@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import RemoteCore
 import UIKit
 
 /// Registry of open VNC monitor sessions plus their app-lifecycle
@@ -15,7 +16,7 @@ final class VNCMonitorManager {
     var presented: VNCMonitorSession?
 
     private let passwords: PasswordStore
-    private let makeConnection: (Server) -> VNCConnecting
+    private let makeConnection: (Server) -> any RemoteDesktopBackend
     /// Resolves the linked SSH server + builds the cursor bridge; seams for
     /// tests. Nil resolver disables bridging entirely.
     private let resolveServer: (UUID) -> Server?
@@ -30,7 +31,7 @@ final class VNCMonitorManager {
         passwords: PasswordStore,
         keyStore: KeyStore? = nil,
         serverStore: ServerStore? = nil,
-        makeConnection: ((Server) -> VNCConnecting)? = nil,
+        makeConnection: ((Server) -> any RemoteDesktopBackend)? = nil,
         makeBridge: ((Server) -> VNCCursorBridge)? = nil,
         sshServers: (() -> [Server])? = nil
     ) {
