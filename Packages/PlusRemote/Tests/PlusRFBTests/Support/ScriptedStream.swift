@@ -68,6 +68,11 @@ final class ScriptedStream: RemoteByteStream {
     enum Step: Sendable {
         /// The server sends these bytes.
         case send([UInt8])
+        /// The server sends the same bytes so many times, each time as one
+        /// piece in memory of its own, whatever the chunking: a long stream
+        /// that never lies in memory whole. No `receive` may ask for less
+        /// than one of them.
+        case sendRepeated([UInt8], times: Int)
         /// The server goes on only when the client has written exactly these
         /// bytes, after everything earlier steps expected. Other bytes end
         /// the stream as failed, and `mismatch` says what was written.
@@ -93,14 +98,20 @@ final class ScriptedStream: RemoteByteStream {
         var sizes: [Int] = []
         var sizesAreFor = -1
         var stepIndex = 0
-        /// How much of the head `.send` step has been delivered.
+        /// How much of the head `.send` step has been delivered, or how
+        /// many times a `.sendRepeated` step has been.
         var delivered = 0
         /// The `maximumLength` of the `receive` that waits for an answer.
         var demand: Int?
         var written: [UInt8] = []
+        /// The size of each write, in order.
+        var writeSizes: [Int] = []
+        /// Bytes written and not yet reported as sent.
+        var unacknowledged = 0
         /// How much of `written` earlier `.expect` steps accounted for.
         var matched = 0
         var receiveCalls = 0
+        var cancelCalls = 0
         var piecesDelivered = 0
         var mismatch: String?
     }
@@ -133,8 +144,20 @@ final class ScriptedStream: RemoteByteStream {
 
     /// Everything the client wrote, in order.
     var written: [UInt8] { state.withLock { $0.written } }
+    /// The same, write by write.
+    var writes: [[UInt8]] {
+        state.withLock { state in
+            var start = 0
+            return state.writeSizes.map { size in
+                defer { start += size }
+                return Array(state.written[start..<start + size])
+            }
+        }
+    }
     /// How many times the client asked for bytes.
     var receiveCalls: Int { state.withLock { $0.receiveCalls } }
+    /// How many times the client told the stream to stop.
+    var cancelCalls: Int { state.withLock { $0.cancelCalls } }
     /// How many pieces were delivered.
     var piecesDelivered: Int { state.withLock { $0.piecesDelivered } }
     /// Whether a `receive` waits for an answer.
@@ -175,12 +198,28 @@ final class ScriptedStream: RemoteByteStream {
         pump { state in
             guard !state.ended else { return [] }
             state.written.append(contentsOf: bytes)
-            return state.acknowledgesSends ? [.sent(count)] : []
+            state.writeSizes.append(count)
+            if state.acknowledgesSends { return [.sent(count)] }
+            state.unacknowledged += count
+            return []
+        }
+    }
+
+    /// A host that took nothing so far takes everything, and goes on doing
+    /// so.
+    func takeWrites() {
+        pump { state in
+            guard !state.ended, !state.acknowledgesSends else { return [] }
+            state.acknowledgesSends = true
+            let count = state.unacknowledged
+            state.unacknowledged = 0
+            return count > 0 ? [.sent(count)] : []
         }
     }
 
     func cancel() {
         pump { state in
+            state.cancelCalls += 1
             guard !state.ended else { return [] }
             state.ended = true
             // Before `start` there is nobody to tell yet; `start` reports it.
@@ -228,6 +267,22 @@ final class ScriptedStream: RemoteByteStream {
                 }
                 events.append(.bytes(Data(bytes[state.delivered..<state.delivered + size])))
                 state.delivered += size
+                state.demand = nil
+                state.piecesDelivered += 1
+            case .sendRepeated(let bytes, let times):
+                guard state.delivered < times else {
+                    advance(&state)
+                    continue
+                }
+                guard let demand = state.demand else { return events }
+                guard !bytes.isEmpty, bytes.count <= demand else {
+                    state.mismatch = "a piece of \(bytes.count) bytes for a receive of at most \(demand)"
+                    state.ended = true
+                    events.append(.ended(.failed("the script's piece does not fit")))
+                    return events
+                }
+                events.append(.bytes(Data(bytes)))
+                state.delivered += 1
                 state.demand = nil
                 state.piecesDelivered += 1
             case .expect(let bytes):

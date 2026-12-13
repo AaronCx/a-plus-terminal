@@ -6,6 +6,24 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: the client. New public types: `PlusRFBBackend`, a
+  `RemoteDesktopBackend` that speaks RFB, and `PlusRFBConfiguration` with
+  `PlusRFBConfiguration.Quality`. Rule 5 of `CLAUDE.md` now says that a client
+  adds the type that makes it and that type's configuration to what is public.
+  It signs in with no login or with a VNC password, reads Raw, CopyRect,
+  Hextile, ZRLE, pointer shapes, changes of size and LastRect at 32 and 16
+  bits a pixel, sends keys, the pointer and the wheel, and carries Latin-1
+  clipboard text both ways. Two actors do the work, each on a serial queue of
+  its own: one reads, frames and writes and never waits, the other decodes
+  into one IOSurface and makes every call to the frame sink. So the sink only
+  ever sees whole updates, nothing is written while it is inside its end call,
+  and what is received and not yet decoded is bounded at 8 MiB and one piece
+  whatever the host sends: then reading stops and TCP holds the host back.
+  `.disconnected` is the last event a delegate gets, and a connection that is
+  over leaves nothing alive.
+- `RemoteCore`: comments on `RemoteUpdateStats` only. `duration` says what a
+  backend reports that decodes parts of an update on other threads, and
+  `rectangleEncodings` that rectangles without pixels are not listed.
 - `PlusRFB`: the parts the client's two lanes will share, all internal to the
   package. `Inbox` is the first-in first-out queue between the reader and the
   decoder: it wakes the decoder only when no drain is under way, lets go of an

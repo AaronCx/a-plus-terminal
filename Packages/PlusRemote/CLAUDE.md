@@ -86,8 +86,9 @@ host's own names) and says how in its own documents, never in these.
    iOS 26 SDKs, until every CI toolchain that builds it has moved on. A
    newer Xcode on your machine will not warn you.
 5. **Public API is deliberate.** Only the backend interface, input events
-   and the keyboard layer that produces them, frames and statistics are
-   `public`. Everything else is `internal` or
+   and the keyboard layer that produces them, frames and statistics, and for
+   each client the one type that constructs it with that type's
+   configuration, are `public`. Everything else is `internal` or
    `package`. When the public API changes, the API section of `README.md`
    and `CHANGELOG.md` change in the same commit. That section gives every
    public type a list item of its own, with its members. The script finds a
@@ -122,4 +123,12 @@ In this folder, needing nothing outside it:
 scripts/check-package.sh      # rules 2, 3 (the import list), 4 (the tools version), 5, 6, 8, the layout, the clean-room list
 swift build && swift test     # rule 3, on macOS
 xcodebuild -scheme PlusRemote-Package -destination 'platform=iOS Simulator,name=<an installed iPhone>' test
+```
+
+By hand, before a change to a client's lanes, its decoders or anything the
+two share, the same tests twice more:
+
+```sh
+swift test -c release -Xswiftc -enable-testing    # the optimiser moves Swift's own run-time checks, and what ships is optimised
+swift test --sanitize=thread
 ```
