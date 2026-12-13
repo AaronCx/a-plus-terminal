@@ -1,6 +1,7 @@
 #if MESHYY
 import CoreGraphics
 import XCTest
+import RemoteCore
 // @testable RoyalVNCKit: the wiring tests build the SDK's FramebufferUpdateInfo
 // and drive its internal receive step with a scripted reader (the fixtures are
 // in VNCMonitorTests.swift, which says why this works for tests).

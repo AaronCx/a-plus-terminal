@@ -1,5 +1,6 @@
 import CoreGraphics
 import XCTest
+import RemoteCore
 // @testable: VNCCursorEncodingTests pins the vendored patch via the
 // internal orderedEncodingTypes(), and VNCFramebufferUpdateHookTests drives
 // the internal receive step with a scripted reader. Xcode builds SPM deps

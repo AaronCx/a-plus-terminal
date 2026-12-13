@@ -1,5 +1,7 @@
 import CoreGraphics
+import CoreImage
 import Foundation
+import RemoteCore
 import RoyalVNCKit
 
 /// Thread-safe frame pacing with a trailing edge, on an injectable clock:
@@ -445,3 +447,34 @@ extension RoyalVNCConnectionAdapter: VNCFrameTelemetryFeeding {
     }
 }
 #endif
+
+// The SDK's framebuffer is this backend's frame surface: the very object the
+// SDK decodes into, so the renderer keeps holding it weakly and comparing it
+// by identity exactly as before, and nothing new has to stay alive.
+// `ioSurface` is the SDK's own member. @retroactive: both the class and the
+// protocol come from other modules, and both are ours to build (the vendored
+// SDK and our own package), so neither will grow this conformance behind our
+// back.
+extension VNCFramebuffer: @retroactive RemoteFrameSurface {
+    public var pixelWidth: Int { Int(size.width) }
+    public var pixelHeight: Int { Int(size.height) }
+
+    public func withReadAccess<R>(_ body: (UnsafeRawPointer) throws -> R) rethrows -> R {
+        allocator.lockReadOnly()
+        defer { allocator.unlockReadOnly() }
+        return try body(UnsafeRawPointer(surfaceAddress))
+    }
+}
+
+/// A frame surface that brings its own Core Image picture: RoyalVNC's
+/// framebuffer, whose `ciImage` is nil until its first write and is built
+/// with the SDK's own colour settings. The renderer's no-Metal path and its
+/// snapshots ask a surface for this picture, so they show exactly what they
+/// showed before. An app protocol on purpose: RemoteCore's surface requires
+/// no picture, and this protocol goes when RoyalVNC goes.
+protocol VNCCoreImageSurface: AnyObject {
+    var ciImage: CIImage? { get }
+}
+
+// The SDK's own public property is the witness.
+extension VNCFramebuffer: VNCCoreImageSurface {}
