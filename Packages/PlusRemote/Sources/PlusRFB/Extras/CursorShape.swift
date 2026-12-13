@@ -51,9 +51,12 @@ struct CursorShapeDecoder {
     private final class Words {
         let first: UnsafeMutablePointer<UInt32>
         let count: Int
+        /// These words, and the copy of them that is handed on.
+        private let counted: CountedMemory?
 
-        init(count: Int) {
+        init(count: Int, limits: RFBLimits) {
             self.count = count
+            counted = limits.counted(2 * 4 * count)
             first = UnsafeMutablePointer<UInt32>.allocate(capacity: max(1, count))
             first.initialize(repeating: 0, count: max(1, count))
         }
@@ -91,8 +94,8 @@ struct CursorShapeDecoder {
         // Each side has passed its bound, so the product is small; the
         // limit itself may have been set by a test to anything.
         let (count, overflow) = self.width.multipliedReportingOverflow(by: self.height)
-        guard !overflow, count <= Int.max / 4 else { throw .internalError }
-        words = Words(count: count)
+        guard !overflow, count <= Int.max / 8 else { throw .internalError }
+        words = Words(count: count, limits: limits)
         image = RawDecoder(width: self.width, height: self.height, scratch: scratch)
         maskBytes = ByteFeed(scratch)
     }

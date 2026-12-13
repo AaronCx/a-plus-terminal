@@ -39,6 +39,7 @@ final class RFBFramebuffer: RemoteFrameSurface {
     /// The surface is locked for writing: a canvas was made since the last
     /// `endWriting()`.
     private var isWriting = false
+    private var counted: CountedMemory?
 
     var size: RemotePixelSize { RemotePixelSize(width: pixelWidth, height: pixelHeight) }
 
@@ -56,9 +57,10 @@ final class RFBFramebuffer: RemoteFrameSurface {
     /// system gives no surface for a size inside them.
     static func make(size: RemotePixelSize, limits: RFBLimits) throws(RFBFailure) -> RFBFramebuffer {
         try limits.checkFramebuffer(width: size.width, height: size.height)
-        guard let framebuffer = RFBFramebuffer(size: size) else {
+        guard let framebuffer = RFBFramebuffer(size: size), let bytes = byteCounts(size) else {
             throw .outOfMemory(width: size.width, height: size.height)
         }
+        framebuffer.counted = limits.counted(bytes.all)
         return framebuffer
     }
 

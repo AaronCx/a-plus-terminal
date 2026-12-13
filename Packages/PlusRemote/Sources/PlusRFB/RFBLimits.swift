@@ -1,3 +1,5 @@
+import RemoteCore
+
 /// Every bound the client sets on what a server may send, and on what the
 /// client itself sends and holds.
 ///
@@ -128,10 +130,43 @@ package struct RFBLimits: Sendable, Equatable {
     /// and the connection fails after this many unanswered probes.
     var keepAliveProbes = 3
 
+    // MARK: What a test reads
+
+    /// Counts the memory the client asks for while it reads a host, for the
+    /// tests that hold it against `worstCase(for:)`. Nil outside a test, and
+    /// then nothing is counted.
+    ///
+    /// On it is every buffer whose size follows from something a host sent
+    /// (a field of the handshake, the framebuffer, a pointer shape) and the
+    /// decoders' own, whose size is fixed. Not on it: received bytes, which
+    /// `ChunkLedger` counts always, with the unit the framer puts together
+    /// beside them, and the state the system's zlib keeps for the
+    /// connection's one stream, whose size no host can change.
+    var memory: ChunkLedger?
+
     /// The table of rfb.md 19 as it stands.
     static let standard = RFBLimits()
 
     init() {}
+
+    /// Puts an allocation of `bytes` on the ledger, for as long as its owner
+    /// keeps what this returns. Nil when nobody counts.
+    func counted(_ bytes: Int) -> CountedMemory? {
+        memory.map { CountedMemory(bytes, ledger: $0) }
+    }
+
+    /// The most memory of the kind `memory` counts that a connection can
+    /// hold at any one moment, when the largest framebuffer it ever had is
+    /// of this size: two framebuffers while one replaces the other, the
+    /// decoders' buffers, one pointer shape with the copy that is handed
+    /// on, and one field of the handshake. Nothing else a host sends adds
+    /// to it.
+    func worstCase(for size: RemotePixelSize) -> Int {
+        let framebuffer = 4 * size.width * size.height
+        let shape = 2 * 4 * cursorSide * cursorSide
+        let field = max(reasonKeptBytes, nameKeptBytes, 255)
+        return 2 * framebuffer + DecodeScratch.largestByteCount + shape + field
+    }
 
     // MARK: The checks that need more than one number
 
