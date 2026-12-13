@@ -4,7 +4,7 @@ import Foundation
 import IOSurface
 import Metal
 import QuartzCore
-import RoyalVNCKit
+import RemoteCore
 import UIKit
 
 // MARK: - Dirty region
@@ -235,7 +235,7 @@ protocol VNCFramebufferRendererFeeding: AnyObject {
 /// the wrapping texture is dropped at once (it would keep a 59 MB surface
 /// alive), the next copy is a full one, and until the new framebuffer has
 /// content the previous frame stays on screen.
-final class VNCFramebufferRenderer: @unchecked Sendable {
+final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
     static let snapshotInterval: TimeInterval = 0.2
     /// How long after the snapshot window a trailing pass waits for the next
     /// message to render the snapshot on the receive task instead.
@@ -268,7 +268,7 @@ final class VNCFramebufferRenderer: @unchecked Sendable {
 
     // Feed side: the current connection's framebuffer.
     private weak var activeSource: AnyObject?
-    private weak var framebuffer: VNCFramebuffer?
+    private weak var framebuffer: (any RemoteFrameSurface)?
     private var surfaceKey: ObjectIdentifier?
     private var framebufferWidth = 0
     private var framebufferHeight = 0
@@ -412,7 +412,7 @@ final class VNCFramebufferRenderer: @unchecked Sendable {
     }
 
     /// `didCreateFramebuffer` / `didResizeFramebuffer`.
-    func framebufferDidChange(_ framebuffer: VNCFramebuffer, source: AnyObject) {
+    func framebufferDidChange(_ framebuffer: any RemoteFrameSurface, source: AnyObject) {
         let surface = framebuffer.ioSurface
         let key = surface.map { ObjectIdentifier($0) } ?? ObjectIdentifier(framebuffer)
         let path = VNCFramebufferCopyPath.choose(bytesPerRow: surface?.bytesPerRow,
@@ -424,8 +424,8 @@ final class VNCFramebufferRenderer: @unchecked Sendable {
                   framebuffer !== self.framebuffer || key != surfaceKey else { return }
             self.framebuffer = framebuffer
             surfaceKey = key
-            framebufferWidth = Int(framebuffer.size.width)
-            framebufferHeight = Int(framebuffer.size.height)
+            framebufferWidth = framebuffer.pixelWidth
+            framebufferHeight = framebuffer.pixelHeight
             copyPath = path
             surfaceTexture = nil
             dirty.removeAll()
@@ -434,7 +434,7 @@ final class VNCFramebufferRenderer: @unchecked Sendable {
     }
 
     /// `didUpdateFramebuffer`: one server rectangle, decoded.
-    func framebufferDidUpdate(_ framebuffer: VNCFramebuffer, x: Int, y: Int, width: Int, height: Int,
+    func framebufferDidUpdate(_ framebuffer: any RemoteFrameSurface, x: Int, y: Int, width: Int, height: Int,
                               source: AnyObject) {
         withLock {
             guard source === activeSource, framebuffer === self.framebuffer else { return }
@@ -587,7 +587,7 @@ final class VNCFramebufferRenderer: @unchecked Sendable {
         }
     }
 
-    private func makeSurfaceTexture(for framebuffer: VNCFramebuffer, width: Int, height: Int) -> MTLTexture? {
+    private func makeSurfaceTexture(for framebuffer: any RemoteFrameSurface, width: Int, height: Int) -> MTLTexture? {
         guard let metal, let surface = framebuffer.ioSurface,
               VNCFramebufferCopyPath.choose(bytesPerRow: surface.bytesPerRow,
                                             alignment: metal.linearAlignment) == .gpuBlit else { return nil }
@@ -636,29 +636,32 @@ final class VNCFramebufferRenderer: @unchecked Sendable {
 
     /// `stride`: the framebuffer's row stride (width * 4), captured with the
     /// framebuffer's size under the lock.
-    private func upload(_ rects: [VNCPixelRect], from framebuffer: VNCFramebuffer, stride: Int, to target: MTLTexture) {
-        framebuffer.allocator.lockReadOnly()
-        defer { framebuffer.allocator.unlockReadOnly() }
-        for rect in rects where !rect.isEmpty {
-            let bytes = UnsafeRawPointer(framebuffer.surfaceAddress).advanced(by: rect.y * stride + rect.x * 4)
-            target.replace(region: MTLRegionMake2D(rect.x, rect.y, rect.width, rect.height),
-                           mipmapLevel: 0, withBytes: bytes, bytesPerRow: stride)
+    private func upload(_ rects: [VNCPixelRect], from framebuffer: any RemoteFrameSurface, stride: Int,
+                        to target: MTLTexture) {
+        framebuffer.withReadAccess { base in
+            for rect in rects where !rect.isEmpty {
+                let bytes = base.advanced(by: rect.y * stride + rect.x * 4)
+                target.replace(region: MTLRegionMake2D(rect.x, rect.y, rect.width, rect.height),
+                               mipmapLevel: 0, withBytes: bytes, bytesPerRow: stride)
+            }
         }
     }
 
     /// The whole surface, downscaled to `snapshotMaxEdge`: the old adapter's
     /// CoreImage path, or CoreGraphics when the GPU may not be used. Only call
     /// where the surface is consistent (the end of a message).
-    private func makeSnapshotImage(from framebuffer: VNCFramebuffer, gpu: Bool) -> CGImage? {
-        framebuffer.allocator.lockReadOnly()
-        defer { framebuffer.allocator.unlockReadOnly() }
-        if !gpu, metal != nil {
-            let width = Int(framebuffer.size.width)
-            return Self.cpuDownscale(bytes: framebuffer.surfaceAddress, width: width,
-                                     height: Int(framebuffer.size.height), bytesPerRow: width * 4)
+    private func makeSnapshotImage(from framebuffer: any RemoteFrameSurface, gpu: Bool) -> CGImage? {
+        framebuffer.withReadAccess { base in
+            let width = framebuffer.pixelWidth
+            let height = framebuffer.pixelHeight
+            if !gpu, metal != nil {
+                return Self.cpuDownscale(bytes: base, width: width, height: height, bytesPerRow: width * 4)
+            }
+            // The picture is the surface's own when it brings one, as
+            // RoyalVNC's framebuffer does (VNCCoreImageSurface).
+            guard let ciImage = (framebuffer as? any VNCCoreImageSurface)?.ciImage else { return nil }
+            return render(ciImage, size: CGSize(width: width, height: height))
         }
-        guard let ciImage = framebuffer.ciImage else { return nil }
-        return render(ciImage, size: framebuffer.cgSize)
     }
 
     private func render(_ image: CIImage, size: CGSize) -> CGImage? {

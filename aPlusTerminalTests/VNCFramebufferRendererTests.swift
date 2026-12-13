@@ -3,6 +3,7 @@ import Metal
 import QuartzCore
 import UIKit
 import XCTest
+import RemoteCore
 // @testable RoyalVNCKit: real SDK framebuffers (internal recreateFramebuffer
 // and update(region:data:)), the way VNCMonitorTests drives the SDK.
 @testable import RoyalVNCKit

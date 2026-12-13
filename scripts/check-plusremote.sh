@@ -44,7 +44,6 @@ store_needles='meshyy|scroll ?trace|scrollgesturetracer|buildchannel|diagnosticu
 # The only app files that may import RoyalVNCKit. A ceiling: delete a line
 # in the commit that removes that file's import, never add one.
 kit_importers="aPlusTerminal/VNC/RoyalVNCConnectionAdapter.swift
-aPlusTerminal/VNC/VNCFramebufferRenderer.swift
 aPlusTerminal/VNC/VNCMonitorSession.swift
 aPlusTerminal/VNC/VNCQualityPreset.swift"
 # An import line up to the module's name: attributes, an access level, a
