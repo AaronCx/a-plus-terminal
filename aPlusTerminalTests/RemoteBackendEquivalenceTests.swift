@@ -43,6 +43,11 @@ final class RemoteBackendEquivalenceTests: XCTestCase {
             size: VNCSize(width: Self.framebufferWidth, height: Self.framebufferHeight),
             screens: [], pixelFormat: .init(depth: 24)
         )
+        // The SDK swallows a failed allocation and then clamps every position
+        // to (0, 0). Both paths would then queue the same zeros, and every
+        // comparison below would pass without comparing a position.
+        XCTAssertEqual(connection.framebuffer?.size.width, Self.framebufferWidth, "the SDK made no framebuffer")
+        XCTAssertEqual(connection.framebuffer?.size.height, Self.framebufferHeight, "the SDK made no framebuffer")
         _ = queuedBytes(connection)
     }
 
@@ -112,7 +117,32 @@ final class RemoteBackendEquivalenceTests: XCTestCase {
         for step in gesture {
             step.action.send(to: adapter, x: Int(step.x), y: Int(step.y), held: &held)
         }
-        XCTAssertEqual(queuedBytes(adapter.connection), queuedBytes(old), name, file: file, line: line)
+        let before = queuedBytes(old)
+        // Every action queues at least one event on the old path, so two
+        // empty queues would be a broken fixture, not an equal result.
+        XCTAssertGreaterThanOrEqual(before.count, gesture.count, "the old path queued too little: \(name)",
+                                    file: file, line: line)
+        XCTAssertEqual(queuedBytes(adapter.connection), before, name, file: file, line: line)
+    }
+
+    /// The comparisons in this file hold two paths against each other, so
+    /// they would also pass if both queued the same wrong thing. This pins
+    /// one move and one wheel step to the bytes of a PointerEvent as RFC 6143
+    /// lays them out (section 7.5.5: message type 5, the button mask, then x
+    /// and y as 16 bits each, high byte first): x and y are not swapped, and
+    /// the wheel is pressed and released at the point it was sent to.
+    func testAPointerPositionReachesTheQueueAsSent() {
+        let adapter = makeAdapter()
+        adapter.pointer(x: 10, y: 20, buttons: [])
+        XCTAssertEqual(queuedBytes(adapter.connection).map { [UInt8]($0) }, [[5, 0x00, 0, 10, 0, 20]])
+        adapter.pointer(x: 63, y: 47, buttons: [.left])
+        XCTAssertEqual(queuedBytes(adapter.connection).map { [UInt8]($0) }, [[5, 0x01, 0, 63, 0, 47]])
+        adapter.pointer(x: 63, y: 47, buttons: [])
+        _ = queuedBytes(adapter.connection)
+        adapter.scroll(x: 10, y: 20, dx: 0, dy: 1)
+        XCTAssertEqual(queuedBytes(adapter.connection).map { [UInt8]($0) },
+                       [[5, 0x10, 0, 10, 0, 20], [5, 0x00, 0, 10, 0, 20]],
+                       "one step down: button 5 pressed, then released, both at (10, 20)")
     }
 
     func testPointerGesturesQueueTheSameBytesAsBefore() {
