@@ -177,6 +177,7 @@ struct HandshakeMachine {
     /// The bytes of that field that have arrived: never more than `need`,
     /// and `need` is never above a limit.
     private var field: [UInt8] = []
+    private var fieldMemory: CountedMemory?
     /// Bytes still to read and drop (the rest of a long name).
     private var dropping = 0
 
@@ -488,6 +489,9 @@ struct HandshakeMachine {
         state = next
         need = bytes
         field.removeAll(keepingCapacity: true)
+        // Let go first: there is one field at a time.
+        fieldMemory = nil
+        fieldMemory = limits.counted(bytes)
     }
 
     /// Records the first failure: every later call throws it again.

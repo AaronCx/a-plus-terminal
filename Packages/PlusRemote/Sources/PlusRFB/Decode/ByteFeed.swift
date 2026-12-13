@@ -31,19 +31,27 @@ final class DecodeScratch {
     /// How many times this object asked the system for memory.
     private(set) var allocations = 0
 
+    /// The most one of these can take, in bytes: the 16-bit format's table
+    /// of 65,536 words, the unit, two of the longest ZRLE tile there is,
+    /// which is one of 4-byte CPIXELs, and the palette.
+    static let largestByteCount = 65_536 * 4 + unitCapacity + 2 * ZRLETile.largestByteCount(cpixel: 4) + 128 * 4
+
     private let table: UnsafeMutablePointer<UInt32>?
+    private let counted: CountedMemory?
 
     /// Nil for a format the client cannot decode (`RFBPixelFormat.isDecodable`).
-    init?(format: RFBPixelFormat) {
+    init?(format: RFBPixelFormat, limits: RFBLimits = .standard) {
         guard format.isDecodable else { return nil }
         self.format = format
         var requests = 0
         var words: UnsafeMutablePointer<UInt32>?
+        var tableBytes = 0
         if let entries = format.wordTable() {
             // 256 or 65,536 words, built once (rfb.md 4.4).
             let memory = UnsafeMutablePointer<UInt32>.allocate(capacity: entries.count)
             memory.initialize(from: entries, count: entries.count)
             words = memory
+            tableBytes = entries.count * 4
             requests += 1
         }
         let bytes = UnsafeMutableRawBufferPointer.allocate(byteCount: Self.unitCapacity, alignment: 16)
@@ -68,6 +76,7 @@ final class DecodeScratch {
         palette = colours
         self.layout = layout
         allocations = requests
+        counted = limits.counted(tableBytes + bytes.count + tiles.count + 128 * 4)
     }
 
     deinit {

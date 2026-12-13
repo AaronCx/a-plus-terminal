@@ -6,6 +6,13 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: a ledger of the memory the client asks for itself, internal to
+  the package and only there for tests. `RFBLimits.memory` counts every
+  buffer whose size follows from something a host sent (a field of the
+  handshake, the framebuffer, a pointer shape) and the decoders' own, and
+  `RFBLimits.worstCase(for:)` says how much that can be at any one moment for
+  a connection's largest framebuffer. Without a ledger, which is how every
+  connection runs, nothing is counted.
 - `PlusRFB`: the client. New public types: `PlusRFBBackend`, a
   `RemoteDesktopBackend` that speaks RFB, and `PlusRFBConfiguration` with
   `PlusRFBConfiguration.Quality`. Rule 5 of `CLAUDE.md` now says that a client

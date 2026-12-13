@@ -44,7 +44,13 @@ struct RectangleDecoder {
     /// For the pixel format the client set. A format the client cannot
     /// decode is a fault of the client: it never sets one.
     init(format: RFBPixelFormat, limits: RFBLimits = .standard) throws(RFBFailure) {
-        guard let scratch = DecodeScratch(format: format) else { throw .internalError }
+        guard let scratch = DecodeScratch(format: format, limits: limits) else { throw .internalError }
+        self.init(scratch: scratch, limits: limits)
+    }
+
+    /// The same in memory that exists already, whose format is the one that
+    /// counts. Whatever it holds from before is never read.
+    init(scratch: DecodeScratch, limits: RFBLimits = .standard) {
         self.scratch = scratch
         self.limits = limits
     }

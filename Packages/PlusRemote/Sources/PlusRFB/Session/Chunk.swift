@@ -15,7 +15,10 @@ import Synchronization
 /// The link reads `retained` after every piece and stops asking for more at
 /// the high mark. `Sendable`: its state is two atomic counters, because the
 /// last reference to a piece is let go on whichever thread held it.
-final class ChunkLedger: Sendable {
+///
+/// A test can have a second one count the memory the client asks for itself
+/// (`RFBLimits.memory`).
+final class ChunkLedger: Sendable, Equatable {
     private let held = Atomic<Int>(0)
     private let highest = Atomic<Int>(0)
 
@@ -26,6 +29,9 @@ final class ChunkLedger: Sendable {
 
     /// The most there ever was. Tests and the fuzzer read it.
     var peak: Int { highest.load(ordering: .relaxed) }
+
+    /// A ledger is equal to itself only.
+    static func == (one: ChunkLedger, other: ChunkLedger) -> Bool { one === other }
 
     fileprivate func add(_ count: Int) {
         let now = held.add(count, ordering: .relaxed).newValue
@@ -64,6 +70,24 @@ final class Chunk: Sendable {
 
     /// Every byte of it.
     var whole: ChunkSlice { ChunkSlice(chunk: self, range: 0..<data.count) }
+}
+
+/// Memory the client asked the system for, on a ledger for as long as
+/// whoever owns the memory holds this. Made by `RFBLimits.counted`, and only
+/// in a test: without a ledger there is none, and nothing is counted.
+final class CountedMemory: Sendable {
+    let count: Int
+    private let ledger: ChunkLedger
+
+    init(_ count: Int, ledger: ChunkLedger) {
+        self.count = count
+        self.ledger = ledger
+        ledger.add(count)
+    }
+
+    deinit {
+        ledger.remove(count)
+    }
 }
 
 /// Some of a chunk's bytes, with the chunk itself. This is the only form in
