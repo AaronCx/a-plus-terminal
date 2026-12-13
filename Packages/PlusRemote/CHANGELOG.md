@@ -6,6 +6,14 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: the first pieces of the client, written from
+  `docs/protocol/rfb.md` and all internal: the client's limits (section 19 of
+  those notes, one value a test can lower), its closed list of failures with
+  the sentence each one shows, the protocol's numbers, a bounds-checked
+  reader of the wire's basic types, the six core messages the client sends,
+  and the three pixel formats with their CPIXEL and TPIXEL sizes and colour
+  tables. The module still does nothing by itself and has no public API. The
+  placeholder type that said so is gone.
 - `RemoteCore`: `RemoteKeyboard.releaseStickyModifiers(at:)` lets go of the
   sticky modifiers alone, for an owner whose key bar or drawn keyboard has
   left the screen. A locked modifier comes up, an armed one goes off with
