@@ -6,6 +6,22 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: what stands between the socket and the decoders, all internal
+  to the package. The framer finds where each of the server's messages ends:
+  it reads type bytes, headers, counts and lengths, checks every one against
+  its row of `docs/protocol/rfb.md`, section 19, before it is used, and
+  passes the bytes between them on as slices of the pieces they arrived in,
+  with a plan for each rectangle so that no decoder reads a length again. It
+  frames the four core messages and Raw, CopyRect, Hextile, ZRLE, Cursor,
+  DesktopSize and LastRect; anything else ends the connection with a failure
+  that names it. Received bytes are counted at the whole size of the piece
+  they arrived in for as long as anything refers to them, which is what lets
+  a reader bound memory. Hextile's lengths come from two functions the
+  decoder will share. The flow controller decides when to ask for more: the
+  next request at each update's header, at most two outstanding, none while
+  two updates wait to be shown, at most 120 a second. Its half for
+  continuous updates is written and tested and cannot be reached yet: no
+  message that leads there is accepted.
 - `PlusRFB`: the handshake, internal to the package, as a state machine with
   no socket and no clock: versions 3.3, 3.7 and 3.8 (a greeting above 3.8,
   such as a Mac's 3.889, is answered with 3.8), security types None and VNC
