@@ -11,6 +11,16 @@ import SwiftUI
 // back what it would have sent. Compiled out of release builds entirely.
 
 extension TestSeed {
+    /// `APLUSTERMINAL_TEST_DOUBLE_TAP_WINDOW=<seconds>`: how far apart two
+    /// taps on a modifier of the key bar may come and still lock it. The
+    /// window is measured when the app handles each tap, and a busy CI
+    /// runner once took longer than the 0.35 seconds a person gets for the
+    /// two taps of one synthesized double tap. UI tests that lock a modifier
+    /// widen it; the 0.35 seconds themselves are the keyboard layer's unit
+    /// tests' to check.
+    static let doubleTapWindow: TimeInterval? = ProcessInfo.processInfo
+        .environment["APLUSTERMINAL_TEST_DOUBLE_TAP_WINDOW"].flatMap(TimeInterval.init).flatMap { $0 > 0 ? $0 : nil }
+
     /// `APLUSTERMINAL_TEST_VNC_RECORDER=1`: every monitor this launch opens
     /// gets a `DebugRecordingBackend` instead of a real connection.
     static let recordsMonitorInput =

@@ -301,6 +301,9 @@ final class VNCMonitorSession: Identifiable, Hashable {
         configuration.commandSendsControl = server.effectiveVNCCommandSendsControl
         // Held keys are repeated by the keyboard for every host, until a
         // host is seen to repeat them by itself as well.
+        #if DEBUG
+        if let window = TestSeed.doubleTapWindow { configuration.doubleTapWindow = window }
+        #endif
         return configuration
     }
 

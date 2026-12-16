@@ -24,6 +24,9 @@ final class MonitorInputUITests: XCTestCase {
         app.launchEnvironment["APLUSTERMINAL_TEST_VNC_SERVER"] =
             #"{"name":"\#(Self.monitorName)","host":"127.0.0.1","port":1,"username":""}"#
         app.launchEnvironment["APLUSTERMINAL_TEST_VNC_AUTOOPEN_MS"] = "1500"
+        // A double tap synthesized on a busy runner can take longer than a
+        // person's 0.35 seconds to be handled (`TestSeed.doubleTapWindow`).
+        app.launchEnvironment["APLUSTERMINAL_TEST_DOUBLE_TAP_WINDOW"] = "1.0"
         // The pill's corner is saved in the simulator's copy of the app: start
         // every test from the default one, whatever an earlier run left.
         app.launchArguments = ["-monitorPillCorner", "topTrailing"]
@@ -105,6 +108,17 @@ final class MonitorInputUITests: XCTestCase {
             frame = next
         }
         return frame
+    }
+
+    /// Waits until `holds` is true, five seconds at most. On a busy machine
+    /// the app pages and lays out well after the event that asked for it.
+    private func waitUntil(_ holds: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if holds() { return true }
+            usleep(200_000)
+        }
+        return holds()
     }
 
     /// Turns the simulator and waits until `turned` says the app followed.
@@ -804,8 +818,10 @@ final class MonitorInputUITests: XCTestCase {
         raiseKeyboard()
         let bar = keyBar
         XCTAssertEqual(bar.page, "1 of 4")
+        // The drag is aimed at where the bar is: not while it still rises.
+        _ = settledFrame(of: bar.bar)
         bar.pageStrip()
-        XCTAssertTrue(shows("fn", of: bar, on: window), "the strip did not page")
+        XCTAssertTrue(waitUntil { shows("fn", of: bar, on: window) }, "the strip did not page")
         XCTAssertEqual(bar.page, "2 of 4")
 
         // A simulator can stop turning apps altogether until it is
@@ -815,6 +831,9 @@ final class MonitorInputUITests: XCTestCase {
         XCTAssertTrue(turn(to: .landscapeLeft) { self.app.frame.width > self.app.frame.height },
                       "the app did not turn: app \(app.frame), bar \(bar.bar.frame), windows \(windowFrames)")
         let screen = app.frame
+        // The keys take their landscape size a moment after the app has
+        // turned. Whether they do is asserted below, key by key.
+        _ = waitUntil { bar.key("right").frame.width < 50 }
         var frame = settledFrame(of: bar.bar)
         let keys = Self.fixedKeys.map { bar.key($0).frame }
         if bar.softwareKeyboardShown {
