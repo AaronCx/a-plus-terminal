@@ -43,8 +43,10 @@ make generate   # XcodeGen → project
 make build      # first available iPhone simulator
 make test       # full suite
 make build-appstore test-appstore check-appstore   # App Store candidate (no meshyy)
-make test-plusremote       # Packages/PlusRemote alone: swift build, swift test (also part of make test)
+make test-plusremote       # Packages/PlusRemote alone: swift build, swift test, a type-check of its capture tool (also part of make test)
 make test-plusremote-ios   # the same package, built and tested for the iOS simulator
+make test-plusrfb-live     # PlusRFB against two TigerVNC test containers on loopback (needs Docker; by hand)
+make bench-plusremote      # the package's decoder benchmarks, optimised (by hand)
 ```
 
 ## Reporting bugs
