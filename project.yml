@@ -237,6 +237,9 @@ targets:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MESHYY $(AGENT_NOTIFY_CONDITION) $(DUO_SDK_CONDITION)"
     sources:
       - aPlusTerminalTests
+      # What every cap of the laptop pose's drawn keyboard sends, written by
+      # hand once: the unit tests and both UI test bundles compare with it.
+      - path: aPlusTerminalAppStoreUITests/MonitorDeckCaps.swift
     dependencies:
       - target: aPlusTerminal
       # Compile against Citadel but resolve symbols from the host app binary
@@ -287,6 +290,8 @@ targets:
       # what was typed: shared with the App Store UI test, which checks the
       # same input in the App Store candidate.
       - path: aPlusTerminalAppStoreUITests/MonitorInputLog.swift
+      # What every cap of the drawn keyboard sends (the unit tests share it).
+      - path: aPlusTerminalAppStoreUITests/MonitorDeckCaps.swift
     dependencies:
       - target: aPlusTerminal
   # UI tests against the App Store candidate (TEST_TARGET_NAME =
