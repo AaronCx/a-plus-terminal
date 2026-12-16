@@ -2529,8 +2529,9 @@ is therefore bounded as follows. [our choice]
   request comes next (the list above), so the picture does not wait on it.
   The price is that such a server may send the whole framebuffer twice. A
   thousand changes in one update cost one request, not a thousand.
-- Changes of size with nothing drawn between them make one surface, of the
-  last size, when the next rectangle is drawn or the update ends. Of the old
+- Changes of size with no pixel rectangle between them (a pointer shape
+  does not count, a rectangle of no area does) make one surface, of the last
+  size, when the next pixel rectangle begins or the update ends. Of the old
   picture it keeps only the top-left part that every size of the run
   shared, which is what one surface per change would have left; when the
   run ends at the size it began with and every size of it held the whole
