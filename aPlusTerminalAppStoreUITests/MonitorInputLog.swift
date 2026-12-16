@@ -186,9 +186,21 @@ struct MonitorKeyBar {
         return keyboard.frame.intersects(app.windows.firstMatch.frame)
     }
 
-    /// Pages the strip one page on (or back): a slow drag across it. A swipe
-    /// that starts on one of its keys is too quick to page it.
+    /// The first keyboard on a new iPhone, and on every new simulator, comes
+    /// up under a tip of iOS's own, "Speed up your typing by sliding your
+    /// finger across the letters", with a Continue button. It lies over the
+    /// key bar too, so until it is gone no touch reaches the bar.
+    func dismissKeyboardTip() {
+        let button = app.buttons["Continue"].firstMatch
+        guard button.exists else { return }
+        button.tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: button)
+        _ = XCTWaiter.wait(for: [gone], timeout: 5)
+    }
+
+    /// Pages the strip one page on (or back): a slow drag across it.
     func pageStrip(back: Bool = false) {
+        dismissKeyboardTip()
         let frame = bar.frame
         let twoRows = frame.height > 80
         // The strip's middle line, below the page dots.
@@ -213,6 +225,7 @@ struct MonitorKeyBar {
     /// True when the key reads "locked".
     @discardableResult
     func lock(_ modifier: XCUIElement) -> Bool {
+        dismissKeyboardTip()
         // A key of the bar is disabled while the monitor is not connected, as
         // for a moment after it is opened again; a tap then does nothing.
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: modifier)
