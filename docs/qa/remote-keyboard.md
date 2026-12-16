@@ -336,15 +336,20 @@ wrong answer there is fixed on its own, before anything else.
 | Q32 | Close, Back to Sessions; reopen; Close, Disconnect | The monitor is still connected in the list, and still in the mode you left it; then it is gone | | |
 | Q33 | Keyboard up, then down, portrait. Once more zoomed in, and pinch back to the whole screen with the keyboard up | The picture resizes with no jump; a two-row bar whose keys line up with the keyboard's; pinched back, the whole remote screen above the bar | | |
 | Q34 | Rotate to landscape with the keyboard up. Zoom in, type, move the pointer. Turn back to portrait, and to landscape again, still zoomed in | Full screen, the bar in one row; the view follows the pointer. After each turn the picture keeps its zoom and fills the screen, and the whole screen works as the trackpad; the key bar shows the keys it showed before | | |
-| Q35 | iPhone Duo: closed, open flat, laptop pose; fold and unfold while typing and while ⌘ is locked | Standard layout closed and flat (a one-row bar when flat); in the laptop pose the drawn keyboard below the fold and the remote screen above it and not covered; no reconnect; text that was being typed goes on across a fold; a locked ⌘ is still locked, on the drawn keyboard and on the bar, and on the Mac after it; no key or button that a finger was holding stays down; no key sits on the fold | | |
+| Q35 | iPhone Duo: closed, open flat, laptop pose. Open flat with the keyboard up and lock ⌘ on its bar; fold and unfold while typing and while that ⌘ is locked. (A ⌘ locked on the drawn keys and unfolded with no keyboard is D22 of `docs/qa/duo-laptop-mode.md`: it goes off.) | Standard layout closed and flat (a one-row bar when flat); in the laptop pose the drawn keyboard below the fold and the remote screen above it and not covered; no reconnect; text that was being typed goes on across a fold; the ⌘ locked on the bar is still locked, on the drawn keyboard and, after the unfold brings the keyboard back, on the bar, and on the Mac after it; no key or button that a finger was holding stays down; no key sits on the fold | | |
 | Q36 | Lock ⌘, then: switch to another app; Disconnect; turn airplane mode on; force-quit the app. Start dragging a window and force-quit during the drag | After the first two the Mac's Keyboard Viewer shows nothing held. After the others note what it shows, and whether reconnecting and moving the pointer clears a stuck button | | |
 
 ### The drawn keyboard, in the iPhone Duo's laptop pose
 
-**The build for these rows must come from `duo-archive.yml`** (a `test/**`
-push with `[duo-archive]` in the head commit; `docs/qa/duo-laptop-mode.md`
-says how): no other build has the laptop pose. Stand the Duo half-folded on a
-table, open a Mac monitor and turn on Control below the fold.
+**The build for these rows must have laptop mode compiled in:** on the
+phone, a build from `duo-archive.yml` (a `test/**` push with
+`[duo-archive]` in the head commit), or a local build with
+`DUO_SDK_CONDITION=DUO_SDK`; `docs/qa/duo-laptop-mode.md` says how to make
+either. TestFlight builds cut the usual way, `make build` and CI's builds have
+no laptop pose on a phone; a Debug build fakes one on any simulator through
+the fold seam, which is for tests and not for these rows. Stand the Duo
+half-folded on a table, open a Mac monitor and turn on Control below the
+fold.
 
 | # | Do this | Expected | Build | Result |
 |---|---|---|---|---|
@@ -357,4 +362,4 @@ table, open a Mac monitor and turn on Control below the fold.
 | Q43 | Keyboard Viewer open: each modifier on each side, held; then Caps Lock and a word | Each lights its own key, left and right apart. Capitals, and the light on the cap; the Mac's own light stays off | | |
 | Q44 | A Windows monitor: the bottom row; ⌘ and ctrl with C and V; alt with F; alt tapped alone; win tapped alone, then win and E; start | Copy and paste twice; the File menu; **nothing** for the two lone taps; the Explorer; the Start menu | | |
 | Q45 | Hold ⇧ and, in turn: press the side button; take a call; switch the Mac's Wi-Fi off and on | Nothing held after the first two. After the last, note what Keyboard Viewer shows and whether ⇧ once clears it | | |
-| Q46 | VoiceOver: find keys, activate ⇧ and a letter, use "Lock" | A capital; the cap says "locked" | | |
+| Q46 | VoiceOver: find keys, activate ⇧ and a letter, use "Lock". Dictate a long paragraph and use "Lock" on ⌘ while it is still being typed, and again after. Open a monitor view-only and swipe from the picture into the lower pane | A capital; the cap says "locked". While the text is being typed "Lock" does nothing and nothing reaches the Mac; after it, ⌘ locks. View-only: note whether "Turn On Control" comes before or after the 78 dimmed keys, and how many swipes it takes to reach it | | |

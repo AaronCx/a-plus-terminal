@@ -156,7 +156,7 @@ So D5's casual two-finger taps are the row to watch.
 | # | Do this | Expected |
 |---|---|---|
 | D11 | Control on, laptop pose. Unfold to flat, then fold back to laptop. | No "Reconnecting". Control stays on. Flat: the remote screen fills the screen as today, no trackpad. Laptop again: the trackpad is back and works at once. The remote screen keeps updating throughout (watch something that moves). |
-| D12 | Control on, zoom in above the fold, leave the pointer near the middle of the picture, unfold, zoom again, fold back. Then the same with the pointer near the lower edge of the picture. | The picture is the same size every time, with the same place in the middle. With the pointer low: the same size, and at the fold the picture moves up just far enough to show the pointer. It stays there when you unfold. |
+| D12 | Control on, zoom in above the fold, leave the pointer near the middle of the picture, unfold, zoom again, fold back. Then the same with the pointer near the lower edge of the picture. | The picture is the same size every time, with the same place in the middle. With the pointer low: the same size, and at the fold the picture moves up just far enough to show the pointer. It stays there when you unfold. (A remote screen taller than it is wide may need more than the largest zoom in the pose: it is then a little smaller there, and stays so after the unfold.) |
 | D13 | Flat, keyboard up, ⌘ locked on the bar: fold. Unfold. Then dictate for a minute with the bar's Dictate key and fold while the text is being typed (a minute of speech takes about two seconds). | The keyboard goes, the drawn one is there with ⌘ lit. Unfolded: the keyboard and its bar are back, ⌘ still locked; tap it off. Nothing of the dictation is lost. These are two checks because the Dictate sheet lets go of a locked ⌘ when it opens. |
 | D14 | View-only, laptop pose: fold flat and back. | View-only stays. The dimmed keyboard and its notice return below the fold. |
 
@@ -173,7 +173,7 @@ So D5's casual two-finger taps are the row to watch.
 |---|---|---|
 | D17 | F1 to F12 and the number row at a typical angle. | Is a key hard to reach next to the fold, or does the crease register a neighbour? |
 | D18 | Tab, Caps Lock, left ⇧ and fn pressed quickly, then G and H. Swipe up from the bottom edge below the trackpad, on it, and with a key held. | The edge keys answer as fast. Nothing stays down on the Mac after the swipes. |
-| D19 | Touch mode, zoomed in: push the pointer past the edge with the trackpad, then tap twice near an edge above. | The picture follows the first and stays still for the second. |
+| D19 | Touch mode, zoomed in: push the pointer past the edge with the trackpad, then tap twice near an edge above. Then move the pointer with the trackpad once more, unfold, and move the pointer at the Mac itself. | The picture follows the first and stays still for the second. Unfolded, it stays still while the pointer moves at the Mac. |
 | D20 | Rest your hands as on a laptop and type for a minute. Then six fingers at once. | Note keys and clicks you did not mean, and whether anything sticks. |
 | D21 | With a key held, unfold. With a key held, let a call come in. | Nothing stays down on the host, and back in the app no key is lit that you are not pressing. |
 | D22 | Open the monitor in the pose. Lock ⌘ on the drawn keys and unfold. Fold again. | No keyboard comes up, and ⌘ is off: a click on the picture is a plain click. Folded again, ⌘ is not lit. |
