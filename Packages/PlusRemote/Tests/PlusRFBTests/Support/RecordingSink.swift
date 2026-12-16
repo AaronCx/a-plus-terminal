@@ -89,7 +89,8 @@ final class RecordingSink: RemoteFrameSink, @unchecked Sendable {
     }
 
     var recorded: [Call] { locked { calls } }
-    /// How many end calls have begun.
+    /// How many end calls have begun, each counted once its picture, if
+    /// one is kept, is in `picturesAtEnd`.
     var endCount: Int { locked { ends } }
     /// The whole surface as it was at each end call.
     var picturesAtEnd: [[UInt32]] { locked { pictures } }
@@ -138,26 +139,28 @@ final class RecordingSink: RemoteFrameSink, @unchecked Sendable {
     func framebufferUpdateDidEnd(source: AnyObject) {
         let (number, gate, surface): (Int, Gate?, (any RemoteFrameSurface)?) = locked {
             note(.end, source)
-            ends += 1
-            return (ends, gates[ends], self.surface)
+            return (ends + 1, gates[ends + 1], self.surface)
         }
+        var picture: [UInt32]?
         if keepsPictures || gate != nil, let surface {
-            let picture = Self.pixels(of: surface)
-            locked {
-                if keepsPictures {
-                    pictures.append(picture)
-                    sizes.append(RemotePixelSize(width: surface.pixelWidth, height: surface.pixelHeight))
-                }
+            picture = Self.pixels(of: surface)
+        }
+        // The count goes up together with the call's picture, so that a
+        // test that waits for the count finds the picture there too.
+        locked {
+            ends += 1
+            if keepsPictures, let picture, let surface {
+                pictures.append(picture)
+                sizes.append(RemotePixelSize(width: surface.pixelWidth, height: surface.pixelHeight))
             }
-            if let gate {
-                gate.entered.signal()
-                gate.letGo.wait()
+        }
+        if let gate {
+            gate.entered.signal()
+            gate.letGo.wait()
+            if let picture, let surface {
                 let after = Self.pixels(of: surface)
                 locked { heldPictures[number] = (picture, after) }
             }
-        } else if let gate {
-            gate.entered.signal()
-            gate.letGo.wait()
         }
         duringEnd?(number)
     }
