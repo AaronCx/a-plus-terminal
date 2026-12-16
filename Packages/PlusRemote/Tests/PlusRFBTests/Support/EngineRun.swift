@@ -64,6 +64,18 @@ final class EngineRun {
         return true
     }
 
+    /// Waits until `condition` holds without turning the main run loop, so
+    /// that no event is delivered meanwhile. False when it did not in time.
+    @discardableResult
+    func spin(seconds: Double = 20, until condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() {
+            if Date() > deadline { return condition() }
+            usleep(50)
+        }
+        return true
+    }
+
     /// Waits for the final state.
     @discardableResult
     func waitForEnd(seconds: Double = 20) -> Bool {

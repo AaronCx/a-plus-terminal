@@ -108,21 +108,23 @@ final class PlusRFBBackendTests: XCTestCase {
     func testRequestsStopWhileTwoUpdatesWaitForTheScreen() {
         // rfb.md 13.3: with the sink held in update 1, the header of update
         // 2 brings no request, and the end of the call brings the one owed.
-        let options = SteppingClock.options()
-        let sink = RecordingSink()
-        let gate = sink.holdEnd(1)
         let changes = hex("03 01 00 00 00 00 00 04 00 04")
-        let run = EngineRun([.send(ServerBytes.handshake(width: 4, height: 4) + ServerBytes.wholeUpdate(1, width: 4, height: 4)
-                                    + ServerBytes.wholeUpdate(2, width: 4, height: 4))], options: options, sink: sink).connected()
-        XCTAssertTrue(gate.waitUntilHeld())
-        XCTAssertTrue(run.wait { run.stream.hasOutstandingReceive && run.stream.isPlayedOut })
-        run.settleLink()
-        let before = run.stream.written
-        XCTAssertEqual(Array(before.suffix(20)), changes + changes, "the start's and the first header's")
-        gate.open()
-        XCTAssertTrue(run.wait { sink.endCount == 2 })
-        run.settle()
-        XCTAssertEqual(Array(run.stream.written.dropFirst(before.count)), changes)
+        for chunking in EngineRun.fourWays {
+            let sink = RecordingSink()
+            let gate = sink.holdEnd(1)
+            let run = EngineRun([.send(ServerBytes.handshake(width: 4, height: 4) + ServerBytes.wholeUpdate(1, width: 4, height: 4)
+                                        + ServerBytes.wholeUpdate(2, width: 4, height: 4))],
+                                chunking: chunking, options: SteppingClock.options(), sink: sink).connected()
+            XCTAssertTrue(gate.waitUntilHeld(), "\(chunking)")
+            XCTAssertTrue(run.wait { run.stream.hasOutstandingReceive && run.stream.isPlayedOut }, "\(chunking)")
+            run.settleLink()
+            let before = run.stream.written
+            XCTAssertEqual(Array(before.suffix(20)), changes + changes, "\(chunking): the start's and the first header's")
+            gate.open()
+            XCTAssertTrue(run.wait { sink.endCount == 2 }, "\(chunking)")
+            run.settle()
+            XCTAssertEqual(Array(run.stream.written.dropFirst(before.count)), changes, "\(chunking)")
+        }
     }
 
     @MainActor
@@ -434,39 +436,41 @@ final class PlusRFBBackendTests: XCTestCase {
 
     @MainActor
     func testInputReachesTheHostInTheOrderItWasMade() throws {
-        let run = EngineRun([.send(ServerBytes.handshake(width: 800, height: 600))])
-        // Before the session is up input goes nowhere.
-        run.backend?.key(.escape, down: true)
-        run.connected()
-        run.backend?.key(.escape, down: true)
-        XCTAssertTrue(run.wait { run.delegate.states.contains(.connected) })
-        run.settle()
-        let before = run.stream.written.count
-        let backend = try XCTUnwrap(run.backend)
-        backend.key(.superLeft, down: true)
-        backend.pointer(x: 100, y: 200, buttons: .left)
-        backend.scroll(x: 100, y: 200, dx: 0, dy: 1)
-        backend.pointer(x: 100, y: 200, buttons: [])
-        backend.key(.superLeft, down: false)
-        XCTAssertTrue(backend.sendClipboard("hi\r\n"))
-        backend.pointer(x: 900, y: -5, buttons: [])
-        run.settle()
-        XCTAssertEqual(Array(run.stream.written.dropFirst(before)), hex("""
-            04 01 00 00 00 00 ff eb
-            05 01 00 64 00 c8
-            05 11 00 64 00 c8  05 01 00 64 00 c8
-            05 00 00 64 00 c8
-            04 00 00 00 00 00 ff eb
-            06 00 00 00 00 00 00 03 68 69 0a
-            05 00 03 1f 00 00
-            """))
-        // Closed, it takes nothing more.
-        backend.disconnect()
-        backend.key(.escape, down: true)
-        XCTAssertFalse(backend.sendClipboard("x"))
-        XCTAssertTrue(run.waitForEnd())
-        backend.key(.escape, down: true)
-        XCTAssertFalse(run.stream.written.suffix(8).elementsEqual(hex("04 01 00 00 00 00 ff 1b")))
+        for chunking in EngineRun.fourWays {
+            let run = EngineRun([.send(ServerBytes.handshake(width: 800, height: 600))], chunking: chunking)
+            // Before the session is up input goes nowhere.
+            run.backend?.key(.escape, down: true)
+            run.connected()
+            run.backend?.key(.escape, down: true)
+            XCTAssertTrue(run.wait { run.delegate.states.contains(.connected) })
+            run.settle()
+            let before = run.stream.written.count
+            let backend = try XCTUnwrap(run.backend)
+            backend.key(.superLeft, down: true)
+            backend.pointer(x: 100, y: 200, buttons: .left)
+            backend.scroll(x: 100, y: 200, dx: 0, dy: 1)
+            backend.pointer(x: 100, y: 200, buttons: [])
+            backend.key(.superLeft, down: false)
+            XCTAssertTrue(backend.sendClipboard("hi\r\n"))
+            backend.pointer(x: 900, y: -5, buttons: [])
+            run.settle()
+            XCTAssertEqual(Array(run.stream.written.dropFirst(before)), hex("""
+                04 01 00 00 00 00 ff eb
+                05 01 00 64 00 c8
+                05 11 00 64 00 c8  05 01 00 64 00 c8
+                05 00 00 64 00 c8
+                04 00 00 00 00 00 ff eb
+                06 00 00 00 00 00 00 03 68 69 0a
+                05 00 03 1f 00 00
+                """))
+            // Closed, it takes nothing more.
+            backend.disconnect()
+            backend.key(.escape, down: true)
+            XCTAssertFalse(backend.sendClipboard("x"))
+            XCTAssertTrue(run.waitForEnd())
+            backend.key(.escape, down: true)
+            XCTAssertFalse(run.stream.written.suffix(8).elementsEqual(hex("04 01 00 00 00 00 ff 1b")))
+        }
     }
 
     @MainActor
@@ -493,75 +497,81 @@ final class PlusRFBBackendTests: XCTestCase {
 
     @MainActor
     func testMovesThatHaveNotLeftMakeRoomForTheNextAndNothingElseDoes() throws {
-        // The host takes the client's first write and nothing after it.
-        let run = EngineRun([.send(ServerBytes.handshake(width: 800, height: 600))], acknowledgesSends: false).connected()
-        XCTAssertTrue(run.wait { run.delegate.states.contains(.connected) })
-        run.settle()
-        let backend = try XCTUnwrap(run.backend)
-        let waiting = run.ofLink { $0.bytesWaitingToLeave } ?? 0
-        func move(_ x: Int, _ buttons: RemotePointerButtons = []) { backend.pointer(x: x, y: 1, buttons: buttons) }
-        // A thousand moves are the last of them.
-        for x in 0..<1_000 { move(x % 700) }
-        // A press is where it was made, and so is the release: the moves
-        // before and after them give way to each other only.
-        move(300, .left)
-        for x in 301...400 { move(x, .left) }
-        move(400)
-        for x in 401...500 { move(x) }
-        // A key between two moves keeps them apart.
-        backend.key(.tab, down: true)
-        backend.key(.tab, down: true)
-        move(501)
-        move(502)
-        // A wheel step goes out whole, and a move after it does not take
-        // the place of its end.
-        backend.scroll(x: 502, y: 1, dx: 0, dy: -1)
-        move(503)
-        move(504)
-        run.settle()
-        func at(_ mask: UInt8, _ x: Int) -> [UInt8] { [5, mask] + u16(x) + [0, 1] }
-        let tab = hex("04 01 00 00 00 00 ff 09")
-        let expected = at(0, 299) + at(1, 300) + at(1, 400) + at(0, 400) + at(0, 500) + tab + tab
-            + at(0, 502) + at(8, 502) + at(0, 502) + at(0, 504)
-        XCTAssertEqual(run.ofLink { $0.bytesWaitingToLeave }, waiting + expected.count)
-        XCTAssertEqual(run.stream.writes.count, 1, "nothing is given to the stream while a write is on its way")
-        // The host reads again: all that waited leaves as one write.
-        run.stream.takeWrites()
-        XCTAssertTrue(run.wait { run.stream.writes.count == 2 })
-        XCTAssertEqual(Array(run.stream.written.suffix(expected.count)), expected)
-        run.settle()
-        move(505)
-        run.settle()
-        XCTAssertEqual(run.stream.writes.last, at(0, 505), "with nothing on its way a move leaves at once")
+        for chunking in EngineRun.fourWays {
+            // The host takes the client's first write and nothing after it.
+            let run = EngineRun([.send(ServerBytes.handshake(width: 800, height: 600))], chunking: chunking,
+                                acknowledgesSends: false).connected()
+            XCTAssertTrue(run.wait { run.delegate.states.contains(.connected) })
+            run.settle()
+            let backend = try XCTUnwrap(run.backend)
+            let waiting = run.ofLink { $0.bytesWaitingToLeave } ?? 0
+            func move(_ x: Int, _ buttons: RemotePointerButtons = []) { backend.pointer(x: x, y: 1, buttons: buttons) }
+            // A thousand moves are the last of them.
+            for x in 0..<1_000 { move(x % 700) }
+            // A press is where it was made, and so is the release: the moves
+            // before and after them give way to each other only.
+            move(300, .left)
+            for x in 301...400 { move(x, .left) }
+            move(400)
+            for x in 401...500 { move(x) }
+            // A key between two moves keeps them apart.
+            backend.key(.tab, down: true)
+            backend.key(.tab, down: true)
+            move(501)
+            move(502)
+            // A wheel step goes out whole, and a move after it does not take
+            // the place of its end.
+            backend.scroll(x: 502, y: 1, dx: 0, dy: -1)
+            move(503)
+            move(504)
+            run.settle()
+            func at(_ mask: UInt8, _ x: Int) -> [UInt8] { [5, mask] + u16(x) + [0, 1] }
+            let tab = hex("04 01 00 00 00 00 ff 09")
+            let expected = at(0, 299) + at(1, 300) + at(1, 400) + at(0, 400) + at(0, 500) + tab + tab
+                + at(0, 502) + at(8, 502) + at(0, 502) + at(0, 504)
+            XCTAssertEqual(run.ofLink { $0.bytesWaitingToLeave }, waiting + expected.count)
+            XCTAssertEqual(run.stream.writes.count, 1, "nothing is given to the stream while a write is on its way")
+            // The host reads again: all that waited leaves as one write.
+            run.stream.takeWrites()
+            XCTAssertTrue(run.wait { run.stream.writes.count == 2 })
+            XCTAssertEqual(Array(run.stream.written.suffix(expected.count)), expected)
+            run.settle()
+            move(505)
+            run.settle()
+            XCTAssertEqual(run.stream.writes.last, at(0, 505), "with nothing on its way a move leaves at once")
+        }
     }
 
     @MainActor
     func testAHostThatNeverReadsEndsTheConnection() {
-        // rfb.md 19, row 29: 4 MiB.
-        let run = EngineRun([.send(ServerBytes.handshake(width: 8, height: 8))], acknowledgesSends: false).connected()
-        XCTAssertTrue(run.wait { run.delegate.states.contains(.connected) })
-        run.settle()
-        let text = String(repeating: "x", count: (1 << 20) - 8)
-        for _ in 0..<3 { XCTAssertEqual(run.backend?.sendClipboard(text), true) }
-        run.settle()
-        XCTAssertEqual(run.stream.writes.count, 1)
-        let held = run.stream.written.count + (run.ofLink { $0.bytesWaitingToLeave } ?? 0)
-        XCTAssertGreaterThan(held, 3 << 20)
-        // Moves add nothing, however many.
-        for x in 0..<10_000 { run.backend?.pointer(x: x % 8, y: 0, buttons: []) }
-        // Keys do: this many more, and the bound is reached exactly.
-        let keys = ((4 << 20) - held - 6) / 8
-        for _ in 0..<keys { run.backend?.key(.tab, down: true) }
-        run.settle()
-        let total = run.stream.written.count + (run.ofLink { $0.bytesWaitingToLeave } ?? 0)
-        XCTAssertGreaterThan(total, (4 << 20) - 8)
-        XCTAssertLessThanOrEqual(total, 4 << 20)
-        run.turn()
-        XCTAssertFalse(run.delegate.hasEnded, "below the bound")
-        run.backend?.key(.tab, down: true)
-        run.backend?.key(.tab, down: true)
-        XCTAssertTrue(run.waitForEnd())
-        XCTAssertEqual(run.delegate.end, .some(RemoteBackendError(.connection, message: "The host stopped accepting input.")))
+        for chunking in EngineRun.fourWays {
+            // rfb.md 19, row 29: 4 MiB.
+            let run = EngineRun([.send(ServerBytes.handshake(width: 8, height: 8))], chunking: chunking,
+                                acknowledgesSends: false).connected()
+            XCTAssertTrue(run.wait { run.delegate.states.contains(.connected) })
+            run.settle()
+            let text = String(repeating: "x", count: (1 << 20) - 8)
+            for _ in 0..<3 { XCTAssertEqual(run.backend?.sendClipboard(text), true) }
+            run.settle()
+            XCTAssertEqual(run.stream.writes.count, 1)
+            let held = run.stream.written.count + (run.ofLink { $0.bytesWaitingToLeave } ?? 0)
+            XCTAssertGreaterThan(held, 3 << 20)
+            // Moves add nothing, however many.
+            for x in 0..<10_000 { run.backend?.pointer(x: x % 8, y: 0, buttons: []) }
+            // Keys do: this many more, and the bound is reached exactly.
+            let keys = ((4 << 20) - held - 6) / 8
+            for _ in 0..<keys { run.backend?.key(.tab, down: true) }
+            run.settle()
+            let total = run.stream.written.count + (run.ofLink { $0.bytesWaitingToLeave } ?? 0)
+            XCTAssertGreaterThan(total, (4 << 20) - 8)
+            XCTAssertLessThanOrEqual(total, 4 << 20)
+            run.turn()
+            XCTAssertFalse(run.delegate.hasEnded, "below the bound")
+            run.backend?.key(.tab, down: true)
+            run.backend?.key(.tab, down: true)
+            XCTAssertTrue(run.waitForEnd())
+            XCTAssertEqual(run.delegate.end, .some(RemoteBackendError(.connection, message: "The host stopped accepting input.")))
+        }
     }
 
     // MARK: Shapes and clipboard
@@ -661,10 +671,10 @@ final class PlusRFBBackendTests: XCTestCase {
 
     @MainActor
     func testWaitingForBytesIsCountedAsThatAndNotAsDecoding() throws {
-        // The rest of the update arrives 60 ms after its beginning.
+        // The rest of the update arrives 300 ms after its beginning.
         let update = ServerBytes.wholeUpdate(1, width: 4, height: 4)
         let held = HalfwayStream(first: ServerBytes.handshake(width: 4, height: 4) + update.prefix(40), then: Array(update.dropFirst(40)),
-                                 after: 0.06)
+                                 after: 0.3)
         let backend = PlusRFBBackend(configuration: PlusRFBConfiguration(host: "example.invalid"), options: .standard, makeStream: { held })
         let sink = RecordingSink()
         let stats = RecordingStats(beside: sink)
@@ -674,9 +684,12 @@ final class PlusRFBBackendTests: XCTestCase {
         let deadline = Date().addingTimeInterval(20)
         while sink.endCount < 1, Date() < deadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001)) }
         let one = try XCTUnwrap(stats.recorded.first)
-        XCTAssertGreaterThanOrEqual(one.readWait, 0.05)
+        XCTAssertGreaterThanOrEqual(one.readWait, 0.25)
         XCTAssertGreaterThanOrEqual(one.duration, one.readWait)
-        XCTAssertLessThan(one.duration - one.readWait - one.callbackTime, one.readWait, "the wait was counted as work")
+        // Counted as work, the wait would be 300 ms of it. Decoding 4 by 4
+        // pixels takes microseconds; half the wait leaves room for a busy
+        // machine.
+        XCTAssertLessThan(one.duration - one.readWait - one.callbackTime, 0.15, "the wait was counted as work")
         backend.disconnect()
     }
 

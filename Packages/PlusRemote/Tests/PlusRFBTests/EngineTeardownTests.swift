@@ -86,7 +86,7 @@ final class EngineTeardownTests: XCTestCase {
             XCTAssertNotNil(link.object)
             // Without turning the main loop, so that the final state still
             // waits and the link is still held.
-            while !run.stream.isPlayedOut { usleep(50) }
+            XCTAssertTrue(run.spin { run.stream.isPlayedOut }, note)
             let decoder = WeakReference(run.decoder)
             XCTAssertTrue(run.waitForEnd(), note)
             XCTAssertEqual(run.delegate.end, .some(expectedEnd(after: count)?.backendError(host: EngineRun.host, port: EngineRun.port)), note)
@@ -123,7 +123,7 @@ final class EngineTeardownTests: XCTestCase {
                 break
             case 1:
                 // All of it is read, and nothing has been told yet.
-                while !run.stream.isPlayedOut { usleep(50) }
+                XCTAssertTrue(run.spin { run.stream.isPlayedOut }, note)
                 decoder = WeakReference(run.decoder)
             default:
                 // And everything has been told.
@@ -272,7 +272,7 @@ final class EngineTeardownTests: XCTestCase {
         // has not heard it when the owner disconnects. What comes after the
         // final state, "disconnecting" here, is dropped.
         let run = EngineRun([.send(ServerBytes.handshake(width: 4, height: 4)), .end(.closedByPeer)]).connected()
-        while !run.stream.isPlayedOut { usleep(50) }
+        XCTAssertTrue(run.spin { run.stream.isPlayedOut })
         run.settleLink()
         XCTAssertEqual(run.delegate.events, [])
         run.backend?.disconnect()
@@ -291,14 +291,12 @@ final class EngineTeardownTests: XCTestCase {
         for closes in [true, false] {
             let stream = ServerBytes.handshake(width: 4, height: 4) + ServerBytes.wholeUpdate(1, width: 4, height: 4)
             let run = EngineRun([.send(stream)] + (closes ? [.end(.closedByPeer)] : [])).connected()
-            while run.sink.endCount < 1 { usleep(50) }
+            XCTAssertTrue(run.spin { run.sink.endCount >= 1 }, "closes: \(closes)")
             if !closes {
                 XCTAssertEqual(run.sink.livingSurfaces, 1)
                 run.backend?.disconnect()
             }
-            let deadline = Date().addingTimeInterval(20)
-            while run.sink.livingSurfaces > 0, Date() < deadline { usleep(50) }
-            XCTAssertEqual(run.sink.livingSurfaces, 0, "the main loop was not turned, and the surface lives on")
+            XCTAssertTrue(run.spin { run.sink.livingSurfaces == 0 }, "the main loop was not turned, and the surface lives on")
             XCTAssertNotNil(run.backend?.link)
             XCTAssertTrue(run.waitForEnd())
         }

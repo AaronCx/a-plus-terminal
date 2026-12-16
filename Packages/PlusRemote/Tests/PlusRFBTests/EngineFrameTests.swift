@@ -117,11 +117,13 @@ final class EngineFrameTests: XCTestCase {
             + update([ServerBytes.cursor(hotspotX: 0, hotspotY: 0, width: 2, height: 2, 0xffff_ffff)])
             + update([rectHeader(1, 1, 0, 2, 0)])
             + update([ServerBytes.painted(1, 1, 2, 1, 0x00ff_0000)])
-        let run = EngineRun([.send(stream), .end(.closedByPeer)]).connected()
-        XCTAssertTrue(run.waitForEnd())
-        XCTAssertTrue(run.wait { run.sink.endCount == 4 })
-        XCTAssertEqual(run.sink.recorded, [.attach, .change(width: 4, height: 4), .end, .end, .end,
-                                           .update(x: 1, y: 1, width: 2, height: 1), .end])
+        for chunking in EngineRun.fourWays {
+            let run = EngineRun([.send(stream), .end(.closedByPeer)], chunking: chunking).connected()
+            XCTAssertTrue(run.waitForEnd(), "\(chunking)")
+            XCTAssertTrue(run.wait { run.sink.endCount == 4 }, "\(chunking)")
+            XCTAssertEqual(run.sink.recorded, [.attach, .change(width: 4, height: 4), .end, .end, .end,
+                                               .update(x: 1, y: 1, width: 2, height: 1), .end], "\(chunking)")
+        }
     }
 
     // MARK: A change of size
@@ -301,22 +303,25 @@ final class EngineFrameTests: XCTestCase {
         let width = 12, height = 10
         var stream: [UInt8] = []
         for number in 1...200 { stream += ServerBytes.wholeUpdate(number, width: width, height: height) }
-        let sink = RecordingSink(keepsPictures: false)
-        let first = sink.holdEnd(1)
-        let run = EngineRun([.send(ServerBytes.handshake(width: width, height: height)), .send(stream), .end(.closedByPeer)],
-                            options: options, sink: sink)
-        // One update is 532 bytes, so about 19 of them reach the mark.
-        let later = sink.holdEnd(17)
-        run.connected()
-        XCTAssertTrue(first.waitUntilHeld())
-        XCTAssertTrue(run.wait { run.ofLink { $0.hasStoppedReading } == true })
-        let asked = run.stream.receiveCalls
-        first.open()
-        XCTAssertTrue(later.waitUntilHeld())
-        XCTAssertTrue(run.wait { run.stream.receiveCalls > asked }, "nothing was asked for while the decoder still had work")
-        later.open()
-        XCTAssertTrue(run.waitForEnd())
-        XCTAssertTrue(run.wait { sink.endCount == 200 })
+        for chunking in EngineRun.fourWays {
+            let sink = RecordingSink(keepsPictures: false)
+            let first = sink.holdEnd(1)
+            let run = EngineRun([.send(ServerBytes.handshake(width: width, height: height)), .send(stream), .end(.closedByPeer)],
+                                chunking: chunking, options: options, sink: sink)
+            // One update is 532 bytes, so about 19 of them reach the mark.
+            let later = sink.holdEnd(17)
+            run.connected()
+            XCTAssertTrue(first.waitUntilHeld(), "\(chunking)")
+            XCTAssertTrue(run.wait { run.ofLink { $0.hasStoppedReading } == true }, "\(chunking)")
+            let asked = run.stream.receiveCalls
+            first.open()
+            XCTAssertTrue(later.waitUntilHeld(), "\(chunking)")
+            XCTAssertTrue(run.wait { run.stream.receiveCalls > asked },
+                          "\(chunking): nothing was asked for while the decoder still had work")
+            later.open()
+            XCTAssertTrue(run.waitForEnd(), "\(chunking)")
+            XCTAssertTrue(run.wait { sink.endCount == 200 }, "\(chunking)")
+        }
     }
 
     @MainActor
@@ -417,6 +422,22 @@ final class EngineFrameTests: XCTestCase {
         XCTAssertEqual(run.delegate.end, .some(nil))
         XCTAssertLessThanOrEqual(link.bytesHeld.most, mark + (256 << 10))
         assertGrowthIsSmall(since: before, "after 500 MiB")
+
+        // A stream of 10 MiB in the seeded cut: pieces of a few bytes, now
+        // and then of a few kilobytes. The same bound.
+        let seeded = RecordingSink(keepsPictures: false)
+        let held = seeded.holdEnd(1)
+        let again = EngineRun([.send(ServerBytes.handshake(width: 4, height: 4)), .sendRepeated(piece, times: 40),
+                               .end(.closedByPeer)], chunking: .seeded(0x5eed), sink: seeded).connected()
+        let other = try XCTUnwrap(again.backend?.link)
+        XCTAssertTrue(held.waitUntilHeld())
+        XCTAssertTrue(again.wait { again.ofLink { $0.hasStoppedReading } == true })
+        XCTAssertGreaterThanOrEqual(other.bytesHeld.most, mark)
+        held.open()
+        XCTAssertTrue(again.waitForEnd(seconds: 120))
+        XCTAssertTrue(again.wait { seeded.endCount == 40 })
+        XCTAssertEqual(again.delegate.end, .some(nil))
+        XCTAssertLessThanOrEqual(other.bytesHeld.most, mark + (256 << 10))
     }
 
     @MainActor
@@ -439,6 +460,24 @@ final class EngineFrameTests: XCTestCase {
         XCTAssertTrue(run.wait { sink.endCount == updates })
         XCTAssertEqual(run.delegate.end, .some(nil))
         XCTAssertLessThanOrEqual(link.mostItemsWaiting, 163_841)
+
+        // A hundred thousand of them in the seeded cut. The same bounds;
+        // the link's own last item can come on top of row 25's count.
+        let fewer = 100_000
+        let seeded = RecordingSink(keepsPictures: false)
+        let held = seeded.holdEnd(1)
+        let again = EngineRun([.send(ServerBytes.handshake(width: 2, height: 2)),
+                               .send([UInt8](repeating: 0, count: 4 * fewer)), .end(.closedByPeer)],
+                              chunking: .seeded(0x5eed), sink: seeded).connected()
+        let other = try XCTUnwrap(again.backend?.link)
+        XCTAssertTrue(held.waitUntilHeld())
+        XCTAssertTrue(again.wait { again.ofLink { $0.hasStoppedReading } == true })
+        XCTAssertGreaterThanOrEqual(other.mostItemsWaiting, 32_768)
+        held.open()
+        XCTAssertTrue(again.waitForEnd(seconds: 120))
+        XCTAssertTrue(again.wait { seeded.endCount == fewer })
+        XCTAssertEqual(again.delegate.end, .some(nil))
+        XCTAssertLessThanOrEqual(other.mostItemsWaiting, 163_842)
     }
 
     // MARK: Order
