@@ -467,14 +467,13 @@ struct RemoteKeyBar: View {
         }
     }
 
-    /// Locks `modifier` from whatever state it is in: two taps from off; from
-    /// armed one more, or three when the first came too long ago to count as
-    /// a double tap (that one then lets go).
+    /// Locks `modifier` from whatever state it is in
+    /// (`VNCMonitorSession.lockModifier`), and plays the lock's haptic only
+    /// when it did: not while text is still being typed, for one.
     private func lock(_ modifier: RemoteModifier) {
-        for _ in 0..<3 where session.modifierStates[modifier] != .locked {
-            session.tapModifier(modifier)
+        if session.lockModifier(modifier) {
+            feedback.modifierLocked()
         }
-        feedback.modifierLocked()
     }
 }
 
