@@ -99,7 +99,8 @@ struct VNCMonitorScreen: View {
         // Locked modifiers and text that is still being typed outlive a move
         // of the focus from one thing that shows the modifiers to another
         // (the key bar, the drawn keyboard), and no other move.
-        focus.apply(next, keepingInput: session.modifiersAreShown && shown(with: next))
+        focus.apply(next, keepingInput: MonitorKeyFocus.keepsInput(
+            shownNow: session.modifiersAreShown, next: next, laptopPose: inPose, monitorInFront: inFront))
         // What came of it, not what was wanted.
         session.modifiersAreShown = shown(with: focus.current)
     }

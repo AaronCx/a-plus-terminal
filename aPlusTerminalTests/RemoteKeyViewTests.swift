@@ -375,21 +375,27 @@ final class RemoteKeyViewTests: XCTestCase {
                 }
             }
         }
+        // What each move keeps, by the rule the screen calls
+        // (`MonitorKeyFocus.keepsInput`): what showed the modifiers before
+        // the move, and the focus, pose and front after it.
         let bar = shows(.systemKeyboard, pose: false)
         let deck = shows(.hardwareKeys, pose: true)
         let bare = shows(.hardwareKeys, pose: false)
-        let moves: [(String, before: Bool, after: Bool, kept: Bool)] = [
-            ("a fold with the keyboard up", bar, deck, true),
-            ("an unfold that brings the keyboard back", deck, bar, true),
-            ("an unfold with no keyboard wanted", deck, bare, false),
-            ("a pill menu in the pose", deck, shows(.none, pose: true), true),
-            ("a pill menu in the Standard layout", bare, shows(.none, pose: false), false),
-            ("the keyboard put away by hand", bar, bare, false),
-            ("the keyboard brought up from the pill in the Standard layout, as in step 2", bare, bar, false),
-            ("the app going inactive in the pose", deck, shows(.none, pose: true, front: false), false),
+        let moves: [(String, shownNow: Bool, next: MonitorKeyFocus, pose: Bool, front: Bool, kept: Bool)] = [
+            ("a fold with the keyboard up", bar, .hardwareKeys, true, true, true),
+            ("an unfold that brings the keyboard back", deck, .systemKeyboard, false, true, true),
+            ("an unfold with no keyboard wanted", deck, .hardwareKeys, false, true, false),
+            ("a pill menu in the pose", deck, .none, true, true, true),
+            ("a pill menu in the Standard layout", bare, .none, false, true, false),
+            ("the keyboard put away by hand", bar, .hardwareKeys, false, true, false),
+            ("the keyboard brought up from the pill in the Standard layout, as in step 2", bare, .systemKeyboard,
+             false, true, false),
+            ("the app going inactive in the pose", deck, .none, true, false, false),
         ]
         for move in moves {
-            XCTAssertEqual(move.before && move.after, move.kept, move.0)
+            let kept = MonitorKeyFocus.keepsInput(shownNow: move.shownNow, next: move.next,
+                                                  laptopPose: move.pose, monitorInFront: move.front)
+            XCTAssertEqual(kept, move.kept, move.0)
         }
     }
 

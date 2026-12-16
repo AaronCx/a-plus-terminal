@@ -404,6 +404,15 @@ enum MonitorKeyFocus: Equatable, Sendable {
     static func showsModifiers(_ focus: MonitorKeyFocus, laptopPose: Bool, monitorInFront: Bool) -> Bool {
         focus == .systemKeyboard || (laptopPose && monitorInFront)
     }
+
+    /// Whether a move of the keys' focus to `next` keeps locked modifiers and
+    /// text that is still being typed: only a move from one thing that shows
+    /// the sticky modifiers to another. `shownNow`: something shows them
+    /// before the move (`VNCMonitorSession.modifiersAreShown`). `laptopPose`
+    /// and `monitorInFront` are as they are after it.
+    static func keepsInput(shownNow: Bool, next: MonitorKeyFocus, laptopPose: Bool, monitorInFront: Bool) -> Bool {
+        shownNow && showsModifiers(next, laptopPose: laptopPose, monitorInFront: monitorInFront)
+    }
 }
 
 /// The only code that moves first responder between the two key views, and
