@@ -15,7 +15,7 @@ XCBUILD_APPSTORE := xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTer
 # with no Xcode project: the package has to keep working outside this repo.
 PLUSREMOTE := Packages/PlusRemote
 
-.PHONY: generate build test build-appstore test-appstore check-appstore check-deps check-plusremote test-plusremote test-plusremote-ios test-meshyy-live test-scroll-oracle clean
+.PHONY: generate build test build-appstore test-appstore check-appstore check-deps check-plusremote test-plusremote test-plusremote-ios test-plusrfb-live bench-plusremote test-meshyy-live test-scroll-oracle clean
 
 generate:
 	xcodegen generate
@@ -49,15 +49,43 @@ check-plusremote:
 	./scripts/check-plusremote.sh
 
 # The package alone on macOS. Uses Xcode's toolchain through DEVELOPER_DIR
-# (exported above): the command line tools alone have no XCTest.
+# (exported above): the command line tools alone have no XCTest. The capture
+# tool is one file run as a script that nothing else compiles, so it is
+# type-checked here, in the package's language mode.
 test-plusremote:
-	cd $(PLUSREMOTE) && swift build && swift test
+	cd $(PLUSREMOTE) && swift build && swift test && xcrun swiftc -typecheck -swift-version 6 scripts/rfbcap.swift
 
 # The package alone for the iOS simulator. `swift test` cannot run on a
 # simulator; xcodebuild inside the package folder builds the package's own
 # scheme and runs all three test targets there.
 test-plusremote-ios:
 	cd $(PLUSREMOTE) && xcodebuild -scheme PlusRemote-Package -destination '$(DEST)' test
+
+# PlusRFB against our own TigerVNC test container (scripts/vnc-perf), by hand:
+# not part of `make test` and not in CI. Needs Docker. Two instances on
+# loopback, the second behind an emulated slow link; both are stopped however
+# the run ends. Names and ports can be given on the command line, for a Mac
+# where those are taken.
+PLUSRFB_LIVE_PORT ?= 5975
+PLUSRFB_LIVE_LINK_PORT ?= 5976
+PLUSRFB_LIVE_NAME ?= aplus-vnc-plusrfb
+PLUSRFB_LIVE_LINK_NAME ?= aplus-vnc-plusrfb-link
+SERVE := $(CURDIR)/scripts/vnc-perf/serve.sh
+
+test-plusrfb-live:
+	@trap '$(SERVE) stop --name $(PLUSRFB_LIVE_NAME); $(SERVE) stop --name $(PLUSRFB_LIVE_LINK_NAME)' EXIT; \
+	  $(SERVE) start --geometry 800x600 --port $(PLUSRFB_LIVE_PORT) --name $(PLUSRFB_LIVE_NAME) && \
+	  $(SERVE) start --geometry 800x600 --port $(PLUSRFB_LIVE_LINK_PORT) --name $(PLUSRFB_LIVE_LINK_NAME) \
+	    --netem 'delay 40ms rate 20mbit' && \
+	  cd $(PLUSREMOTE) && \
+	  PLUSRFB_LIVE_SERVER=127.0.0.1:$(PLUSRFB_LIVE_PORT) PLUSRFB_LIVE_SERVER_LINK=127.0.0.1:$(PLUSRFB_LIVE_LINK_PORT) \
+	    swift test --filter LiveServerTests
+
+# The decoders' benchmarks, optimised, at 1920x1080 and 5120x2880, with their
+# limits held. By hand, before a pull request that touches a decoder;
+# Packages/PlusRemote/docs/benchmarks.md holds the last table.
+bench-plusremote:
+	cd $(PLUSREMOTE) && PLUSRFB_BENCH=1 swift test -c release -Xswiftc -enable-testing --filter DecoderBenchmarks
 
 # Live meshyy tests against a real local meshyyd.
 #
