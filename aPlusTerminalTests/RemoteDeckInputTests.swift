@@ -658,11 +658,18 @@ final class RemoteDeckInputTests: XCTestCase {
     /// each round nothing is down, nothing went down or came up twice, and
     /// nothing repeats; after an unfold with no keyboard no modifier is on;
     /// and along the way every modifier and letter the deck shows as held is
-    /// down on the host. A failing round prints its last steps.
+    /// down on the host. That is compared after every step of every round,
+    /// as the hands move (a modifier once its finger has been there for the
+    /// hold threshold), together with the other way round for letters: every
+    /// letter down on the host is drawn as pressed or held on the hardware
+    /// keyboard. And in one round of four, once more after 0.31 seconds more
+    /// in which every modifier still waiting becomes a hold. A failing round
+    /// prints its last steps.
     func testI22FiveHundredRoundsOfRandomHands() async {
         var generator = DeckBench.SplitMix(state: 20_261_213)
         var events = 0
         var compared = 0
+        var everyStep = 0
         var failures = 0
         for round in 0..<500 {
             let deck = DeckBench(pc: round % 2 == 1, topRow: round % 3 == 0 ? .function : .shortcuts)
@@ -670,6 +677,15 @@ final class RemoteDeckInputTests: XCTestCase {
             for _ in 0..<60 {
                 fingers.step(&generator, round: round)
                 deck.run(.random(in: 0...0.12, using: &generator))
+                if deck.session.pendingTextCount == 0 {
+                    everyStep += 1
+                    let wrong = fingers.shownAgainstHost()
+                    if !wrong.isEmpty {
+                        failures += 1
+                        XCTFail("round \(round): what the deck shows and what the host has down differ: \(wrong)\n"
+                            + fingers.steps.suffix(10).joined(separator: "\n"))
+                    }
+                }
                 if round % 4 == 0 {
                     // Once a hold is a hold, what the deck shows as held is down.
                     deck.run(0.31)
@@ -692,7 +708,9 @@ final class RemoteDeckInputTests: XCTestCase {
             if failures > 3 { break }
         }
         XCTAssertGreaterThan(compared, 1_000, "the comparisons ran")
-        print("I22: 500 rounds, \(events) events, \(compared) comparisons of what the deck shows as held")
+        XCTAssertGreaterThan(everyStep, 20_000, "the comparisons at every step ran")
+        print("I22: 500 rounds, \(events) events, \(everyStep) comparisons at every step "
+            + "and \(compared) after a hold of what the deck shows as held")
     }
 
     // MARK: Everything let go of with the deck live
@@ -796,13 +814,20 @@ private struct RandomHand {
     private var down: [Int] = []
     private var dragging = false
     private var hardware: Set<Int> = []
+    /// Each finger that is down: the cap it landed on, when, and the
+    /// session's count of releases then. A finger that landed before the
+    /// session let go of everything is nobody's (`RemoteDeckInput.model`).
+    private var landings: [Int: (key: Int, at: TimeInterval, releases: Int)] = [:]
 
     init(deck: DeckBench) {
         self.deck = deck
     }
 
     private mutating func takeFinger(_ generator: inout DeckBench.SplitMix) -> Int? {
-        down.isEmpty ? nil : down.remove(at: Int.random(in: 0..<down.count, using: &generator))
+        guard !down.isEmpty else { return nil }
+        let finger = down.remove(at: Int.random(in: 0..<down.count, using: &generator))
+        landings[finger] = nil
+        return finger
     }
 
     mutating func step(_ generator: inout DeckBench.SplitMix, round: Int) {
@@ -814,8 +839,12 @@ private struct RandomHand {
             let y = CGFloat.random(in: 0..<300, using: &generator)
             guard !down.contains(finger) else { return }
             down = (down + [finger]).sorted()
-            let key = DeckBench.duo.key(at: CGPoint(x: x, y: y), in: deck.input.places).map { deck.input.keys[$0].label }
+            let index = DeckBench.duo.key(at: CGPoint(x: x, y: y), in: deck.input.places)
+            let key = index.map { deck.input.keys[$0].label }
             deck.input.landed([(touch: finger, point: CGPoint(x: x, y: y))])
+            if let index {
+                landings[finger] = (index, deck.clock.now, session.drawnKeyReleases)
+            }
             steps.append("\(finger) lands on \(key ?? "no key")")
         case 7..<13:
             if let finger = takeFinger(&generator) {
@@ -885,6 +914,7 @@ private struct RandomHand {
             let comesBack = Bool.random(using: &generator)
             deck.unfold(keyboardComesBack: comesBack)
             down = []
+            landings = [:]
             dragging = false
             deck.run(0.3)
             if !comesBack, hardware.isEmpty, !session.modifierStates.isEmpty {
@@ -897,6 +927,57 @@ private struct RandomHand {
             deck.run(.random(in: 0...0.6, using: &generator))
             steps.append("a pause")
         }
+    }
+
+    /// What the deck draws as pressed against what the host has down, as
+    /// the hands are now, with no text being typed. Every letter drawn as
+    /// pressed is down, and every modifier drawn as pressed once a finger
+    /// that is still its own has been on it for the hold threshold (before
+    /// that its down may wait); fn sends nothing. The other way round, for
+    /// letters: every letter down on the host is drawn as pressed, or is the
+    /// A of the hardware keyboard. A modifier can be down for owners the
+    /// deck does not draw as pressed (a lock, an armed modifier that a held
+    /// key or a click is using, a hardware key), so that way is the end of
+    /// round's to check. The names that differ.
+    func shownAgainstHost() -> [String] {
+        let onHost = DeckBench.downAfter(deck.all).down
+        let caps = Array(MonitorDeckCaps.rows(pc: deck.input.model?.pc ?? false, functionPage: false).joined())
+        let now = deck.clock.now
+        let releases = deck.session.drawnKeyReleases
+        var wrong: [String] = []
+        var letters: Set<UInt32> = hardware.contains(0x04) ? [0x61] : []
+        for (index, key) in deck.input.keys.enumerated() where deck.input.look(of: index).pressed {
+            let name = DeckBench.name(of: key)
+            switch key.action {
+            case .modifier(let usage, _):
+                let held = landings.values.contains {
+                    $0.key == index && $0.releases == releases && now - $0.at >= RemoteDrawnModifiers.holdThreshold + 1e-6
+                }
+                guard held, usage != RemoteKeyPress.functionKeyUsage,
+                      let cap = caps.first(where: { $0.id == "key.\(name)" }) else { continue }
+                if !cap.sends.allSatisfy(onHost.contains) { wrong.append("\(name) is drawn as held and is up") }
+            case .key(let usage) where (0x04...0x1D).contains(usage):
+                let small = UInt32(0x61 + usage - 4)
+                letters.insert(small)
+                if !onHost.contains(small), !onHost.contains(small - 0x20) {
+                    wrong.append("\(name) is drawn as pressed and is up")
+                }
+            default:
+                continue
+            }
+        }
+        for keysym in onHost.sorted() {
+            let small: UInt32
+            switch keysym {
+            case 0x61...0x7A: small = keysym
+            case 0x41...0x5A: small = keysym + 0x20
+            default: continue
+            }
+            if !letters.contains(small) {
+                wrong.append("\(String(UnicodeScalar(UInt8(small)))) is down and drawn as up")
+            }
+        }
+        return wrong
     }
 
     /// What was sent goes behind the step that sent it.
