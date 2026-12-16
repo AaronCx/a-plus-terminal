@@ -243,12 +243,18 @@ struct FuzzSession {
     /// The framebuffer as it is at this point of the stream.
     private var screen: (width: Int, height: Int)
     private let compression: ZRLEStream.Mode
+    /// One rectangle in this many is a DesktopSize, when `others` is set.
+    private let sizeChangeOdds: Int
 
     /// - Parameter encodings: what the rectangles are drawn from. With
     ///   `others`, the messages that bring no rectangles are mixed in, and
     ///   the pseudo-rectangles.
-    init(format: ReferenceDecoder.Format, encodings: [Int32], others: Bool, using generator: inout SplitMix64) {
+    /// - Parameter sizeChangeOdds: with `others`, one rectangle in this many
+    ///   changes the size.
+    init(format: ReferenceDecoder.Format, encodings: [Int32], others: Bool, sizeChangeOdds: Int = 8,
+         using generator: inout SplitMix64) {
         self.format = format
+        self.sizeChangeOdds = max(1, sizeChangeOdds)
         (width, height) = Self.size(using: &generator)
         screen = (width, height)
         compression = generator.below(3) == 0 ? .stored : .deflate(level: Int32(1 + generator.below(9)))
@@ -323,7 +329,16 @@ struct FuzzSession {
     }
 
     private mutating func addUpdate(_ encodings: [Int32], others: Bool, using generator: inout SplitMix64) {
-        let count = others ? generator.below(5) : 1 + generator.below(3)
+        var chosen: [Int32] = []
+        for _ in 0..<(others ? generator.below(5) : 1 + generator.below(3)) {
+            var encoding = encodings[generator.below(encodings.count)]
+            if others, generator.below(sizeChangeOdds) == 0 { encoding = RFBNumbers.PseudoEncoding.desktopSize }
+            // Now and then a run of changes of size, as a host that changes
+            // it again and again sends them (rfb.md 8.2; 19, row 32).
+            let run = encoding == RFBNumbers.PseudoEncoding.desktopSize && generator.below(4) == 0 ? 2 + generator.below(7) : 1
+            chosen += Array(repeating: encoding, count: run)
+        }
+        let count = chosen.count
         var header = FuzzStream()
         header.control(0)
         header.append([0])
@@ -332,9 +347,7 @@ struct FuzzSession {
         let announced = endsEarly ? [65_535, count + 1 + generator.below(9)][generator.below(2)] : count
         header.number(announced, size: 2, bound: count)
         parts.append(.bytes(header))
-        for _ in 0..<count {
-            var encoding = encodings[generator.below(encodings.count)]
-            if others, generator.below(8) == 0 { encoding = RFBNumbers.PseudoEncoding.desktopSize }
+        for encoding in chosen {
             addRectangle(encoding, using: &generator)
         }
         if endsEarly {

@@ -6,6 +6,13 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB` fuzz tests: the target that runs the whole client also checks
+  what the client writes in answer (its two opening messages, then update
+  requests only, and no more of them than two and one for each update
+  header) and is given many more changes of size, now and then several in a
+  row. A new target, `framer-standard`, frames updates at the real limits of
+  `docs/protocol/rfb.md` 19: sizes up to 16,384 and 40,000,000 pixels and
+  places at their edges, in rectangles that carry next to no data.
 - `PlusRFB`: a host that changes the size of the screen again and again
   costs the client one request and one surface. The request for everything
   that follows a change of size (`docs/protocol/rfb.md` 8.2) is now the next
