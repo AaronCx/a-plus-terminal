@@ -458,3 +458,339 @@ final class RemoteKeyboardSessionTests: XCTestCase {
         XCTAssertTrue(session.sentInputJustNow)
     }
 }
+
+// MARK: - The drawn keyboard's keys, and what nothing shows any more
+
+/// The session's half of the laptop pose's drawn keyboard: modifier keys
+/// that wait to be a hold or a tap, every way of letting go of them, and
+/// `modifiersAreShown`. The fingers are the calls the drawn keyboard's input
+/// makes. Group S of step 3.
+extension RemoteKeyboardSessionTests {
+    private func drawnModifier(of usage: Int) -> RemoteModifier? {
+        switch usage {
+        case 0xE0, 0xE4: return .control
+        case 0xE1, 0xE5: return .shift
+        case 0xE2, 0xE6: return .option
+        case 0xE3, 0xE7: return .command
+        case RemoteKeyPress.functionKeyUsage: return .function
+        default: return nil
+        }
+    }
+
+    /// A finger lands on a drawn key.
+    private func drawnDown(_ usage: Int, on session: VNCMonitorSession) {
+        let press = RemoteKeyPress(source: .drawn, usage: usage)
+        if let modifier = drawnModifier(of: usage) {
+            session.modifierKeyDown(press, modifier)
+        } else {
+            session.keyDown(press)
+        }
+    }
+
+    /// It lifts, or the system takes it (`cancelled`).
+    private func drawnUp(_ usage: Int, cancelled: Bool = false, on session: VNCMonitorSession) {
+        let id = RemoteKeyPress.ID(source: .drawn, usage: usage)
+        if drawnModifier(of: usage) != nil {
+            session.modifierKeyUp(id, cancelled: cancelled)
+        } else {
+            session.keyUp(id)
+        }
+    }
+
+    /// A short tap: 50 ms on the glass.
+    private func drawnTap(_ usage: Int, on session: VNCMonitorSession) {
+        drawnDown(usage, on: session)
+        clock.now += 0.05
+        drawnUp(usage, on: session)
+    }
+
+    /// Time passes as the session's own wake-ups would let it, in small steps.
+    private func pass(_ seconds: TimeInterval, on session: VNCMonitorSession) {
+        let end = clock.now + seconds
+        while clock.now + 0.01 < end {
+            clock.now += 0.01
+            session.advanceKeyboard()
+        }
+        clock.now = end
+        session.advanceKeyboard()
+    }
+
+    private func count(_ word: String, in line: String) -> Int {
+        line.split(separator: " ").filter { $0 == word }.count
+    }
+
+    /// S1. Control off with a drawn modifier that waits and one that is down:
+    /// only what was sent comes up, the one that waited is never sent, and
+    /// the fingers' own lifts send and arm nothing.
+    func testControlOffWithADrawnModifierThatWaitsAndOneThatIsDown() {
+        let session = makeConnectedSession()
+        drawnDown(0xE0, on: session)
+        pass(0.35, on: session)
+        XCTAssertEqual(factory.latest.take(), "Control_L↓")
+        drawnDown(0xE2, on: session)
+        let releases = session.drawnKeyReleases
+        session.setControlEnabled(false)
+        XCTAssertEqual(factory.latest.take(), "Control_L↑", "only what was sent")
+        XCTAssertGreaterThan(session.drawnKeyReleases, releases, "the drawn keyboard is told")
+        pass(1, on: session)
+        drawnUp(0xE0, on: session)
+        drawnUp(0xE2, on: session)
+        drawnTap(0x04, on: session)
+        XCTAssertEqual(factory.latest.take(), "", "and nothing more")
+        XCTAssertEqual(session.modifierStates, [:], "nothing armed")
+        session.setControlEnabled(true)
+        drawnTap(0x04, on: session)
+        XCTAssertEqual(factory.latest.take(), "a↓ a↑", "no Option from before")
+    }
+
+    /// S2. The connection drops and comes back under fingers, with a drawn
+    /// modifier that waits and one that is down: the new connection hears
+    /// nothing of the old fingers, and keys work.
+    func testADropAndItsReconnectUnderADrawnModifierThatWaitsAndOneThatIsDown() {
+        let session = makeConnectedSession()
+        drawnDown(0xE0, on: session)
+        pass(0.35, on: session)
+        drawnDown(0xE2, on: session)
+        XCTAssertEqual(factory.latest.take(), "Control_L↓")
+        let old = factory.latest
+        old.emit(.disconnected(RemoteBackendError(.connection, message: "gone")))
+        XCTAssertEqual(old.text, "", "there is nobody to send a release to")
+        XCTAssertEqual(factory.created.count, 2, "the quiet retry")
+        pass(1, on: session)
+        factory.latest.comeUp()
+        pass(1, on: session)
+        drawnUp(0xE0, on: session)
+        drawnUp(0xE2, on: session)
+        XCTAssertEqual(factory.latest.take(), "", "a new connection hears nothing of the old fingers")
+        XCTAssertEqual(session.modifierStates, [:])
+        drawnTap(0x05, on: session)
+        XCTAssertEqual(factory.latest.take(), "b↓ b↑", "and keys work")
+    }
+
+    /// The fold's two releases: what a touch holds on the drawn keyboard and
+    /// the trackpad, with ⇧ and A held, fn held, a button down, and ⌥ that
+    /// still waits.
+    private func holdWithFingers(on session: VNCMonitorSession) {
+        drawnDown(0xE1, on: session)
+        clock.now += 0.1
+        drawnDown(0x04, on: session)
+        pass(0.45, on: session)
+        drawnDown(RemoteKeyPress.functionKeyUsage, on: session)
+        pass(0.35, on: session)
+        session.sendPointer(.leftDown, at: CGPoint(x: 10, y: 10), from: .deckTrackpad)
+        drawnDown(0xE2, on: session)
+        XCTAssertTrue(factory.latest.take().hasPrefix("Shift_L↓ A↓"))
+    }
+
+    /// What the drawn keyboard sends when it leaves its window with those
+    /// fingers on it: the ups of its keys, the modifiers' as cancelled.
+    private func deckLetsGo(on session: VNCMonitorSession) {
+        drawnUp(0x04, on: session)
+        drawnUp(0xE1, cancelled: true, on: session)
+        drawnUp(RemoteKeyPress.functionKeyUsage, cancelled: true, on: session)
+        drawnUp(0xE2, cancelled: true, on: session)
+    }
+
+    /// S3. A fold: `releaseTouchInput()` first, then the drawn keyboard's own
+    /// release. The first sends the ups, the second finds nothing down, and
+    /// the ⌥ that waited is never sent.
+    func testAFoldsReleaseFirstThenTheDrawnKeyboards() {
+        let session = makeConnectedSession()
+        holdWithFingers(on: session)
+        session.releaseTouchInput()
+        XCTAssertEqual(factory.latest.take(), "P[]@10,10 A↑ Shift_L↑",
+                       "the button, the key, the modifier; the Option that waited was never sent")
+        // SwiftUI takes the drawn keyboard out of its window a moment later.
+        pass(0.5, on: session)
+        XCTAssertEqual(factory.latest.take(), "", "the Option that waited is not sent later either")
+        deckLetsGo(on: session)
+        session.sendPointer(.leftUp, at: CGPoint(x: 10, y: 10), from: .deckTrackpad)
+        pass(2, on: session)
+        XCTAssertEqual(factory.latest.keys, [], "the other release finds nothing, and nothing repeats")
+        XCTAssertEqual(session.modifierStates, [:], "nothing armed")
+        drawnTap(0x04, on: session)
+        XCTAssertEqual(factory.latest.take(), "P[]@10,10 a↓ a↑", "no fn, no Shift, no Option any more")
+    }
+
+    /// S4. The same, the drawn keyboard first: it sends the ups, and
+    /// `releaseTouchInput()` finds only the button.
+    func testAFoldsReleaseAfterTheDrawnKeyboards() {
+        let session = makeConnectedSession()
+        holdWithFingers(on: session)
+        deckLetsGo(on: session)
+        XCTAssertEqual(factory.latest.take(), "A↑ Shift_L↑", "keys before modifiers")
+        session.releaseTouchInput()
+        XCTAssertEqual(factory.latest.take(), "P[]@10,10", "the button, and no key a second time")
+        pass(2, on: session)
+        XCTAssertEqual(factory.latest.take(), "", "nothing repeats")
+        XCTAssertEqual(session.modifierStates, [:], "nothing armed")
+    }
+
+    /// S5. A fold leaves a locked modifier, text that is being typed and a
+    /// hardware key alone.
+    func testAFoldLeavesALockTextAndAHardwareKeyAlone() {
+        let session = makeConnectedSession()
+        drawnTap(0xE1, on: session)
+        clock.now += 0.1
+        drawnTap(0xE1, on: session)
+        XCTAssertEqual(session.modifierStates, [.shift: .locked])
+        session.keyDown(hardwareKey(0x50))
+        _ = session.typeText(String(repeating: "x", count: 40))
+        _ = factory.latest.take()
+        let pending = session.pendingTextCount
+        XCTAssertGreaterThan(pending, 0)
+
+        session.releaseTouchInput()
+        XCTAssertEqual(factory.latest.take(), "", "nothing to let go of")
+        XCTAssertEqual(session.modifierStates, [.shift: .locked], "the lock stays")
+        XCTAssertEqual(session.pendingTextCount, pending, "the text goes on")
+        pass(1, on: session)
+        XCTAssertEqual(session.pendingTextCount, 0)
+        _ = factory.latest.take()
+        session.keyUp(hardwareKeyID(0x50))
+        XCTAssertEqual(factory.latest.take(), "Left↑", "the hardware key was still down")
+    }
+
+    /// S6. "⌘ sends Ctrl" is switched while a drawn ⌘ is held: it comes up as
+    /// what it went down as, once; the next ⌘ is Control.
+    func testCommandSendsCtrlSwitchedUnderAHeldDrawnCommand() {
+        let session = makeConnectedSession()
+        drawnDown(0xE3, on: session)
+        pass(0.35, on: session)
+        XCTAssertEqual(factory.latest.take(), "Super_L↓")
+        var saved = session.server
+        saved.vncCommandSendsControl = true
+        session.adoptInputSettings(from: saved)
+        XCTAssertEqual(factory.latest.take(), "Super_L↑", "up as what went down")
+        drawnUp(0xE3, on: session)
+        XCTAssertEqual(factory.latest.take(), "", "once")
+        drawnDown(0xE3, on: session)
+        pass(0.35, on: session)
+        drawnUp(0xE3, on: session)
+        XCTAssertEqual(factory.latest.take(), "Control_L↓ Control_L↑", "now Control")
+    }
+
+    /// S7. The session sleeps until the earlier of the keyboard's deadline
+    /// and a waiting drawn modifier's.
+    func testTheWakeUpIsTheEarlierOfTheTwoDeadlines() async {
+        let session = makeConnectedSession()
+        func sleepsFor(_ seconds: TimeInterval) -> Bool {
+            clock.sleeping.count == 1 && abs((clock.sleeping.first ?? -1) - seconds) < 1e-6
+        }
+        session.keyDown(RemoteKeyPress(source: .drawn, usage: 0x4F))
+        await settle { sleepsFor(0.4) }
+        XCTAssertTrue(sleepsFor(0.4), "the repeat at 0.4: \(clock.sleeping)")
+
+        clock.now = 0.2
+        session.modifierKeyDown(RemoteKeyPress(source: .drawn, usage: 0xE2), .option)
+        await settle { sleepsFor(0.2) }
+        XCTAssertTrue(sleepsFor(0.2), "the repeat at 0.4 comes before the hold at 0.5: \(clock.sleeping)")
+
+        session.keyUp(RemoteKeyPress.ID(source: .drawn, usage: 0x4F))
+        await settle { sleepsFor(0.3) }
+        XCTAssertTrue(sleepsFor(0.3), "now the hold at 0.5: \(clock.sleeping)")
+
+        clock.now = 0.5
+        clock.releaseSleeps()
+        await settle { self.factory.latest.text.hasSuffix("Alt_L↓") }
+        XCTAssertEqual(factory.latest.take(), "Right↓ Right↑ Alt_L↓", "the wake-up brought it down")
+        await settle { self.clock.sleeping.isEmpty }
+        XCTAssertEqual(clock.sleeping, [], "nothing more to wake for")
+        session.modifierKeyUp(RemoteKeyPress.ID(source: .drawn, usage: 0xE2))
+        XCTAssertEqual(factory.latest.take(), "Alt_L↑")
+    }
+
+    /// S8. A lock that is on when nothing shows it any more:
+    /// `modifiersAreShown = false` sends ⌘'s up at once and nothing else. A
+    /// hardware key that is held stays down. Text that is being typed
+    /// arrives whole, with no ⌘ in or after it.
+    func testALockThatNothingShowsAnyMoreComesUpAndNothingElse() {
+        let session = makeConnectedSession()
+        drawnTap(0xE3, on: session)
+        clock.now += 0.1
+        drawnTap(0xE3, on: session)
+        session.keyDown(hardwareKey(0x50))
+        XCTAssertEqual(factory.latest.take(), "Super_L↓ Left↓", "locked, and a hardware arrow held")
+        session.modifiersAreShown = false
+        XCTAssertEqual(factory.latest.take(), "Super_L↑", "up at once, and nothing else")
+        XCTAssertEqual(session.modifierStates, [:])
+        pass(0.5, on: session)
+        _ = factory.latest.take()
+        session.keyUp(hardwareKeyID(0x50))
+        XCTAssertEqual(factory.latest.take(), "Left↑", "the hardware key stayed down until it came up")
+
+        let typing = makeConnectedSession()
+        drawnTap(0xE3, on: typing)
+        clock.now += 0.1
+        drawnTap(0xE3, on: typing)
+        _ = typing.typeText(String(repeating: "x", count: 400))
+        typing.modifiersAreShown = false
+        XCTAssertEqual(typing.modifierStates, [:], "off at once")
+        pass(2, on: typing)
+        let line = factory.latest.take()
+        XCTAssertEqual(count("x↓", in: line), 400, "the whole text")
+        XCTAssertTrue(line.hasPrefix("Super_L↓ Super_L↑ x↓"), "taken up for the text")
+        XCTAssertFalse(line.dropFirst("Super_L↓ Super_L↑".count).contains("Super"), "and not down again after it")
+    }
+
+    /// S9. A lock that still waits behind text when nothing shows it any
+    /// more: ⌘ tapped once, and twice, behind 400 characters. All 400 arrive,
+    /// ⌘ never does, and the next click is a plain click. With something to
+    /// show it (the keyboard comes back) the lock arrives after the text.
+    func testATapThatWaitsBehindTextWhenNothingShowsItIsForgotten() {
+        for taps in [1, 2] {
+            let session = makeConnectedSession()
+            _ = session.typeText(String(repeating: "x", count: 400))
+            for _ in 0..<taps {
+                drawnTap(0xE3, on: session)
+                clock.now += 0.1
+            }
+            XCTAssertEqual(session.modifierStates, [:], "\(taps): the taps wait")
+            XCTAssertGreaterThan(session.pendingTextCount, 0, "behind the text")
+            session.modifiersAreShown = false
+            pass(2, on: session)
+            let line = factory.latest.take()
+            XCTAssertEqual(count("x↓", in: line), 400, "\(taps): the whole text")
+            XCTAssertFalse(line.contains("Super"), "\(taps): Command never reached the host")
+            XCTAssertEqual(session.modifierStates, [:])
+            session.sendTap(at: CGPoint(x: 9, y: 9))
+            session.keyDown(hardwareKey(0x14, "q", "q"))
+            session.keyUp(hardwareKeyID(0x14))
+            XCTAssertEqual(factory.latest.take(), "P[]@9,9 P[L]@9,9 P[]@9,9 q↓ q↑", "a click is a click and q is q")
+        }
+
+        let shown = makeConnectedSession()
+        _ = shown.typeText(String(repeating: "x", count: 400))
+        drawnTap(0xE3, on: shown)
+        clock.now += 0.1
+        drawnTap(0xE3, on: shown)
+        pass(2, on: shown)
+        let line = factory.latest.take()
+        XCTAssertEqual(count("x↓", in: line), 400)
+        XCTAssertTrue(line.hasSuffix("x↑ Super_L↓"), "then the lock")
+        XCTAssertEqual(shown.modifierStates, [.command: .locked], "for the bar or the drawn keyboard to show")
+    }
+
+    /// S10. While nothing shows the sticky modifiers a tap arms nothing, the
+    /// key bar's or a drawn one; as soon as something does, it does. An armed
+    /// ⌘ that a hardware key is using goes off with that key.
+    func testWhileNothingShowsThemATapArmsNothing() {
+        let session = makeConnectedSession()
+        session.modifiersAreShown = false
+        session.tapModifier(.command)
+        drawnTap(0xE3, on: session)
+        XCTAssertEqual(session.modifierStates, [:], "nothing shows it")
+        session.modifiersAreShown = true
+        clock.now += 1
+        drawnTap(0xE3, on: session)
+        XCTAssertEqual(session.modifierStates, [.command: .armed], "something shows it")
+
+        session.keyDown(hardwareKey(0x06, "c", "c"))
+        XCTAssertEqual(factory.latest.take(), "Super_L↓ c↓")
+        session.modifiersAreShown = false
+        XCTAssertEqual(factory.latest.take(), "", "a key is using it: both stay down")
+        session.keyUp(hardwareKeyID(0x06))
+        XCTAssertEqual(factory.latest.take(), "c↑ Super_L↑", "and come up together")
+        XCTAssertEqual(session.modifierStates, [:])
+    }
+}

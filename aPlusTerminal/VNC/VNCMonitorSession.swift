@@ -43,6 +43,14 @@ enum VNCPointerAction: Equatable {
     case scroll(VNCScrollDirection)
 }
 
+/// Where a pointer action came from.
+enum VNCPointerSurface: Sendable {
+    /// The remote picture itself: the canvas's gestures, in either mode.
+    case canvas
+    /// The trackpad below the fold, in the iPhone Duo's laptop pose.
+    case deckTrackpad
+}
+
 /// Which way a wheel step turns, as the host's wheel buttons name it: `.up`
 /// (X button 4) shows what is above, `.down` (5) what is below, `.left` (6)
 /// what is to the left and `.right` (7) what is to the right.
@@ -215,6 +223,10 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// injected position, or server-reported when the host sends PointerPos.
     /// Nil until either source produces one (overlay hidden).
     private(set) var cursorPosition: CGPoint?
+    /// The pointer was last moved from the trackpad below the fold, and not
+    /// by a touch on the remote picture: the canvas then follows it in Touch
+    /// mode too (`VNCPointerFollow`).
+    private(set) var pointerMovedByTrackpad = false
     /// The pointer buttons this connection's host has down. Today that is
     /// the left button during a drag (the canvas's or the trackpad's) and
     /// nothing else: a right click is a press and a release in one, and the
@@ -233,18 +245,27 @@ final class VNCMonitorSession: Identifiable, Hashable {
 
     /// Clamp + forward a pointer action; remembers the position so the
     /// cursor overlay tracks the finger.
-    func sendPointer(_ action: VNCPointerAction, at point: CGPoint) {
+    func sendPointer(_ action: VNCPointerAction, at point: CGPoint, from surface: VNCPointerSurface = .canvas) {
         guard controlEnabled, state == .connected, let connection,
               framebufferSize.width > 0 else { return }
         let clamped = CGPoint(
             x: min(max(point.x, 0), framebufferSize.width - 1),
             y: min(max(point.y, 0), framebufferSize.height - 1)
         )
+        // Before the position: whoever sees the new position sees whose it is.
+        if pointerMovedByTrackpad != (surface == .deckTrackpad) {
+            pointerMovedByTrackpad = surface == .deckTrackpad
+        }
         cursorPosition = clamped
         inputPriorityUntil = Date().addingTimeInterval(0.5)
         // The backend is told the whole button state with every event.
         let before = heldButtons
         let presses = action == .leftDown || action == .rightClick
+        // A drawn modifier that a finger is on goes down before a click or a
+        // wheel step made under it. A move alone does not bring it down.
+        if action != .move, action != .leftUp {
+            commitDrawnModifiers()
+        }
         // A modifier armed on the key bar goes down before the press it is
         // for...
         if before.isEmpty, presses {
@@ -285,12 +306,33 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// When a key, a button or a wheel step was last handed to this
     /// connection. Nil: never.
     @ObservationIgnored private var lastSentAt: TimeInterval?
+    /// The drawn modifier keys that have a finger on them and whose down has
+    /// not been sent yet: nobody knows yet whether the finger taps the key or
+    /// holds it.
+    @ObservationIgnored private var drawnModifiers = RemoteDrawnModifiers()
+    /// Counts the times everything a finger held was let go of here. The
+    /// drawn keyboard's fingers are nobody's then (`RemoteDeckInput.Model`):
+    /// it must not show a key as held that the host no longer has.
+    private(set) var drawnKeyReleases = 0
+    /// Something on screen shows the sticky modifiers and can let go of them:
+    /// the key bar, or the drawn keyboard. The screen says so whenever that
+    /// may have changed (`MonitorKeyFocus.showsModifiers`). While nothing
+    /// does, none is on, and a tap turns none on: a modifier that stayed
+    /// locked with nothing on screen to unlock it would be a trap. Text that
+    /// is being typed goes on.
+    @ObservationIgnored var modifiersAreShown = true {
+        didSet {
+            guard oldValue, !modifiersAreShown else { return }
+            drive { $0.releaseStickyModifiers(at: $1) }
+        }
+    }
 
-    /// The key bar's modifiers that are armed or locked. A modifier that is
-    /// off has no entry.
+    /// The modifiers that are armed or locked, on the key bar or on the drawn
+    /// keyboard. A modifier that is off has no entry.
     private(set) var modifierStates: [RemoteModifier: RemoteModifierState] = [:]
-    /// Caps Lock as the hardware keyboard last reported it. It is never sent
-    /// to the host: letters are sent as capitals.
+    /// Caps Lock as the hardware keyboard last reported it, or as the drawn
+    /// key left it. It is never sent to the host: letters are sent as
+    /// capitals.
     private(set) var capsLockOn = false
     /// Characters accepted by `typeText` and not typed yet.
     private(set) var pendingTextCount = 0
@@ -354,7 +396,9 @@ final class VNCMonitorSession: Identifiable, Hashable {
     private func scheduleWake() {
         wakeTask?.cancel()
         wakeTask = nil
-        guard let deadline = keyboard.nextDeadline else { return }
+        guard let deadline = [keyboard.nextDeadline, drawnModifiers.nextDeadline].compactMap({ $0 }).min() else {
+            return
+        }
         let delay = max(0, deadline - inputClock.now())
         let sleep = inputClock.sleep
         wakeTask = Task { @MainActor [weak self] in
@@ -363,9 +407,11 @@ final class VNCMonitorSession: Identifiable, Hashable {
         }
     }
 
-    /// The wake-up: lets the keyboard's time pass (a repeat of a held key,
-    /// the next slice of text). Tests call it with a clock they moved.
+    /// The wake-up: lets the keyboard's time pass (a drawn modifier held long
+    /// enough, a repeat of a held key, the next slice of text). Tests call it
+    /// with a clock they moved.
     func advanceKeyboard() {
+        commitDrawnModifiers(somethingFollows: false)
         drive { $0.advance(to: $1) }
     }
 
@@ -395,6 +441,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// and released at once.
     func tapKey(_ key: RemoteKey) {
         guard acceptsInput else { return }
+        commitDrawnModifiers()
         drive { $0.tap(key, at: $1) }
     }
 
@@ -402,18 +449,61 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// app draws. It stays down, and repeats, until `keyUp` with its id.
     func keyDown(_ press: RemoteKeyPress) {
         guard acceptsInput else { return }
+        commitDrawnModifiers()
+        drawnModifiers.keyWentDown(press.id, sticky: Set(modifierStates.keys), at: inputClock.now())
         drive { $0.keyDown(press, at: $1) }
     }
 
     /// A physical key came up, or its press was cancelled. Never gated: an
     /// up for a key that is not down sends nothing.
     func keyUp(_ id: RemoteKeyPress.ID) {
+        drawnModifiers.keyCameUp(id, at: inputClock.now())
         drive { $0.keyUp(id, at: $1) }
     }
 
-    /// A tap on a modifier of the key bar: off, armed, locked, off.
-    func tapModifier(_ modifier: RemoteModifier) {
+    /// A finger landed on a modifier key the app draws. Such a key is two
+    /// things: a real key that is down on the host while a finger holds it,
+    /// and a sticky modifier when it is only tapped, as on the key bar.
+    /// Nothing is sent yet (`RemoteDrawnModifiers` has the rule).
+    func modifierKeyDown(_ press: RemoteKeyPress, _ modifier: RemoteModifier) {
         guard acceptsInput else { return }
+        drawnModifiers.down(press, modifier, isOn: modifierStates[modifier] != nil, at: inputClock.now())
+        scheduleWake()
+    }
+
+    /// The finger lifted, or the system took its touch (`cancelled`). Never
+    /// gated, like `keyUp`.
+    func modifierKeyUp(_ id: RemoteKeyPress.ID, cancelled: Bool = false) {
+        // A wake-up that comes late does not turn a hold into a tap.
+        commitDrawnModifiers(somethingFollows: false)
+        switch drawnModifiers.up(id, cancelled: cancelled) {
+        case .tap(let modifier): tapModifier(modifier)
+        case .release: keyUp(id)
+        case .nothing: scheduleWake()
+        }
+    }
+
+    /// Sends the downs of the drawn modifiers that wait and were held long
+    /// enough, and, when something they modify is about to be sent, of the
+    /// others too.
+    private func commitDrawnModifiers(somethingFollows: Bool = true) {
+        for press in drawnModifiers.take(at: inputClock.now(), somethingFollows: somethingFollows) {
+            drive { $0.keyDown(press, at: $1) }
+        }
+    }
+
+    /// Everything a finger holds on the drawn keyboard is being let go of.
+    private func forgetDrawnKeys() {
+        // A modifier that still waits was never sent.
+        drawnModifiers.removeAll()
+        drawnKeyReleases += 1
+    }
+
+    /// A tap on a modifier of the key bar, or on a drawn one: off, armed,
+    /// locked, off. Nothing while no such modifier is on screen: a finger
+    /// may still lift off a key of the bar while the bar slides away.
+    func tapModifier(_ modifier: RemoteModifier) {
+        guard acceptsInput, modifiersAreShown else { return }
         drive { $0.tapModifier(modifier, at: $1) }
     }
 
@@ -421,6 +511,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// command.
     func perform(_ shortcut: RemoteShortcut) {
         guard acceptsInput else { return }
+        commitDrawnModifiers()
         drive { $0.perform(shortcut, at: $1) }
     }
 
@@ -438,6 +529,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
             forgetInput()
             return false
         }
+        forgetDrawnKeys()
         var sent = false
         if !heldButtons.isEmpty {
             let position = cursorPosition ?? .zero
@@ -468,6 +560,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// Nothing can be sent (the connection is gone), or nothing is down (a
     /// new one has just opened).
     private func forgetInput() {
+        forgetDrawnKeys()
         keyboard.reset()
         heldButtons = []
         lastSentAt = nil
@@ -485,6 +578,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// holds is let go, pointer buttons and keys the app draws. Text that is
     /// still being typed, locked modifiers and hardware keys are not touched.
     func releaseTouchInput() {
+        forgetDrawnKeys()
         if let connection, state == .connected, !heldButtons.isEmpty {
             let position = cursorPosition ?? .zero
             connection.pointer(x: Int(position.x), y: Int(position.y), buttons: [])
