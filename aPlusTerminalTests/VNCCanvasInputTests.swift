@@ -837,6 +837,7 @@ final class VNCCanvasInputTests: XCTestCase {
                        CGPoint(x: 400, y: 925))
     }
 
+    /// C1: one loop more, for a pointer the trackpad below the fold moved.
     func testWhenTheCanvasFollowsOverEveryCombination() {
         for trigger in VNCPointerFollow.Trigger.allCases {
             for zoomed in [false, true] {
@@ -844,26 +845,36 @@ final class VNCCanvasInputTests: XCTestCase {
                     for touchMode in [false, true] {
                         for keyboardUp in [false, true] {
                             for moving in [false, true] {
-                                let follows = VNCPointerFollow.follows(trigger, zoomed: zoomed, controlEnabled: control,
-                                                                       touchMode: touchMode, keyboardUp: keyboardUp,
-                                                                       userMovingCanvas: moving)
-                                let expected: Bool
-                                if !zoomed || !control || moving {
-                                    // Never at minimum zoom, view-only, or
-                                    // under the user's own pan or pinch.
-                                    expected = false
-                                } else if !touchMode {
-                                    // Trackpad mode: the pointer is not under
-                                    // the finger.
-                                    expected = true
-                                } else {
-                                    // Touch mode: never a moved pointer; a
-                                    // changed visible part with the keyboard up.
-                                    expected = trigger == .viewportChanged && keyboardUp
+                                for byTrackpad in [false, true] {
+                                    let follows = VNCPointerFollow.follows(trigger, zoomed: zoomed,
+                                                                           controlEnabled: control,
+                                                                           touchMode: touchMode, keyboardUp: keyboardUp,
+                                                                           userMovingCanvas: moving,
+                                                                           movedByTrackpad: byTrackpad)
+                                    let expected: Bool
+                                    if !zoomed || !control || moving {
+                                        // Never at minimum zoom, view-only, or
+                                        // under the user's own pan or pinch.
+                                        expected = false
+                                    } else if !touchMode {
+                                        // Trackpad mode: the pointer is not
+                                        // under the finger.
+                                        expected = true
+                                    } else if trigger == .pointerMoved {
+                                        // Touch mode: a pointer that a finger on
+                                        // the canvas moved is under that finger;
+                                        // one the trackpad below the fold moved
+                                        // is under no finger on the canvas.
+                                        expected = byTrackpad
+                                    } else {
+                                        // Touch mode: a changed visible part
+                                        // with the keyboard up.
+                                        expected = keyboardUp
+                                    }
+                                    XCTAssertEqual(follows, expected,
+                                                   "\(trigger) zoomed \(zoomed) control \(control) touch \(touchMode) "
+                                                       + "keyboard \(keyboardUp) moving \(moving) trackpad \(byTrackpad)")
                                 }
-                                XCTAssertEqual(follows, expected,
-                                               "\(trigger) zoomed \(zoomed) control \(control) touch \(touchMode) "
-                                                   + "keyboard \(keyboardUp) moving \(moving)")
                             }
                         }
                     }
@@ -902,6 +913,36 @@ final class VNCCanvasInputTests: XCTestCase {
                 XCTAssertEqual(canvas.contentOffset, CGPoint(x: 400, y: 900), "keyboard \(keyboardUp), x \(x)")
             }
         }
+    }
+
+    /// C1, on the canvas. In the laptop pose, Touch mode, zoomed: the
+    /// trackpad below the fold pushes the pointer past the visible part's
+    /// edge, and the picture follows it. Then a tap on the canvas near an
+    /// edge moves the pointer under that finger, and the picture stays
+    /// where it is, so a second tap lands on the same place.
+    func testInTouchModeThePictureFollowsAPointerTheTrackpadMovedAndNotATapAfterIt() throws {
+        let canvas = try makeZoomedCanvas(mode: .touch, keyboardUp: true)
+        func move(to pixel: CGPoint, byTrackpad: Bool) {
+            canvas.display(size: content,
+                           cursor: .init(shape: nil, hotspot: .zero, position: pixel, movedByTrackpad: byTrackpad),
+                           controlEnabled: true)
+        }
+        // Ten points beyond the right edge of what is visible.
+        let beyond = try pixel(atContent: CGPoint(x: 810, y: 1350), in: canvas)
+        move(to: beyond, byTrackpad: true)
+        XCTAssertEqual(canvas.contentOffset.x, 810 - 400 + 48, accuracy: 0.01, "the picture follows the trackpad")
+        XCTAssertEqual(canvas.contentOffset.y, 900, accuracy: 0.01)
+        XCTAssertEqual(contentPoint(of: beyond, in: canvas).x - canvas.contentOffset.x, 400 - 48, accuracy: 0.01,
+                       "48 points inside the edge")
+
+        // A tap ten points inside the left edge: under the finger, so the
+        // picture stays, before the tap and after it.
+        let offset = canvas.contentOffset
+        let near = try pixel(atContent: CGPoint(x: offset.x + 10, y: 1350), in: canvas)
+        move(to: near, byTrackpad: false)
+        XCTAssertEqual(canvas.contentOffset, offset, "a tap on the canvas near an edge does not move the picture")
+        move(to: near, byTrackpad: false)
+        XCTAssertEqual(canvas.contentOffset, offset, "nor does the second tap of a double tap")
     }
 
     func testInTrackpadModeThePictureFollowsAPointerThatLeavesTheVisiblePart() throws {

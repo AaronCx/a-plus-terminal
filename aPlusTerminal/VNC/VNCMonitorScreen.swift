@@ -474,7 +474,8 @@ struct VNCFramebufferCanvas: UIViewRepresentable {
     let session: VNCMonitorSession
     /// iPhone Duo laptop mode: the canvas ends at the fold.
     var laptopLayout = false
-    /// The system keyboard is up with its key bar.
+    /// A keyboard is up: the system's with its key bar, or the laptop pose's
+    /// drawn one.
     var keyboardUp = false
     /// A touch began on the canvas.
     var onTouch: () -> Void = {}
@@ -504,7 +505,8 @@ struct VNCFramebufferCanvas: UIViewRepresentable {
             cursor: VNCCanvasScrollView.CursorState(
                 shape: session.cursorShape,
                 hotspot: session.cursorHotspot,
-                position: session.cursorPosition
+                position: session.cursorPosition,
+                movedByTrackpad: session.pointerMovedByTrackpad
             ),
             controlEnabled: session.controlEnabled
         )
@@ -516,13 +518,15 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         var shape: CGImage?
         var hotspot: CGPoint
         var position: CGPoint?
+        /// The trackpad below the fold put it there, not a touch on the canvas.
+        var movedByTrackpad = false
     }
 
     /// What decides whose a touch is, beyond Control mode itself.
     struct InputState: Equatable {
         /// The monitor's pointer mode. It only matters with Control on.
         var pointerMode = VNCPointerMode.touch
-        /// The system keyboard is up with its key bar.
+        /// A keyboard is up: the system's, or the laptop pose's drawn one.
         var keyboardUp = false
     }
 
@@ -1173,7 +1177,8 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
                                        controlEnabled: controlEnabled,
                                        touchMode: input.pointerMode == .touch,
                                        keyboardUp: input.keyboardUp,
-                                       userMovingCanvas: isDragging || isZooming || isDecelerating) else { return }
+                                       userMovingCanvas: isDragging || isZooming || isDecelerating,
+                                       movedByTrackpad: cursor.movedByTrackpad) else { return }
         let anchor = VNCPointMapping.viewPoint(from: position, content: framebufferSize,
                                                container: imageView.bounds.size)
         // The scroll view's own coordinates are its content's, zoom applied.
