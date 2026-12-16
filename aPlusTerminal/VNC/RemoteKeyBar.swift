@@ -750,7 +750,15 @@ extension RemoteKeyBarHost {
         let feedback = MonitorKeyFeedback()
         let host = RemoteKeyBarHost(content: AnyView(
             HostedBar(box: box, session: session, focus: focus, feedback: feedback, onDictate: onDictate)))
-        host.onLayout = { box.layout = $0 }
+        // In the next turn of the main queue, not at once: the host measures
+        // itself in `layoutSubviews`. On iOS 26, with the bar alone at the
+        // bottom (a hardware keyboard) and the phone turning, SwiftUI draws
+        // the bar the moment the box is about to change, with the old
+        // layout, and not again after it. The bar was one layout behind:
+        // two stretched rows in landscape (seen on iOS 26.2 and 26.5).
+        host.onLayout = { layout in
+            DispatchQueue.main.async { box.layout = layout }
+        }
         host.onPlace = { [weak focus] top in focus?.barPlaced(top: top) }
         feedback.attach(to: host)
         return host
