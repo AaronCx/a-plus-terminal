@@ -1168,8 +1168,8 @@ extension MonitorInputUITests {
 
         // Command armed on the drawn keys, then a tap on the trackpad.
         let command = deck.cap("key.leftCommand")
-        deck.tap("key.leftCommand", in: deck.frames())
-        XCTAssertEqual(command.value as? String, "on for the next key")
+        XCTAssertTrue(deck.tap("key.leftCommand", until: "on for the next key", in: deck.frames()),
+                      "Command did not arm: \(String(describing: command.value)) \(log().words)")
         let count = log().words.count
         pad.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let seen = words(since: count, expecting: 4)
@@ -1212,7 +1212,7 @@ extension MonitorInputUITests {
         let seen = log()
         XCTAssertEqual(seen.keys, [MonitorInputLog.Key(keysym: 0xFFEB, down: true)], "\(seen.words)")
         XCTAssertEqual(seen.connections, 1)
-        deck.tap("key.leftCommand", in: deck.frames())
+        XCTAssertTrue(deck.tap("key.leftCommand", until: "off", in: deck.frames()), "Command did not unlock")
         XCTAssertEqual(words(since: 0, expecting: 2), ["K+ffeb", "K-ffeb"])
     }
 
@@ -1225,12 +1225,31 @@ extension MonitorInputUITests {
         launchPose(start: "flat", flips: "650,650")
         XCTAssertEqual(log().pose, "none")
         raiseKeyboard()
-        XCTAssertTrue(keyBar.lock(keyBar.key("command")), "Command did not lock on the bar")
+        // Locked once its down has reached the host, and 650 ms later the
+        // bar is gone with the keyboard. Until that down nothing can fold the
+        // app, so the bar's key is read only while the record does not have
+        // it yet, as U19 does on the drawn keys.
+        let barCommand = keyBar.key("command")
+        for _ in 0..<6 where !log().words.contains("K+ffeb") {
+            let value = barCommand.value as? String
+            if value == "locked" { break }
+            if value == "on for the next key" {
+                // Armed by a double tap that came too slowly: one tap more
+                // locks it within the double-tap window, or lets it go.
+                barCommand.tap()
+                usleep(500_000)
+                continue
+            }
+            barCommand.doubleTap()
+            usleep(200_000)
+        }
+        XCTAssertTrue(log().words.contains("K+ffeb"), "Command did not lock on the bar: \(log().words)")
         XCTAssertTrue(waitForPose("under"), "the lock did not fold the app: \(log().pose ?? "nil")")
         XCTAssertTrue(waitForFocus("hardwareKeys"), "\(log().focus ?? "nil")")
         let gone = NSPredicate(format: "exists == false")
         expectation(for: gone, evaluatedWith: keyBar.bar)
-        waitForExpectations(timeout: 5)
+        // One look at the screen has taken four seconds on a busy machine.
+        waitForExpectations(timeout: 15)
         assertNoSystemKeyboard("folded with the keyboard up")
         let command = deck.cap("key.leftCommand")
         XCTAssertTrue(command.waitForExistence(timeout: 5), "no drawn keyboard")
@@ -1264,9 +1283,11 @@ extension MonitorInputUITests {
         for _ in 0..<6 where !log().words.contains("K+ffeb") {
             if command.value as? String == "on for the next key" {
                 // Armed by a double tap that came too slowly: one tap more
-                // lets go, and sends nothing.
+                // locks it within the double-tap window, or lets it go and
+                // sends nothing. The record says which.
                 deck.at(frame).tap()
                 usleep(500_000)
+                continue
             }
             deck.at(frame).doubleTap()
             usleep(200_000)
