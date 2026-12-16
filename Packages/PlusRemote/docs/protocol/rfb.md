@@ -888,6 +888,12 @@ with the picture. Section 13.3 has the rule the two requests start.
 - A closed connection, at any step, is a failure of the connection attempt,
   reported with the step it happened in. [our choice; own observation,
   2026-12-12, TigerVNC 1.13.1, for the fact that servers do this]
+- That holds while the owner is asked for a password too. The client keeps
+  asking the transport for bytes then, so a close is noticed at once and
+  ends the wait. A server has nothing to send before it has the response;
+  whatever one sends all the same is kept unread until the answer is in,
+  and once a piece's worth (section 19, row 24) is kept no more is asked
+  for. [our choice]
 - A reason string longer than 4096 bytes is cut off at 4096 for display; if
   its length field is above 65,536 we stop reading and close. [our choice]
 - The whole handshake has a time limit of our own, because neither

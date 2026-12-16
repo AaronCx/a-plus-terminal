@@ -165,22 +165,58 @@ final class PlusRFBBackendTests: XCTestCase {
     @MainActor
     func testAHostThatDoesNotWaitForTheAnswer() {
         // Everything is sent at once, ServerInit and an update included: the
-        // rest is kept until the owner has answered, and one piece at most
-        // is read meanwhile.
+        // rest is kept until the owner has answered. Meanwhile a piece is
+        // asked for, so that a close would be noticed.
         for chunking in EngineRun.fourWays {
             let run = EngineRun([.send(ServerBytes.passwordHandshake(width: 4, height: 4)
-                                        + ServerBytes.wholeUpdate(1, width: 4, height: 4)), .end(.closedByPeer)],
+                                        + ServerBytes.wholeUpdate(1, width: 4, height: 4))],
                                 chunking: chunking, answer: .later).connected()
             XCTAssertTrue(run.wait { run.delegate.openRequest != nil }, "\(chunking)")
-            run.settleLink()
-            let asked = run.stream.receiveCalls
+            XCTAssertTrue(run.wait { run.stream.isPlayedOut && run.stream.hasOutstandingReceive }, "\(chunking)")
             run.turn(seconds: 0.02)
-            XCTAssertEqual(run.stream.receiveCalls, asked, "\(chunking)")
-            XCTAssertFalse(run.stream.hasOutstandingReceive, "\(chunking): more is read than one piece")
+            XCTAssertFalse(run.delegate.hasEnded, "\(chunking)")
             run.delegate.complete(with: .password("plusrfb"))
+            XCTAssertTrue(run.wait { run.sink.endCount == 1 && run.delegate.states.contains(.connected) }, "\(chunking)")
+            run.backend?.disconnect()
             XCTAssertTrue(run.waitForEnd(), "\(chunking)")
             XCTAssertEqual(run.delegate.end, .some(nil), "\(chunking)")
-            XCTAssertTrue(run.wait { run.sink.endCount == 1 }, "\(chunking)")
+        }
+        // What is kept meanwhile is bounded: once a piece's worth waits, no
+        // more is asked for.
+        var options = RFBOptions.standard
+        options.limits.receiveChunk = 64
+        let flood = EngineRun([.send(ServerBytes.passwordHandshake(width: 4, height: 4)),
+                               .send([UInt8](repeating: 2, count: 1_000)), .quiet],
+                              chunking: .pieces([12, 2, 16, 4] + Array(repeating: 40, count: 40)), options: options,
+                              answer: .later).connected()
+        XCTAssertTrue(flood.wait { flood.delegate.openRequest != nil })
+        flood.settleLink()
+        flood.turn(seconds: 0.02)
+        flood.settleLink()
+        XCTAssertFalse(flood.stream.hasOutstandingReceive)
+        XCTAssertLessThanOrEqual(flood.backend?.link?.bytesHeld.now ?? 0, 64 + 40 + 40)
+        XCTAssertFalse(flood.delegate.hasEnded)
+        flood.backend?.disconnect()
+        XCTAssertTrue(flood.waitForEnd())
+    }
+
+    @MainActor
+    func testAHostThatClosesWhileTheOwnerIsAskedEndsTheWait() {
+        // The host sent a byte it had no reason to send yet, and closed. The
+        // close ends the wait at once, as a close in the handshake, and is
+        // not read as a refused password once the owner answers (rfb.md
+        // 3.12).
+        for chunking in EngineRun.fourWays {
+            let run = EngineRun([.send(ServerBytes.version38 + [1, 2] + ServerBytes.challenge + [0]), .end(.closedByPeer)],
+                                chunking: chunking, answer: .later).connected()
+            XCTAssertTrue(run.wait { run.delegate.openRequest != nil }, "\(chunking)")
+            XCTAssertTrue(run.waitForEnd(seconds: 5), "\(chunking): the close was not noticed")
+            XCTAssertEqual(run.delegate.end, .some(RemoteBackendError(
+                .connection, message: "The host closed the connection while waiting for the password.")), "\(chunking)")
+            run.delegate.complete(with: .password("plusrfb"))
+            run.turn()
+            XCTAssertEqual(run.stream.written, ServerBytes.version38 + [2], "\(chunking): nothing was answered")
+            XCTAssertEqual(run.delegate.eventsAfterTheEnd, 0, "\(chunking)")
         }
     }
 
