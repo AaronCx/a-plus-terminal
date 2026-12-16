@@ -16,9 +16,11 @@
 #   aPlusTerminal/Preview/   — the localhost preview's loopback listener
 #   Packages/PlusRemote/Sources/PlusRFB/ — our own VNC client: one connection
 #                              to the host the user names, and nothing else
-#   Packages/PlusRemote/Tests/PlusRFBTests/ + Packages/PlusRemote/scripts/ —
-#                              that client's tests and its capture tool:
-#                              loopback sockets only
+#   Packages/PlusRemote/Tests/PlusRFBTests/ — that client's tests: loopback
+#                              sockets only
+#   Packages/PlusRemote/scripts/ — its capture tool, run by hand: the relay
+#                              listens on loopback only and connects to the
+#                              one upstream host its operator names
 # The rest of Packages/PlusRemote is NOT audited: RemoteCore (linked into
 # every build) and PlusARD have no business on the network, and a network
 # symbol in either fails here.
