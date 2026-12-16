@@ -54,6 +54,9 @@ final class RemoteKeysLiveUITests: XCTestCase {
         app = XCUIApplication()
         app.launchEnvironment["APLUSTERMINAL_TEST_VNC_SERVER"] = appSeed
         app.launchEnvironment["APLUSTERMINAL_TEST_VNC_AUTOOPEN_MS"] = "1500"
+        // As in MonitorInputUITests: two synthesized taps may be handled
+        // further apart than 0.35 seconds on a busy machine.
+        app.launchEnvironment["APLUSTERMINAL_TEST_DOUBLE_TAP_WINDOW"] = "1.0"
         app.launchEnvironment["APLUSTERMINAL_TEST_VNC_TELEMETRY"] = "0"
         app.launchArguments = ["-monitorPillCorner", "topTrailing"]
     }

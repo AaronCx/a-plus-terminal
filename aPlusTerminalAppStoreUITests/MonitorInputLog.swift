@@ -213,6 +213,10 @@ struct MonitorKeyBar {
     /// True when the key reads "locked".
     @discardableResult
     func lock(_ modifier: XCUIElement) -> Bool {
+        // A key of the bar is disabled while the monitor is not connected, as
+        // for a moment after it is opened again; a tap then does nothing.
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: modifier)
+        guard XCTWaiter.wait(for: [enabled], timeout: 10) == .completed else { return false }
         for _ in 0..<4 {
             if modifier.value as? String == "locked" { return true }
             if modifier.value as? String == "on for the next key" {
