@@ -68,12 +68,16 @@ struct RemoteDrawnModifiers {
     }
 
     /// A key that is no drawn modifier went down. `sticky`: the modifiers
-    /// that are armed or locked. A key pressed in a shortcut, an arrow or
-    /// Return is not typing: after it a Command is meant.
+    /// that are armed or locked. A key pressed in a shortcut, an arrow,
+    /// Return or an F key is not typing: after it a Command is meant. That
+    /// includes the digits, minus and equals while fn is on, which send F1 to
+    /// F12 (the session has sent a waiting fn's down before this call).
     mutating func keyWentDown(_ id: RemoteKeyPress.ID, sticky: Set<RemoteModifier>, at time: TimeInterval) {
         guard id.source == .drawn else { return }
-        let inShortcut = sticky.union(held.values).contains { $0 != .shift && $0 != .function }
-        let types = !inShortcut && Self.typesCharacter(id.usage)
+        let on = sticky.union(held.values)
+        let inShortcut = on.contains { $0 != .shift && $0 != .function }
+        let isFunctionKey = on.contains(.function) && Self.isFunctionKeyUnderFn(id.usage)
+        let types = !inShortcut && !isFunctionKey && Self.typesCharacter(id.usage)
         others[id] = (time, types)
         if types { lastTyped = time }
     }
@@ -86,6 +90,13 @@ struct RemoteDrawnModifiers {
     /// to 0x38). Return, Escape, delete and Tab lie between the two.
     private static func typesCharacter(_ usage: Int) -> Bool {
         (0x04...0x27).contains(usage) || (0x2C...0x38).contains(usage)
+    }
+
+    /// The digits 1 to 0 (0x1E to 0x27), minus (0x2D) and equals (0x2E):
+    /// F1 to F12 while fn is on, in `RemoteCore`'s fn layer and on the
+    /// drawn keys' faces (`RemoteDeckKeys.numbers`).
+    private static func isFunctionKeyUnderFn(_ usage: Int) -> Bool {
+        (0x1E...0x27).contains(usage) || usage == 0x2D || usage == 0x2E
     }
 
     /// A finger landed on a modifier key. Nothing is sent yet. `isOn`: the
