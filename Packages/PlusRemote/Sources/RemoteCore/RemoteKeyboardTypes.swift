@@ -96,6 +96,13 @@ public struct RemoteKeyPress: Sendable, Equatable {
         }
     }
 
+    /// The key number of an fn key an app draws. fn has no USB key number
+    /// (those end at 0xFFFF), so this one is RemoteCore's own, above them.
+    /// While a drawn key with this number is down the fn layer is on, as it
+    /// is while `RemoteModifier.function` is armed or locked. Nothing is sent
+    /// for the key itself, and it never repeats.
+    public static let functionKeyUsage = 0x1_0000
+
     public var id: ID
     public var characters: String
     public var charactersIgnoringModifiers: String

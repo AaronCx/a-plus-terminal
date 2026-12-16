@@ -6,6 +6,13 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `RemoteCore`: a drawn fn key. `RemoteKeyPress.functionKeyUsage` is the
+  key number of an fn key an app draws, the package's own, above every USB
+  key number. While a drawn key with it is down, `RemoteKeyboard`'s fn layer
+  is on, as it is while `RemoteModifier.function` is armed or locked; nothing
+  is sent for the key, it never repeats and it uses no armed modifier up. A
+  hardware key that reports the number is not fn. `docs/keyboard.md`
+  (section 6, item 7) and `docs/protocol/rfb.md` (section 1.8) say so.
 - `RemoteCore`: four corrections to `RemoteKeyboard`. No public declaration
   changed. An accent made with Option on a hardware keyboard is composed
   once, by the host, which has the accent as an Alt chord: the letter after

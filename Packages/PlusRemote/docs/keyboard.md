@@ -203,10 +203,17 @@ the modifiers, Caps Lock); characters come from what the system reported.
    modifier owned by a flag lasts while hardware keys that type are down.
    So the keyboard is right whether or not the system reports a press for a
    modifier alone.
-7. **fn** is a modifier that sends nothing. While it is armed or locked the
-   arrows are Home, End, Page Up and Page Down, BackSpace is forward Delete,
-   and, for physical keys only, the digit row and the two keys after it are
-   F1 to F12. This layer is our own choice, after compact Apple keyboards.
+7. **fn** is a modifier that sends nothing. While it is armed or locked, or
+   held as a drawn key, the arrows are Home, End, Page Up and Page Down,
+   BackSpace is forward Delete, and, for physical keys only, the digit row
+   and the two keys after it are F1 to F12. This layer is our own choice,
+   after compact Apple keyboards. A drawn fn key has a key number of the
+   package's own, `RemoteKeyPress.functionKeyUsage`, because fn has no USB
+   key number (those end at 0xFFFF). It is a press that sends nothing and
+   never repeats, and it uses no armed modifier up. A key is what it went
+   down as: one that was down before fn keeps its meaning after it, and one
+   that went down under fn keeps the layer's meaning after fn comes up. A
+   hardware key that reports the number is not fn.
 8. **A second down for a key that is down changes nothing**, and an up for
    a key that is not down sends nothing. A key that sends nothing still
    gets a record, so its up is matched.
