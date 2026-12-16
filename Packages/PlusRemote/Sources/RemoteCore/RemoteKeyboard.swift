@@ -90,7 +90,7 @@ public struct RemoteKeyboard: Sendable {
         /// A hardware key pressed in a shortcut: these keysyms are held for
         /// the press, which is kept so that a repeat can be decided again.
         case shortcutKeys(RemoteKeyLayout.Stroke, RemoteKeyPress)
-        /// A key that sends nothing (Caps Lock, an unknown key).
+        /// A key that sends nothing (Caps Lock, a drawn fn, an unknown key).
         case nothing
     }
 
@@ -894,8 +894,10 @@ public struct RemoteKeyboard: Sendable {
     /// One of them is down: the next key is a shortcut.
     private var chordDown: Bool { !chordsDown.isEmpty }
 
+    /// fn is armed or locked, or a drawn fn key is down.
     private var functionLayerOn: Bool {
         (sticky[.function] ?? .off) != .off
+            || pressed[RemoteKeyPress.ID(source: .drawn, usage: RemoteKeyPress.functionKeyUsage)] != nil
     }
 
     private mutating func emit(_ keysym: RemoteKeysym, _ down: Bool, _ out: inout [RemoteKeyEvent]) {

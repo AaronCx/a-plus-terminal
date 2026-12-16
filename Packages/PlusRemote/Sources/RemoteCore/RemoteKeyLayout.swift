@@ -130,6 +130,8 @@ enum RemoteKeyLayout {
         case 0xE5: return (.shift, true)
         case 0xE6: return (.option, true)
         case 0xE7: return (.command, true)
+        // A drawn fn key. It has no keysym, so nothing is sent for it.
+        case RemoteKeyPress.functionKeyUsage: return (.function, false)
         default: return nil
         }
     }

@@ -349,7 +349,7 @@ These have none, and nothing is sent for them:
 | Key | Why |
 |---|---|
 | Caps Lock | Never sent. The RFC tells servers to ignore lock keys (section 1.5, item 3), so a client applies Caps Lock to the letters it sends |
-| fn (Globe) | No keysym in the RFC, and no key number in the header of section 1.6. It can only be a layer inside the client |
+| fn (Globe) | No keysym in the RFC, and no key number in the header of section 1.6. It can only be a layer inside the client, on while fn is armed, locked or held as a drawn key. The number a drawn fn key carries (`RemoteKeyPress.functionKeyUsage`) is `RemoteCore`'s own, above that header's numbers, and is never sent |
 | F13 and above | The RFC has nothing above F12 |
 | The keypad's own keysyms | Not in the RFC. A keypad digit or operator can be typed as its character, and the keypad's Enter as Return |
 | Print Screen, Scroll Lock, Pause, Num Lock or Clear, the menu key, Help, the language keys of Japanese and Korean keyboards, mute, volume, brightness and media keys | No allowed source has a value |

@@ -115,7 +115,10 @@ host, so that no user-interface framework is needed to describe either.
   `RemoteKeyPress.Source` is `hardware` (the two strings and the flags are
   what the system reported) or `drawn` (a key an app drew, which has a
   position only). Its `RemoteKeyPress.ID` names the key for its release:
-  `source`, `usage` and `init(source:usage:)`.
+  `source`, `usage` and `init(source:usage:)`. `functionKeyUsage` is the
+  key number of an fn key an app draws, the package's own and above every
+  USB key number: while such a drawn key is down the fn layer is on, and
+  nothing is sent for the key itself.
 - `RemoteShortcut`: a key combination sent as one action. `init(_:_:)`,
   `modifiers` and `key`, which is nil for the modifiers alone.
 
