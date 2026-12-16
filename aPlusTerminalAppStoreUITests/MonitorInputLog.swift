@@ -327,23 +327,40 @@ struct MonitorDeck {
 
     /// Locks a modifier of the deck: two taps close together. A double tap
     /// that a busy machine stretches past the double-tap window only arms the
-    /// modifier, and a tap more lets it go again, which sends nothing; so it
-    /// is simply made again. True when the cap reads "locked".
+    /// modifier. One tap more then locks it, if it comes within the window
+    /// (which UI tests widen), or lets it go, which sends nothing; so the
+    /// value is read again before anything else is tapped. True when the cap
+    /// reads "locked". Not for a lock that folds the app: its cap is gone
+    /// then (U19 reads the record instead).
     @discardableResult
     func lock(_ id: String) -> Bool {
         let modifier = cap(id)
-        for _ in 0..<6 {
+        for _ in 0..<8 {
             guard modifier.exists else { return false }
             let value = modifier.value as? String
             if value == "locked" { return true }
             if value == "on for the next key" {
                 at(modifier.frame).tap()
                 usleep(500_000)
+                continue
             }
             at(modifier.frame).doubleTap()
             usleep(300_000)
         }
         return modifier.exists && modifier.value as? String == "locked"
+    }
+
+    /// Taps a modifier of the deck until it reads `value`, three taps at
+    /// most. A tap that a busy machine stretches past the hold threshold
+    /// (0.3 seconds, measured when the app handles each touch) is a hold:
+    /// it arms nothing, and on a locked modifier it leaves the lock on.
+    @discardableResult
+    func tap(_ id: String, until value: String, in frames: [String: CGRect]) -> Bool {
+        let modifier = cap(id)
+        for _ in 0..<3 where modifier.value as? String != value {
+            tap(id, in: frames)
+        }
+        return modifier.value as? String == value
     }
 
     /// What one cap sends, in the record's words: its keysyms down in order
