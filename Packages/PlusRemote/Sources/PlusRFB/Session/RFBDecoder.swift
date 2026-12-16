@@ -44,8 +44,8 @@ actor RFBDecoder {
     /// Nil without a statistics sink: then no clock is read here.
     private var meter: UpdateMeter?
     /// The size a change of size has asked for, and not yet made: a run of
-    /// changes with nothing drawn between them makes one surface, of the
-    /// last size (rfb.md 8.2). `kept` is the top-left part that the
+    /// changes with no pixel rectangle between them makes one surface, of
+    /// the last size (rfb.md 8.2). `kept` is the top-left part that the
     /// framebuffer and every size of the run share: only that is still a
     /// picture, whatever the order of the run.
     private var pendingSize: (size: RemotePixelSize, kept: RemotePixelSize)?

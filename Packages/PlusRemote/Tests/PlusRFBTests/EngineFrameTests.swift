@@ -251,6 +251,25 @@ final class EngineFrameTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testARectangleOfNoAreaEndsARunOfSizesAndAPointerShapeDoesNot() {
+        // rfb.md 8.2: the run is the changes with no pixel rectangle between
+        // them. A rectangle of no area draws nothing, but its place is that
+        // of the size before it, so the surface of that size is made first.
+        let shape = ServerBytes.cursor(hotspotX: 0, hotspotY: 0, width: 1, height: 1, 0x00ff_ffff)
+        let stream = ServerBytes.handshake(width: 4, height: 4)
+            + update([ServerBytes.desktopSize(width: 5, height: 5), rectHeader(5, 5, 0, 0, RFBNumbers.Encoding.raw),
+                      ServerBytes.desktopSize(width: 6, height: 6)])
+            + update([ServerBytes.desktopSize(width: 7, height: 7), shape, ServerBytes.desktopSize(width: 8, height: 8)])
+        for chunking in EngineRun.fourWays {
+            let run = EngineRun([.send(stream), .quiet], chunking: chunking).connected()
+            XCTAssertTrue(run.wait { run.sink.endCount == 2 }, "\(chunking)")
+            let changed = run.sink.recorded.filter { if case .change = $0 { true } else { false } }
+            XCTAssertEqual(changed, [.change(width: 4, height: 4), .change(width: 5, height: 5), .change(width: 6, height: 6),
+                                     .change(width: 8, height: 8)], "\(chunking)")
+        }
+    }
+
     // MARK: The reader never waits, and holds no more than it may
 
     @MainActor

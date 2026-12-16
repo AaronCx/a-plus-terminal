@@ -38,8 +38,8 @@ can change in any commit, and each change is listed here.
   costs the client one request and one surface. The request for everything
   that follows a change of size (`docs/protocol/rfb.md` 8.2) is now the next
   request that the limits of section 19, row 32 allow, and a further change
-  asks for nothing more until it has left; changes of size with nothing
-  drawn between them make one surface, of the last size, keeping only what
+  asks for nothing more until it has left; changes of size with no pixel
+  rectangle between them make one surface, of the last size, keeping only what
   every size of the run had; and the delegate hears the newest size, not
   every one. Before, 4,001 changes in one update of 48 KB cost 4,001
   requests, surfaces and calls on the main actor.
