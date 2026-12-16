@@ -305,6 +305,63 @@ final class RemoteDrawnModifiersTests: XCTestCase {
         XCTAssertEqual(take(), "Right↓ Right↑ Alt_L↓ Right↓ Right↑ Alt_L↑", "Right, then Option and Right")
     }
 
+    /// H9, the F keys of the digit row. While fn is on, 1 to 0, minus and
+    /// equals send F1 to F12, and an F key is no typing: ⌘ and C 0.1 seconds
+    /// after F5 are Copy. With fn held (and still held, or lifted before
+    /// ⌘), armed by a tap, and locked; and minus as F11. The same digit
+    /// without fn is typing, and ⌘ is then a miss (review finding, 2026-12-16).
+    func testAnFKeyOfTheDigitRowUnderFnIsNoTyping() {
+        let fn = RemoteKeyPress.functionKeyUsage, five = 0x22, minus = 0x2D
+        func commandC() {
+            wait(0.1)
+            down(leftCommand)
+            wait(0.08)
+            tap(c)
+            up(leftCommand)
+        }
+        down(fn)
+        wait(0.05)
+        tap(five)
+        commandC()
+        up(fn)
+        XCTAssertEqual(take(), "F5↓ F5↑ Super_L↓ c↓ c↑ Super_L↑", "fn held throughout")
+        run(1)
+
+        down(fn)
+        wait(0.05)
+        tap(five)
+        wait(0.02)
+        up(fn)
+        commandC()
+        XCTAssertEqual(take(), "F5↓ F5↑ Super_L↓ c↓ c↑ Super_L↑", "fn lifted before ⌘")
+        run(1)
+
+        tap(fn)
+        XCTAssertEqual(state(.function), .armed)
+        wait(0.1)
+        tap(minus)
+        commandC()
+        XCTAssertEqual(take(), "F11↓ F11↑ Super_L↓ c↓ c↑ Super_L↑", "fn armed")
+        run(1)
+
+        tap(fn)
+        wait(0.1)
+        tap(fn)
+        XCTAssertEqual(state(.function), .locked)
+        wait(0.5)
+        tap(five)
+        commandC()
+        XCTAssertEqual(take(), "F5↓ F5↑ Super_L↓ c↓ c↑ Super_L↑", "fn locked")
+        tap(fn)
+        XCTAssertEqual(state(.function), .off)
+        run(1)
+
+        tap(five)
+        commandC()
+        XCTAssertEqual(take(), "5↓ 5↑ c↓ c↑", "without fn a digit is typing, and ⌘ just after it is a miss")
+        XCTAssertEqual(state(.command), .off)
+    }
+
     /// H10. A ⇧ that lands just after its letter does not make the next
     /// letter a capital: T, ⇧ 15 ms later, H. With ⇧ on the glass for 0.06,
     /// 0.2 and 0.27 seconds, with T and ⇧ lifting in one event, and with H
