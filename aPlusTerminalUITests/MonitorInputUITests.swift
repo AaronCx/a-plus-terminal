@@ -159,6 +159,7 @@ final class MonitorInputUITests: XCTestCase {
         XCTAssertTrue(keyBar.bar.waitForExistence(timeout: 5), "no key bar", file: file, line: line)
         XCTAssertTrue(waitForFocus("systemKeyboard"), "the keys' focus is \(log().focus ?? "nil")", file: file, line: line)
         _ = settledFrame(of: keyBar.bar)
+        keyBar.dismissKeyboardTip()
     }
 
     private enum Quarter { case topTrailing, bottomLeading }
@@ -372,7 +373,8 @@ final class MonitorInputUITests: XCTestCase {
         hide.tap()
         let gone = NSPredicate(format: "exists == false")
         expectation(for: gone, evaluatedWith: keyBar.bar)
-        waitForExpectations(timeout: 5)
+        // One look at the screen has taken four seconds on a busy machine.
+        waitForExpectations(timeout: 15)
         XCTAssertTrue(waitForFocus("hardwareKeys"), "hardware keys still go to the host, got \(log().focus ?? "nil")")
         XCTAssertEqual(keyboardItem.label, "Show Keyboard")
         let after = settledFrame(of: canvas)
@@ -953,7 +955,8 @@ final class MonitorInputUITests: XCTestCase {
         XCTAssertTrue(waitForFocus("hardwareKeys"))
         let gone = NSPredicate(format: "exists == false")
         expectation(for: gone, evaluatedWith: keyBar.bar)
-        waitForExpectations(timeout: 5)
+        // One look at the screen has taken four seconds on a busy machine.
+        waitForExpectations(timeout: 15)
         XCTAssertTrue(trackpad.exists, "the trackpad is back")
         XCTAssertTrue(deckKeyboard.isHittable, "and its keyboard button with it")
     }
