@@ -6,6 +6,12 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: a host that closes the connection while the owner is asked for
+  a password ends the wait at once, also when it had sent bytes it had no
+  reason to send yet. It is reported as closed while waiting for the
+  password, and no longer as a refused password once the owner has answered.
+  Bytes such a host sends meanwhile are kept unread up to one piece's worth
+  (`docs/protocol/rfb.md` 3.12).
 - `PlusRFB`: a host's text, a refusal's reason or the desktop's name, is
   shown with its format characters (a right-to-left override, a zero-width
   space, a byte-order mark) turned into spaces, as its control characters

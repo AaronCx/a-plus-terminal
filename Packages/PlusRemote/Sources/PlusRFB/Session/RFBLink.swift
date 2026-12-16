@@ -68,9 +68,10 @@ actor RFBLink {
     private var openTicket: Int?
     private var lastTicket = 0
     /// What arrived while the owner is asked for a credential: the rest of
-    /// the piece the challenge came in, or one piece more. The handshake
-    /// reads it once the answer is in.
-    private var unread: ChunkSlice?
+    /// the piece the challenge came in, and what came after it. The
+    /// handshake reads it once the answer is in. A host has nothing to send
+    /// then, so this is empty unless the host does not wait.
+    private var unread: [ChunkSlice] = []
     /// What is left of the handshake's time, in nanoseconds, and since when
     /// it runs.
     private var handshakeTimeLeft: UInt64
@@ -156,7 +157,7 @@ actor RFBLink {
         phase = .closing
         handshakeTimer += 1
         openTicket = nil
-        unread = nil
+        unread = []
         waiting = Data()
         lastMove = nil
         // Behind everything that was framed: updates that are whole are
@@ -238,24 +239,30 @@ actor RFBLink {
     private func received(_ data: Data) {
         let chunk = Chunk(data, ledger: ledger)
         do {
-            switch phase {
-            case .handshake:
-                if openTicket != nil {
-                    // The answer to the host's question is not in yet, and
-                    // the handshake reads nothing before it is.
-                    unread = chunk.whole
-                } else {
-                    try continueHandshake(chunk.whole)
-                }
-            case .running:
-                try frame(chunk.whole)
-            case .idle, .connecting, .closing, .closed:
-                return
-            }
+            try take(chunk.whole)
         } catch {
             return fail(error)
         }
         write()
+    }
+
+    /// Gives bytes to whatever reads them in the phase the connection is
+    /// in.
+    private func take(_ bytes: ChunkSlice) throws(RFBFailure) {
+        switch phase {
+        case .handshake:
+            if openTicket != nil {
+                // The answer to the host's question is not in yet, and the
+                // handshake reads nothing before it is.
+                if !bytes.isEmpty { unread.append(bytes) }
+            } else {
+                try continueHandshake(bytes)
+            }
+        case .running:
+            try frame(bytes)
+        case .idle, .connecting, .closing, .closed:
+            return
+        }
     }
 
     /// Asks for the next piece, unless one is due already or too much waits
@@ -264,10 +271,11 @@ actor RFBLink {
         guard !isAwaitingBytes else { return }
         switch phase {
         case .handshake:
-            // One piece is kept unread while the owner is asked, not more.
-            // With nothing kept, a piece is asked for, so that a host that
-            // closes meanwhile is noticed.
-            guard unread == nil else { return }
+            // While the owner is asked a piece is always asked for, so that
+            // a host that closes meanwhile is noticed and ends the wait
+            // (rfb.md 3.12), unless a host that did not wait has sent so
+            // much that a piece's worth is kept unread already.
+            guard unread.reduce(0, { $0 + $1.count }) < max(1, limits.receiveChunk) else { return }
         case .running:
             guard !isReadingStopped else { return }
             if ledger.retained >= limits.inboxHighWater || inbox.count >= limits.inboxItemHighWater {
@@ -305,7 +313,7 @@ actor RFBLink {
                 // The time a person takes is not the host's.
                 stopHandshakeTimer()
                 let rest = bytes.sub(used..<bytes.count)
-                unread = rest.isEmpty ? nil : rest
+                unread = rest.isEmpty ? [] : [rest]
                 lastTicket += 1
                 openTicket = lastTicket
                 delivery.post(.credentialNeeded(RemoteCredentialRequest(form: form), ticket: lastTicket))
@@ -329,10 +337,11 @@ actor RFBLink {
                 guard case .send(let message) = action else { throw .internalError }
                 append(message)
             }
-            if let bytes = unread {
-                unread = nil
-                try continueHandshake(bytes)
-            }
+            // What arrived meanwhile, in order: the handshake may end inside
+            // it, and then the rest belongs to the session.
+            let kept = unread
+            unread = []
+            for bytes in kept { try take(bytes) }
         } catch {
             return fail(error)
         }
