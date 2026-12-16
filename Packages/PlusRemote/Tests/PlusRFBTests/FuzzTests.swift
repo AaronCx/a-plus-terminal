@@ -742,7 +742,11 @@ final class FuzzTests: FuzzTestCase {
             }
             one.check(whole.failure != .internalError, "an internal error")
             one.check(whole.out == other.out, "another chunking, other bytes: \(whole.out.count) and \(other.out.count)")
-            one.check((whole.failure == nil) == (other.failure == nil), "another chunking, another end")
+            // 6: the same failure, not only a failure. Which one a block ends
+            // in depends on its bytes alone and never on the pieces they
+            // came in (rfb.md 7.7).
+            one.check(whole.failure == other.failure, "another chunking, another failure: "
+                + "\(String(describing: other.failure)) and not \(String(describing: whole.failure))")
             // What the system's zlib makes of all of it at once.
             let reference = ReferenceInflater()
             let plain = try? reference.inflate(Array(packed.bytes.prefix(1 << 16)))
