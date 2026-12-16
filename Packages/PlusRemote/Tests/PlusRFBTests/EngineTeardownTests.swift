@@ -332,6 +332,24 @@ final class EngineTeardownTests: XCTestCase {
     }
 
     @MainActor
+    func testConnectAndDisconnectInOneTurnHearOnlyTheClose() {
+        // The owner connects and closes before the main actor turns: the
+        // "connecting" that `connect()` posted is not heard after
+        // `disconnect()` has returned.
+        let run = EngineRun([.send(ServerBytes.handshake(width: 4, height: 4))])
+        var afterDisconnect: [RecordingDelegate.Event] = []
+        var returned = false
+        run.delegate.react = { event, _ in if returned { afterDisconnect.append(event) } }
+        run.backend?.connect()
+        run.backend?.disconnect()
+        returned = true
+        XCTAssertTrue(run.waitForEnd())
+        run.turn()
+        XCTAssertEqual(afterDisconnect, [.state(.disconnecting), .state(.disconnected(nil))])
+        XCTAssertEqual(run.delegate.events, afterDisconnect)
+    }
+
+    @MainActor
     func testDisconnectBeforeConnectEndsTheObject() {
         let run = EngineRun([.send(ServerBytes.handshake(width: 4, height: 4))])
         run.backend?.disconnect()

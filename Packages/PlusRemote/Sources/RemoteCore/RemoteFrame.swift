@@ -68,8 +68,11 @@ public protocol RemoteFrameSurface: AnyObject {
 ///    therefore always a whole update, never half of one.
 /// 5. `detach(source:)` when the owner disconnects the backend. A connection
 ///    that ends by itself (the host closed it, the link dropped) need not
-///    make this call: the sink then hears nothing more from that source
-///    until the owner disconnects it or attaches the next one.
+///    make this call. A backend may then still finish drawing the whole
+///    updates it had received before the end, also after its delegate has
+///    heard the final state, and says so in its own documentation; after
+///    them the sink hears nothing more from that source until the owner
+///    disconnects it or attaches the next one.
 public protocol RemoteFrameSink: AnyObject, Sendable {
     func attach(source: AnyObject)
     func framebufferDidChange(_ surface: any RemoteFrameSurface, source: AnyObject)
