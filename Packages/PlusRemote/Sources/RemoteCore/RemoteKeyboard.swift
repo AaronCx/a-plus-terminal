@@ -275,6 +275,28 @@ public struct RemoteKeyboard: Sendable {
         return out
     }
 
+    /// Turns the modifiers of a key bar off, because what showed them has
+    /// left the screen. A locked one comes up, an armed one was never sent,
+    /// and a tap that still waits behind text is forgotten. One that a held
+    /// key or a click is using goes off with that key or click, as always.
+    /// Pending text and keys that are down are not touched.
+    public mutating func releaseStickyModifiers(at time: TimeInterval) -> [RemoteKeyEvent] {
+        var out: [RemoteKeyEvent] = []
+        tick(time)
+        // A tap that has not run yet must not run later.
+        queue = queue[queueHead...].filter { operation in
+            if case .modifierTap = operation { return false }
+            return true
+        }
+        queueHead = 0
+        for modifier in RemoteModifier.allCases where !engaged.contains(modifier) {
+            drop(modifier, owner: .sticky(modifier), &out)
+            sticky[modifier] = nil
+            armedAt[modifier] = nil
+        }
+        return out
+    }
+
     /// Releases everything that is down on the host and forgets everything
     /// that was pending: text not typed yet, a repeat, armed and locked
     /// modifiers. Keys that type come up first, then modifiers, each group
