@@ -6,6 +6,13 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFBBackend`: after `disconnect()` the owner no longer hears
+  `.connecting`, also when `connect()` was called in the same turn of the
+  main actor. Documentation only: `PlusRFBBackend` says that whole updates
+  received before a host ended the connection can still reach the frame sink
+  after `.disconnected`, rule 5 of `RemoteFrameSink` allows a backend that,
+  and `RemoteUpdateStats.duration` says that it does not count the time an
+  update waited, received, behind the one before it.
 - `PlusRFB`: a host that closes the connection while the owner is asked for
   a password ends the wait at once, also when it had sent bytes it had no
   reason to send yet. It is reported as closed while waiting for the

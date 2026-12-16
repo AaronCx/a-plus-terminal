@@ -12,9 +12,14 @@ import RemoteCore
 ///   `.disconnected`. A size, a pointer shape and a clipboard text that come
 ///   faster than the main actor runs are told as the newest of each.
 /// - After `disconnect()` only the states that close the connection still
-///   arrive. The frame sink is detached before that call returns; a frame
-///   call that was already under way on the decoding thread may reach it
-///   afterwards, with a source it no longer knows.
+///   arrive, also when `connect()` was called in the same turn. The frame
+///   sink is detached before that call returns; a frame call that was
+///   already under way on the decoding thread may reach it afterwards, with
+///   a source it no longer knows.
+/// - When the host ends the connection, the whole updates that had arrived
+///   before the end are still drawn, and they can reach the frame sink after
+///   the owner has heard `.disconnected` (rule 5 of `RemoteFrameSink`
+///   allows it). Nothing else reaches it, and `disconnect()` stops them.
 /// - A credential is asked for when the host wants one. The answer's bytes
 ///   are copied into a buffer of the client's own, used once and wiped. The
 ///   strings of the answer stay the owner's.
@@ -224,8 +229,9 @@ public final class PlusRFBBackend: RemoteDesktopBackend {
 
     private func move(to state: RemoteConnectionState) {
         switch state {
-        case .connected where stage == .closing:
-            // It came up as it was being closed.
+        case .connecting where stage == .closing, .connected where stage == .closing:
+            // Posted before `disconnect()`, or it came up as it was being
+            // closed: after `disconnect()` only the closing states arrive.
             return
         case .disconnected:
             stage = .over

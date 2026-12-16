@@ -11,12 +11,13 @@ public struct RemoteUpdateStats: Sendable, Equatable {
     /// such rectangles for a pointer shape or a change of size).
     public var rectangleEncodings: [Int32]
 
-    /// Seconds from the update's first byte to its last decoded pixel. A
-    /// backend that decodes parts of an update on other threads adds the
-    /// time those threads spent on it, so that `duration` less `readWait`
-    /// less `callbackTime` is always the decoding work the update cost. With
-    /// such a backend the durations of one second's updates can add up to
-    /// more than a second.
+    /// Seconds the backend spent on the update, from taking up its first
+    /// byte to its last decoded pixel. Time the update waited, received,
+    /// behind the update before it is not counted. A backend that decodes
+    /// parts of an update on other threads adds the time those threads spent
+    /// on it, so that `duration` less `readWait` less `callbackTime` is
+    /// always the decoding work the update cost. With such a backend the
+    /// durations of one second's updates can add up to more than a second.
     public var duration: TimeInterval
 
     /// The part of `duration` spent waiting for bytes from the host.
