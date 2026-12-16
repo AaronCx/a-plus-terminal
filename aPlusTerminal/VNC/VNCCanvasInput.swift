@@ -134,7 +134,8 @@ enum VNCCanvasGesture: Hashable, Sendable, CaseIterable {
     }
 }
 
-/// "While the keyboard is up, the view follows the remote pointer."
+/// "While the keyboard is up, the view follows the remote pointer." The
+/// laptop pose always has a keyboard up: the drawn one below the fold.
 enum VNCPointerFollow {
     /// Why the canvas asks.
     enum Trigger: Sendable, CaseIterable {
@@ -152,11 +153,15 @@ enum VNCPointerFollow {
     /// and a tap near an edge would shift the picture under the second tap
     /// of a double click. There the view follows only when the visible part
     /// changes while the keyboard is up.
+    ///
+    /// `movedByTrackpad`: the pointer was last moved from the trackpad below
+    /// the fold. Then no finger on the canvas is over it, whatever the mode,
+    /// and it is followed.
     static func follows(_ trigger: Trigger, zoomed: Bool, controlEnabled: Bool, touchMode: Bool,
-                        keyboardUp: Bool, userMovingCanvas: Bool) -> Bool {
+                        keyboardUp: Bool, userMovingCanvas: Bool, movedByTrackpad: Bool = false) -> Bool {
         guard zoomed, controlEnabled, !userMovingCanvas else { return false }
         switch trigger {
-        case .pointerMoved: return !touchMode
+        case .pointerMoved: return !touchMode || movedByTrackpad
         case .viewportChanged: return keyboardUp || !touchMode
         }
     }
