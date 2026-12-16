@@ -594,8 +594,14 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// The screen changed shape under the fingers (a fold): what a touch
     /// holds is let go, pointer buttons and keys the app draws. Text that is
     /// still being typed, locked modifiers and hardware keys are not touched.
+    /// The trackpad below the fold leads the picture no longer: after an
+    /// unfold there is none, and in Touch mode the Standard layout follows
+    /// no move of the pointer, whoever reports it.
     func releaseTouchInput() {
         forgetDrawnKeys()
+        if pointerMovedByTrackpad {
+            pointerMovedByTrackpad = false
+        }
         if let connection, state == .connected, !heldButtons.isEmpty {
             let position = cursorPosition ?? .zero
             connection.pointer(x: Int(position.x), y: Int(position.y), buttons: [])

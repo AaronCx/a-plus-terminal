@@ -623,6 +623,32 @@ final class RemoteDeckInputTests: XCTestCase {
         XCTAssertTrue(end.down.isEmpty, "no key")
     }
 
+    /// I21, the end of the trackpad's lead (review finding, 2026-12-16). The
+    /// trackpad below the fold moved the pointer last, and then the app
+    /// unfolds, or folds again: the fold's handler lets go of what touches
+    /// hold, and of that lead with it. Flat, in Touch mode and zoomed, a
+    /// move that the host or the cursor bridge reports is then not followed,
+    /// as before the pose.
+    func testI21AFoldOrAnUnfoldEndsTheTrackpadsLead() {
+        let deck = bench()
+        func followsAMoveInTouchMode() -> Bool {
+            VNCPointerFollow.follows(.pointerMoved, zoomed: true, controlEnabled: true, touchMode: true,
+                                     keyboardUp: false, userMovingCanvas: false,
+                                     movedByTrackpad: deck.session.pointerMovedByTrackpad)
+        }
+        deck.session.sendPointer(.move, at: CGPoint(x: 9, y: 9), from: .deckTrackpad)
+        XCTAssertTrue(followsAMoveInTouchMode(), "in the pose the trackpad leads")
+        deck.unfold()
+        XCTAssertFalse(deck.session.pointerMovedByTrackpad, "the unfold ends it")
+        XCTAssertFalse(followsAMoveInTouchMode(), "flat in Touch mode, as before the pose")
+
+        deck.fold()
+        deck.session.sendPointer(.move, at: CGPoint(x: 19, y: 19), from: .deckTrackpad)
+        XCTAssertTrue(deck.session.pointerMovedByTrackpad)
+        deck.fold()
+        XCTAssertFalse(deck.session.pointerMovedByTrackpad, "any change of the screen's shape ends it")
+    }
+
     // MARK: Random hands
 
     /// I22. 500 rounds of random hands, seeded: five fingers, clicks, page
