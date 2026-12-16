@@ -13,9 +13,10 @@ encodes.
   `scripts/check-network-surface.sh` fails the build if a network-capable
   symbol appears outside the audited SSH / meshyy / VNC / local-network
   layers. The VNC layer includes PlusRFB, our own client in
-  `Packages/PlusRemote`: its sources, its tests and the package's scripts,
-  which open loopback sockets only. The rest of that package, `RemoteCore`
-  included, is outside the list. If your change legitimately needs network
+  `Packages/PlusRemote`: its sources; its tests, which open loopback sockets
+  only; and the package's scripts, whose capture relay, run by hand, listens
+  on loopback only and connects to the one upstream host its operator names.
+  The rest of that package, `RemoteCore` included, is outside the list. If your change legitimately needs network
   access, it belongs in an audited layer — or the allowlist grows in the same
   PR, where a reviewer sees both.
 - **Dependency policy is closed.** SwiftTerm, Citadel, swift-crypto, meshyy,
