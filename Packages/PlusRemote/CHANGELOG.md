@@ -6,6 +6,14 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `RemoteCore`: `RemoteKeyboard.releaseStickyModifiers(at:)` lets go of the
+  sticky modifiers alone, for an owner whose key bar or drawn keyboard has
+  left the screen. A locked modifier comes up, an armed one goes off with
+  nothing sent, and a modifier tap that still waits behind text is forgotten, so
+  it can never arrive later as a lone tap. Text that is being typed, keys
+  that are down and Caps Lock are not touched, and a modifier that a held
+  key or a click is using goes off with it. `docs/keyboard.md` (section 10)
+  has the row.
 - `RemoteCore`: a drawn fn key. `RemoteKeyPress.functionKeyUsage` is the
   key number of an fn key an app draws, the package's own, above every USB
   key number. While a drawn key with it is down, `RemoteKeyboard`'s fn layer

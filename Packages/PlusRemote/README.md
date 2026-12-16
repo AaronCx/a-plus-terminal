@@ -132,8 +132,9 @@ host, so that no user-interface framework is needed to describe either.
   `tapModifier(_:at:)` and `perform(_:at:)`. Around a click:
   `pointerButtonsWillGoDown(at:)` and `pointerButtonsDidGoUp(at:)`. Time:
   `nextDeadline` (when to call `advance(to:)` next, or nil) and
-  `advance(to:)`. Letting go: `releaseKeys(from:at:)`, `releaseAll(at:)`,
-  `reset()` and `setConfiguration(_:at:)`. What a key bar shows:
+  `advance(to:)`. Letting go: `releaseKeys(from:at:)`,
+  `releaseStickyModifiers(at:)`, `releaseAll(at:)`, `reset()` and
+  `setConfiguration(_:at:)`. What a key bar shows:
   `state(of:)`, `isCapsLockOn` and `pendingTextCount`. Its
   `RemoteKeyboard.Configuration` holds `commandSendsControl`,
   `repeatsHeldKeys`, `repeatDelay`, `repeatInterval`, `doubleTapWindow`,
