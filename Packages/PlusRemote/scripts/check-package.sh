@@ -10,8 +10,9 @@
 #      version;
 #   2. the files every checkout must have, and the clean-room rule naming
 #      each forbidden source;
-#   3. imports: Apple frameworks and the package's own modules only, each
-#      one on the list below;
+#   3. imports, in sources, tests and the scripts of scripts/: Apple
+#      frameworks and the package's own modules only, each one on the list
+#      below;
 #   4. the public interface: the API section of README.md names every public
 #      declaration this script can see;
 #   5. nothing personal or machine-specific in any file;
@@ -31,9 +32,10 @@ export LC_ALL=C
 tools_version='// swift-tools-version: 6.2'
 products='PlusARD PlusRFB RemoteCore'
 test_targets='PlusARDTests PlusRFBTests RemoteCoreTests'
-# Modules a source or test file may import. Extend it in the commit that
-# needs the framework; a module that is not Apple's or ours never goes here.
-allowed_imports='CommonCrypto CoreGraphics Foundation IOSurface Network PlusARD PlusRFB RemoteCore Synchronization XCTest zlib'
+# Modules a source, test or script file may import. Extend it in the commit
+# that needs the framework; a module that is not Apple's or ours never goes
+# here.
+allowed_imports='CommonCrypto CoreGraphics CryptoKit Foundation IOSurface Network PlusARD PlusRFB RemoteCore Synchronization XCTest zlib'
 forbidden_sources='LibVNC TigerVNC noVNC UltraVNC Marionette iShareScreen Pippin OrchardScreen OpenScreens'
 
 fail=0
@@ -52,6 +54,8 @@ else
 fi
 sources=$(printf '%s\n' "$files" | grep -E '^Sources/.*\.swift$' | LC_ALL=C sort || true)
 swift_files=$(printf '%s\n' "$files" | grep -E '^(Sources|Tests)/.*\.swift$' | LC_ALL=C sort || true)
+# The scripts run as `swift <file>` import modules too (rule 3).
+script_files=$(printf '%s\n' "$files" | grep -E '^scripts/.*\.swift$' | LC_ALL=C sort || true)
 
 # 1. The manifest. A call is recognised with or without white space before
 #    its parenthesis: both compile.
@@ -139,7 +143,7 @@ fi
 # 3. Imports. An import starts its line or follows a semicolon, and a block
 #    comment may stand in front of it.
 import_line='(^|;)[[:space:]]*(/\*([^*]|\*+[^*/])*\*+/[[:space:]]*)*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*((public|package|internal|fileprivate|private)[[:space:]]+)?import[[:space:]]+((struct|class|enum|protocol|typealias|func|var|let)[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*'
-bad_imports=$(printf '%s\n' "$swift_files" | while IFS= read -r file; do
+bad_imports=$(printf '%s\n%s\n' "$swift_files" "$script_files" | while IFS= read -r file; do
     if [[ -z "$file" ]]; then continue; fi
     { grep -oE "$import_line" "$file" || true; } | awk '{ print $NF }' | LC_ALL=C sort -u | while IFS= read -r module; do
         if [[ " $allowed_imports " != *" $module "* ]]; then echo "$file imports $module"; fi
