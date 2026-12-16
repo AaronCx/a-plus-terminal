@@ -6,6 +6,9 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `scripts/check-package.sh` checks the imports of the scripts in
+  `scripts/` as well as those of the sources and tests. `CryptoKit`, which
+  `scripts/rfbcap.swift` imports for its digests, joins the allowed list.
 - `PlusRFBBackend`: after `disconnect()` the owner no longer hears
   `.connecting`, also when `connect()` was called in the same turn of the
   main actor. Documentation only: `PlusRFBBackend` says that whole updates

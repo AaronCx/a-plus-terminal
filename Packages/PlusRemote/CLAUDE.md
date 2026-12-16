@@ -79,8 +79,9 @@ host's own names) and says how in its own documents, never in these.
 3. **Builds alone.** `swift build` and `swift test` pass in this folder with
    nothing else checked out, on macOS, and the package builds for the iOS
    simulator. Guard any use of UIKit with `#if canImport(UIKit)`. A
-   framework is imported only once it is on the list in
-   `scripts/check-package.sh`; add it there in the commit that needs it.
+   framework is imported, by a source, a test or a script of `scripts/`,
+   only once it is on the list in `scripts/check-package.sh`; add it there
+   in the commit that needs it.
 4. **Old toolchains count.** The manifest stays at swift-tools-version 6.2
    and the code uses nothing newer than Swift 6.2 and the macOS 26 and
    iOS 26 SDKs, until every CI toolchain that builds it has moved on. A
