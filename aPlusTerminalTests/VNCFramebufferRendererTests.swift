@@ -966,85 +966,272 @@ final class VNCCanvasGeometryTests: XCTestCase {
         withExtendedLifetime(window) {}
     }
 
-    /// An iPhone Duo folding into laptop mode resizes the canvas in place
-    /// (the Monitor never rebuilds it): a zoomed picture goes back to the
-    /// whole remote screen fitted to the new size, the cursor follows, and
-    /// the same display link keeps presenting.
+    // MARK: Z. A fold keeps the zoom (design 6.6)
+
+    /// The iPhone Duo flat, and above the fold in the laptop pose: the window
+    /// of 669 by 951, and its upper pane down to the band.
+    private let flat = CGSize(width: 669, height: 951)
+    private let top = CGSize(width: 669, height: 455.5)
+
+    /// The order in which a fold reaches the canvas: the laptop flag (with
+    /// the keyboard the pose counts as up) and the new size, as
+    /// `VNCFramebufferCanvas.updateUIView` and SwiftUI's layout bring them.
+    private enum FoldOrder: CaseIterable {
+        case together, flagFirst, sizeFirst, sizeFirstAndOneMorePass
+    }
+
+    /// What `updateUIView` and SwiftUI's layout do to the canvas at a fold.
+    private func fold(_ canvas: VNCCanvasScrollView, to size: CGSize, laptop: Bool, order: FoldOrder = .together) {
+        func flag() {
+            canvas.laptopLayout = laptop
+            canvas.input = VNCCanvasScrollView.InputState(pointerMode: canvas.input.pointerMode, keyboardUp: laptop)
+        }
+        func resize() {
+            canvas.frame = CGRect(origin: canvas.frame.origin, size: size)
+        }
+        switch order {
+        case .together:
+            flag()
+            resize()
+        case .flagFirst:
+            flag()
+            canvas.layoutIfNeeded()
+            resize()
+        case .sizeFirst:
+            resize()
+            canvas.layoutIfNeeded()
+            flag()
+        case .sizeFirstAndOneMorePass:
+            resize()
+            canvas.layoutIfNeeded()
+            canvas.setNeedsLayout()
+            canvas.layoutIfNeeded()
+            flag()
+        }
+        canvas.layoutIfNeeded()
+    }
+
+    /// The remote pixel in the middle of what the canvas shows. Not clamped
+    /// to the picture: a middle in the margin reads as a pixel outside it.
+    private func middlePixel(of canvas: VNCCanvasScrollView, content: CGSize) -> CGPoint {
+        let fitted = VNCPointMapping.fittedRect(content: content, in: canvas.imageView.bounds.size)
+        let middle = canvas.convert(CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: canvas.imageView)
+        return CGPoint(x: (middle.x - fitted.minX) / fitted.width * content.width,
+                       y: (middle.y - fitted.minY) / fitted.height * content.height)
+    }
+
+    /// How many points of the glass one remote pixel covers.
+    private func pointsPerPixel(of canvas: VNCCanvasScrollView, content: CGSize) -> CGFloat {
+        VNCPointMapping.fitScale(content: content, in: canvas.imageView.bounds.size) * canvas.zoomScale
+    }
+
+    /// Where the canvas shows a remote pixel, in its own coordinates (its
+    /// content's, zoom applied).
+    private func shownPoint(of pixel: CGPoint, in canvas: VNCCanvasScrollView, content: CGSize) -> CGPoint {
+        let inImage = VNCPointMapping.viewPoint(from: pixel, content: content, container: canvas.imageView.bounds.size)
+        return canvas.imageView.convert(inImage, to: canvas)
+    }
+
+    /// A canvas of `size` zoomed to `zoom` around the middle of the picture,
+    /// with Control on and the pointer `below` points under that middle, or
+    /// view-only (`below` nil).
+    private func zoomedCanvas(_ size: CGSize, content: CGSize, zoom: CGFloat, mode: VNCPointerMode,
+                              pointerBelow below: CGFloat?) -> (canvas: VNCCanvasScrollView, pointer: CGPoint?) {
+        let canvas = VNCCanvasScrollView(frame: CGRect(origin: .zero, size: size))
+        canvas.layoutIfNeeded()
+        canvas.input = VNCCanvasScrollView.InputState(pointerMode: mode, keyboardUp: false)
+        canvas.display(size: content, cursor: .init(shape: nil, hotspot: .zero, position: nil), controlEnabled: false)
+        canvas.setZoomScale(zoom, animated: false)
+        canvas.layoutIfNeeded()
+        canvas.contentOffset = CGPoint(x: size.width * (zoom - 1) / 2, y: size.height * (zoom - 1) / 2)
+        canvas.layoutIfNeeded()
+        guard let below else { return (canvas, nil) }
+        let middle = middlePixel(of: canvas, content: content)
+        let pointer = CGPoint(x: middle.x, y: middle.y + below / pointsPerPixel(of: canvas, content: content))
+        let offset = canvas.contentOffset
+        canvas.display(size: content, cursor: .init(shape: nil, hotspot: .zero, position: pointer), controlEnabled: true)
+        canvas.layoutIfNeeded()
+        XCTAssertEqual(canvas.contentOffset, offset, "flat, the pointer \(below) points below the middle is in view")
+        return (canvas, pointer)
+    }
+
+    /// Z1. An iPhone Duo folding into the laptop pose while zoomed resizes
+    /// the canvas in place (the Monitor never rebuilds it). One remote pixel
+    /// stays as large on the glass, the remote pixel in the middle stays in
+    /// the middle, the cursor follows, and the same display link keeps
+    /// presenting. Unfolded, the canvas shows what it showed before. In
+    /// view-only, and with Control on and the pointer in the middle, in both
+    /// pointer modes. (Step 2 went back to the whole remote screen here.)
     func testAFoldResizesTheCanvasInPlaceAndItKeepsPresenting() throws {
         let metal = try metalOrSkip()
-        let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 1920, height: 1080)
-        feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-        feed.endMessage()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene, "the test host's scene")
         let window = UIWindow(windowScene: scene)
-        // Flat: the Monitor's whole screen below the bars.
-        let canvas = VNCCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 669, height: 835))
-        // In the app the canvas sits below the bars; here, at the window's
-        // top, the status bar's safe area would offset the content.
-        canvas.contentInsetAdjustmentBehavior = .never
-        canvas.attach(renderer: feed.renderer)
-        window.addSubview(canvas)
-        canvas.layoutIfNeeded()
-        let pixel = CGPoint(x: 1500, y: 300)
-        canvas.display(size: content, cursor: .init(shape: nil, hotspot: .zero, position: pixel), controlEnabled: true)
-        canvas.presentFrame(at: CACurrentMediaTime())
-        XCTAssertEqual(canvas.presentedContentSize, content)
-        canvas.setZoomScale(2.5, animated: false)
-        canvas.layoutIfNeeded()
-        XCTAssertEqual(canvas.zoomScale, 2.5, accuracy: 1e-6, "no new size, no refit: the zoom stays")
-        XCTAssertTrue(canvas.isDisplayLinkRunning)
-
-        // Laptop pose: the canvas now ends at the fold.
+        // The Monitor's whole screen below the bars, and above the fold. On a
+        // 1920 by 1080 screen the picture is then narrower in the pose: its
+        // height decides.
+        let upright = CGSize(width: 669, height: 835)
         let laptop = CGSize(width: 669, height: 353.5)
-        canvas.laptopLayout = true
-        canvas.frame = CGRect(origin: .zero, size: laptop)
-        canvas.layoutIfNeeded()
-        XCTAssertEqual(canvas.zoomScale, 1, accuracy: 1e-6, "the whole remote screen again")
-        XCTAssertEqual(canvas.imageView.frame, CGRect(origin: .zero, size: laptop))
-        XCTAssertEqual(canvas.contentSize, laptop)
-        XCTAssertEqual(canvas.metalView.frame, VNCPointMapping.fittedRect(content: content, in: laptop),
-                       "aspect-fit in the area above the fold")
-        let cursorLayer = try XCTUnwrap(canvas.imageView.layer.sublayers?.first { $0.zPosition == 10 })
-        let anchor = VNCPointMapping.viewPoint(from: pixel, content: content, container: laptop)
-        XCTAssertEqual(cursorLayer.frame.origin.x, anchor.x, accuracy: 1e-3, "the cursor follows the refit")
-        XCTAssertEqual(cursorLayer.frame.origin.y, anchor.y, accuracy: 1e-3)
+        for (mode, control) in [(VNCPointerMode.touch, false), (.trackpad, true), (.touch, true)] {
+            let label = "\(mode), Control \(control)"
+            let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 1920, height: 1080)
+            feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
+            feed.endMessage()
+            let canvas = VNCCanvasScrollView(frame: CGRect(origin: .zero, size: upright))
+            // In the app the canvas sits below the bars; here, at the window's
+            // top, the status bar's safe area would offset the content.
+            canvas.contentInsetAdjustmentBehavior = .never
+            canvas.attach(renderer: feed.renderer)
+            window.addSubview(canvas)
+            canvas.layoutIfNeeded()
+            canvas.input = VNCCanvasScrollView.InputState(pointerMode: mode, keyboardUp: false)
+            canvas.display(size: content, cursor: .init(shape: nil, hotspot: .zero, position: nil), controlEnabled: false)
+            canvas.presentFrame(at: CACurrentMediaTime())
+            XCTAssertEqual(canvas.presentedContentSize, content)
+            canvas.setZoomScale(2.5, animated: false)
+            canvas.layoutIfNeeded()
+            XCTAssertEqual(canvas.zoomScale, 2.5, accuracy: 1e-6, "no new size, no refit: the zoom stays")
+            canvas.contentOffset = CGPoint(x: 669 * 1.5 / 2, y: 835 * 1.5 / 2)
+            canvas.layoutIfNeeded()
+            let middle = middlePixel(of: canvas, content: content)
+            XCTAssertEqual(middle.x, 960, accuracy: 1, label)
+            XCTAssertEqual(middle.y, 540, accuracy: 1, label)
+            let pointer = control ? middle : nil
+            canvas.display(size: content, cursor: .init(shape: nil, hotspot: .zero, position: pointer),
+                           controlEnabled: control)
+            let glass = pointsPerPixel(of: canvas, content: content)
+            XCTAssertTrue(canvas.isDisplayLinkRunning)
 
-        XCTAssertTrue(canvas.isDisplayLinkRunning, "still in its window: the same link runs on")
-        feed.write(feed.full, pattern: rendererTestPattern(seed: 2))
-        feed.endMessage()
-        XCTAssertTrue(feed.renderer.debugState.frameReady)
-        canvas.presentFrame(at: CACurrentMediaTime())
-        XCTAssertFalse(feed.renderer.debugState.frameReady, "the next frame was presented after the fold")
-        XCTAssertFalse(canvas.metalView.isHidden)
-        XCTAssertEqual(canvas.metalView.metalLayer.drawableSize, content, "still full resolution")
+            // The laptop pose: the canvas now ends at the fold.
+            fold(canvas, to: laptop, laptop: true)
+            let wanted = 2.5 * VNCPointMapping.fitScale(content: content, in: upright)
+                / VNCPointMapping.fitScale(content: content, in: laptop)
+            XCTAssertEqual(canvas.zoomScale, wanted, accuracy: 1e-6, "the zoom keeps a pixel's size: \(label)")
+            XCTAssertGreaterThan(canvas.zoomScale, 2.6, "and is larger in the shorter canvas: \(label)")
+            XCTAssertEqual(pointsPerPixel(of: canvas, content: content), glass, accuracy: 1e-6, label)
+            let posed = middlePixel(of: canvas, content: content)
+            XCTAssertEqual(posed.x, middle.x, accuracy: 1, "the same pixel in the middle: \(label)")
+            XCTAssertEqual(posed.y, middle.y, accuracy: 1, "the same pixel in the middle: \(label)")
+            XCTAssertEqual(canvas.imageView.bounds.size, laptop, "laid out for the area above the fold")
+            XCTAssertEqual(canvas.contentSize.width, laptop.width * canvas.zoomScale, accuracy: 0.01)
+            XCTAssertEqual(canvas.contentSize.height, laptop.height * canvas.zoomScale, accuracy: 0.01)
+            XCTAssertEqual(canvas.metalView.frame, VNCPointMapping.fittedRect(content: content, in: laptop),
+                           "aspect-fit in the area above the fold")
+            if let pointer {
+                let cursorLayer = try XCTUnwrap(canvas.imageView.layer.sublayers?.first { $0.zPosition == 10 })
+                let anchor = VNCPointMapping.viewPoint(from: pointer, content: content, container: laptop)
+                XCTAssertEqual(cursorLayer.frame.origin.x, anchor.x, accuracy: 1e-3, "the cursor follows the refit")
+                XCTAssertEqual(cursorLayer.frame.origin.y, anchor.y, accuracy: 1e-3)
+                XCTAssertTrue(canvas.bounds.contains(shownPoint(of: pointer, in: canvas, content: content)),
+                              "the pointer is in view: \(label)")
+            }
+
+            XCTAssertTrue(canvas.isDisplayLinkRunning, "still in its window: the same link runs on")
+            feed.write(feed.full, pattern: rendererTestPattern(seed: 2))
+            feed.endMessage()
+            XCTAssertTrue(feed.renderer.debugState.frameReady)
+            canvas.presentFrame(at: CACurrentMediaTime())
+            XCTAssertFalse(feed.renderer.debugState.frameReady, "the next frame was presented after the fold")
+            XCTAssertFalse(canvas.metalView.isHidden)
+            XCTAssertEqual(canvas.metalView.metalLayer.drawableSize, content, "still full resolution")
+
+            // Unfolded: the zoom and the place it had.
+            fold(canvas, to: upright, laptop: false)
+            XCTAssertEqual(canvas.zoomScale, 2.5, accuracy: 1e-6, "back to the zoom it had: \(label)")
+            let back = middlePixel(of: canvas, content: content)
+            XCTAssertEqual(back.x, middle.x, accuracy: 1, "and the same pixel in the middle: \(label)")
+            XCTAssertEqual(back.y, middle.y, accuracy: 1, "and the same pixel in the middle: \(label)")
+            XCTAssertEqual(canvas.imageView.bounds.size, upright)
+            canvas.removeFromSuperview()
+        }
         withExtendedLifetime(window) {}
     }
 
-    /// The laptop flag and the new size can reach the canvas in either order.
+    /// Z1, with the pointer low. Control on, zoom 4 on a remote screen of
+    /// 2560 by 1600: the pose shows half the height, and the picture moves
+    /// at the fold just far enough to keep the pointer in view, by design
+    /// 6.6's table. The zoom stays 4, and the unfold leaves the picture
+    /// where the fold put it. Trackpad and Touch mode alike: in the pose a
+    /// keyboard is up, the drawn one.
+    func testAFoldWithThePointerLowMovesThePictureJustFarEnoughAndTheUnfoldLeavesIt() {
+        let screen = CGSize(width: 2560, height: 1600)
+        for mode in [VNCPointerMode.trackpad, .touch] {
+            for (below, moves) in [(CGFloat(0), CGFloat(0)), (150, 0), (250, 70), (350, 170), (420, 240)] {
+                let label = "\(mode), the pointer \(below) points below the middle"
+                let (canvas, pointer) = zoomedCanvas(flat, content: screen, zoom: 4, mode: mode, pointerBelow: below)
+                let middle = middlePixel(of: canvas, content: screen)
+                let glass = pointsPerPixel(of: canvas, content: screen)
+
+                fold(canvas, to: top, laptop: true)
+                XCTAssertEqual(canvas.zoomScale, 4, accuracy: 1e-6, "the zoom is the same: \(label)")
+                XCTAssertEqual(pointsPerPixel(of: canvas, content: screen), glass, accuracy: 1e-6, label)
+                let posed = middlePixel(of: canvas, content: screen)
+                XCTAssertEqual(posed.x, middle.x, accuracy: 1, label)
+                XCTAssertEqual((posed.y - middle.y) * glass, moves, accuracy: 1, "the picture moves: \(label)")
+                let seen = shownPoint(of: pointer ?? .zero, in: canvas, content: screen).y - canvas.contentOffset.y
+                XCTAssertGreaterThanOrEqual(seen, 47.9, "the pointer is in view in the pose: \(label)")
+                XCTAssertLessThanOrEqual(seen, top.height - 47.9, "the pointer is in view in the pose: \(label)")
+
+                fold(canvas, to: flat, laptop: false)
+                XCTAssertEqual(canvas.zoomScale, 4, accuracy: 1e-6, "unfolded: \(label)")
+                let back = middlePixel(of: canvas, content: screen)
+                XCTAssertEqual(back.x, middle.x, accuracy: 1, label)
+                XCTAssertEqual((back.y - middle.y) * glass, moves, accuracy: 1, "the unfold leaves it: \(label)")
+            }
+        }
+    }
+
+    /// Z2. The laptop flag and the new size can reach the canvas in either
+    /// order, and with another layout pass between them: the size alone is
+    /// no fold, the flag that follows refits it, and every order ends alike,
+    /// in the pose and unfolded again. In view-only, and with Control on and
+    /// the pointer low, in both pointer modes.
     func testAFoldRefitsWhicheverOfTheFlagAndTheSizeArrivesFirst() {
-        let canvas = VNCCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 669, height: 835))
-        canvas.layoutIfNeeded()
-        canvas.display(size: content, cursor: .init(shape: nil, hotspot: .zero, position: nil), controlEnabled: false)
-        canvas.setZoomScale(2.5, animated: false)
-        canvas.layoutIfNeeded()
+        let screen = CGSize(width: 2560, height: 1600)
+        let alone = zoomedCanvas(flat, content: screen, zoom: 2.5, mode: .touch, pointerBelow: nil).canvas
+        alone.frame = CGRect(origin: .zero, size: top)
+        alone.layoutIfNeeded()
+        XCTAssertEqual(alone.zoomScale, 2.5, accuracy: 1e-6, "the size alone is not a fold")
+        XCTAssertEqual(alone.imageView.bounds.size, flat, "and lays nothing out again")
+        alone.laptopLayout = true
+        alone.layoutIfNeeded()
+        XCTAssertEqual(alone.zoomScale, 2.5, accuracy: 1e-6, "the flag that follows refits it, and keeps the zoom")
+        XCTAssertEqual(alone.imageView.bounds.size, top)
 
-        let laptop = CGSize(width: 669, height: 353.5)
-        canvas.frame = CGRect(origin: .zero, size: laptop)
-        canvas.layoutIfNeeded()
-        XCTAssertEqual(canvas.zoomScale, 2.5, accuracy: 1e-6, "the size alone is not a fold")
-        canvas.laptopLayout = true
-        canvas.layoutIfNeeded()
-        XCTAssertEqual(canvas.zoomScale, 1, accuracy: 1e-6, "the flag that follows refits it")
-        XCTAssertEqual(canvas.imageView.frame, CGRect(origin: .zero, size: laptop))
-
-        // And back out of laptop mode, zoomed again.
-        canvas.setZoomScale(2, animated: false)
-        canvas.layoutIfNeeded()
-        canvas.laptopLayout = false
-        canvas.frame = CGRect(x: 0, y: 0, width: 669, height: 835)
-        canvas.layoutIfNeeded()
-        XCTAssertEqual(canvas.zoomScale, 1, accuracy: 1e-6)
-        XCTAssertEqual(canvas.imageView.frame, CGRect(x: 0, y: 0, width: 669, height: 835))
+        for (mode, below) in [(VNCPointerMode.touch, CGFloat?.none), (.trackpad, 420), (.touch, 420)] {
+            for zoom in [CGFloat(2.5), 4] {
+                var first: (order: FoldOrder, end: [CGFloat])?
+                for order in FoldOrder.allCases {
+                    let label = "\(order), \(mode), zoom \(zoom), pointer \(String(describing: below))"
+                    let (canvas, pointer) = zoomedCanvas(flat, content: screen, zoom: zoom, mode: mode,
+                                                         pointerBelow: below)
+                    let middle = middlePixel(of: canvas, content: screen)
+                    fold(canvas, to: top, laptop: true, order: order)
+                    XCTAssertEqual(canvas.zoomScale, zoom, accuracy: 1e-6, "the zoom is kept: \(label)")
+                    XCTAssertEqual(canvas.imageView.bounds.size, top, "laid out for the pose: \(label)")
+                    let posed = middlePixel(of: canvas, content: screen)
+                    if let pointer {
+                        let seen = shownPoint(of: pointer, in: canvas, content: screen).y - canvas.contentOffset.y
+                        XCTAssertTrue(seen >= 47.9 && seen <= top.height - 47.9, "the pointer is in view: \(label), \(seen)")
+                    } else {
+                        XCTAssertEqual(posed.x, middle.x, accuracy: 1, "the same pixel in the middle: \(label)")
+                        XCTAssertEqual(posed.y, middle.y, accuracy: 1, "the same pixel in the middle: \(label)")
+                    }
+                    fold(canvas, to: flat, laptop: false, order: order)
+                    XCTAssertEqual(canvas.zoomScale, zoom, accuracy: 1e-6, "unfolded: \(label)")
+                    XCTAssertEqual(canvas.imageView.bounds.size, flat, "laid out flat again: \(label)")
+                    let back = middlePixel(of: canvas, content: screen)
+                    let end = [posed.x, posed.y, back.x, back.y]
+                    guard let first else {
+                        first = (order, end)
+                        continue
+                    }
+                    for (index, value) in end.enumerated() {
+                        XCTAssertEqual(value, first.end[index], accuracy: 1,
+                                       "\(label) ends as \(first.order) does: \(end) and \(first.end)")
+                    }
+                }
+            }
+        }
     }
 
     /// Any phone rotating while zoomed: the zoom stays, and the picture is
