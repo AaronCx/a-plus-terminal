@@ -40,7 +40,8 @@ final class FuzzTests: FuzzTestCase {
 
     private static func targets(_ name: String) -> [String] { formats.map { "\(name)-\($0.name)" } }
 
-    private static let all: [String] = ["handshake", "handshake-bytes", "framer", "framer-edges", "framer-bytes"]
+    private static let all: [String] = ["handshake", "handshake-bytes", "framer", "framer-edges", "framer-bytes",
+                                        "framer-standard"]
         + targets("raw") + targets("copyrect") + targets("hextile") + targets("zrle") + targets("cursor") + targets("mixed")
         + ["recording", "zrle-tile", "hextile-length", "inflate", "cut-text", "client"]
 
@@ -210,7 +211,7 @@ final class FuzzTests: FuzzTestCase {
     // MARK: The framer
 
     func testTheFramer() throws {
-        try skipUnlessNamed(["framer", "framer-edges", "framer-bytes"])
+        try skipUnlessNamed(["framer", "framer-edges", "framer-bytes", "framer-standard"])
         let everything: [Int32] = [RFBNumbers.Encoding.raw, RFBNumbers.Encoding.copyRect, RFBNumbers.Encoding.hextile,
                                    RFBNumbers.Encoding.zrle, RFBNumbers.PseudoEncoding.cursor]
         let bases = FuzzBases<FuzzSession>()
@@ -237,6 +238,87 @@ final class FuzzTests: FuzzTestCase {
             one.about = "any bytes"
             checkFraming(bytes, width: 300, height: 200, format: DecoderTestCase.clientFormats[one.generator.below(3)].reference, one)
         }
+        // The other targets run under limits small enough for short inputs.
+        // This one runs under the real ones, with sizes and places at their
+        // edges, and messages that carry next to no data, so that it stays
+        // as cheap.
+        fuzz("framer-standard", cases: 3_000) { one in
+            let format = DecoderTestCase.clientFormats[one.generator.below(3)].reference
+            let sizes = [(16_384, 2_441), (2_441, 16_384), (16_384, 1), (1, 16_384), (6_325, 6_324), (1, 1)]
+            let (width, height) = sizes[one.generator.below(sizes.count)]
+            one.about = "headers at the real limits"
+            checkFraming(Self.standardEdges(width, height, using: &one.generator), width: width, height: height,
+                         format: format, one, limits: .standard)
+        }
+    }
+
+    /// Updates whose rectangles have no area, and changes of size, with
+    /// every size and place drawn from where the real limits break
+    /// (rfb.md 19, rows 5, 7, 8, 11 and 19).
+    private static func standardEdges(_ width: Int, _ height: Int, using generator: inout SplitMix64) -> [UInt8] {
+        let limits = RFBLimits.standard
+        var bytes: [UInt8] = []
+        var screen = (width: width, height: height)
+        func edge(_ bound: Int, _ largest: Int = 0xffff) -> Int {
+            // Mostly a value that is accepted, at or next to the bound, so
+            // that a stream gets to its later rectangles.
+            guard generator.below(16) == 0 else {
+                let accepted = [0, 1, bound - 1, bound, generator.below(max(0, bound) + 1)]
+                return min(max(0, accepted[generator.below(accepted.count)]), max(0, bound), largest)
+            }
+            return FuzzStream.edge(bound: bound, largest: largest, using: &generator)
+        }
+        for _ in 0..<(1 + generator.below(3)) {
+            let count = generator.below(6)
+            bytes += [0, 0] + u16(generator.below(4) == 0 ? edge(count) : count)
+            rectangles: for _ in 0..<count {
+                let encodings: [Int32] = [0, 1, 5, 16, -239, -223, -223, -224]
+                let encoding = encodings[generator.below(encodings.count)]
+                switch encoding {
+                case -223:
+                    // A side at its bound, or the other side at the most
+                    // pixels the first leaves room for.
+                    let side = edge(limits.framebufferSide)
+                    let room = side == 0 ? limits.framebufferSide : min(limits.framebufferSide, limits.framebufferPixels / side)
+                    let other = generator.below(2) == 0 ? edge(room) : edge(limits.framebufferSide)
+                    var new = generator.below(2) == 0 ? (side, other) : (other, side)
+                    if generator.below(4) == 0 {
+                        // Exactly the most pixels, or one row or column
+                        // more.
+                        let exact = [(5_000, 8_000), (8_000, 5_000), (2_500, 16_000), (16_000, 2_500), (6_400, 6_250)]
+                        new = exact[generator.below(exact.count)]
+                        if generator.below(3) == 0 { new.0 += 1 }
+                    }
+                    bytes += rectHeader(edge(9), edge(9), new.0, new.1, encoding)
+                    if (1...limits.framebufferSide).contains(new.0), (1...limits.framebufferSide).contains(new.1),
+                       new.0 * new.1 <= limits.framebufferPixels {
+                        screen = new
+                    }
+                case -239:
+                    // No area: no data, whatever the other side says.
+                    let side = edge(limits.cursorSide)
+                    let (w, h) = generator.below(2) == 0 ? (side, 0) : (0, side)
+                    bytes += rectHeader(edge(9), edge(9), w, h, encoding)
+                case -224:
+                    // The update ends here (rfb.md 8.3).
+                    bytes += rectHeader(0, 0, 0, 0, encoding)
+                    break rectangles
+                default:
+                    let w = generator.below(2) == 0 ? 0 : edge(screen.width)
+                    let h = w == 0 ? edge(screen.height) : 0
+                    bytes += rectHeader(edge(max(0, screen.width - w)), edge(max(0, screen.height - h)), w, h, encoding)
+                    switch encoding {
+                    case 1: bytes += u16(edge(max(0, screen.width - w))) + u16(edge(max(0, screen.height - h)))
+                    case 16:
+                        // rfb.md 19, row 11, for a rectangle of no area.
+                        let length = edge(1_024, 1_100)
+                        bytes += u32(UInt32(length)) + FuzzStream.anyBytes(length, using: &generator)
+                    default: break
+                    }
+                }
+            }
+        }
+        return bytes
     }
 
     /// Messages in which every count, length, size and place is drawn from
@@ -320,13 +402,14 @@ final class FuzzTests: FuzzTestCase {
         return bytes
     }
 
-    private func checkFraming(_ bytes: [UInt8], width: Int, height: Int, format: ReferenceDecoder.Format, _ one: FuzzCase) {
+    private func checkFraming(_ bytes: [UInt8], width: Int, height: Int, format: ReferenceDecoder.Format, _ one: FuzzCase,
+                              limits: RFBLimits = FuzzTests.limits) {
         one.input = bytes
         let client = RFBPixelFormat(Self.choice(format))
         let size = RemotePixelSize(width: width, height: height)
         let chunking = Self.chunking(for: bytes, one)
-        let whole = FramerRun.play(bytes, format: client, size: size, limits: Self.limits)
-        let other = FramerRun.play(bytes, chunking: chunking, format: client, size: size, limits: Self.limits)
+        let whole = FramerRun.play(bytes, format: client, size: size, limits: limits)
+        let other = FramerRun.play(bytes, chunking: chunking, format: client, size: size, limits: limits)
         for run in [whole, other] {
             // 2: the whole piece was used, or the stream was refused, and no
             // piece made more items than its bytes allow (rfb.md 19, row
@@ -334,8 +417,8 @@ final class FuzzTests: FuzzTestCase {
             one.check(run.failure != nil || run.offered == bytes.count, "\(run.offered) of \(bytes.count) bytes were taken")
             one.check(run.mostItemsAheadOfBytes <= 6, "\(run.mostItemsAheadOfBytes) items too many for their bytes")
             // 3.
-            one.check(run.mostAssembling <= Self.limits.cutTextKeptBytes, "\(run.mostAssembling) bytes put together")
-            one.check(run.ledgerPeak <= run.largestPiece + Self.limits.cutTextKeptBytes, "\(run.ledgerPeak) received bytes held")
+            one.check(run.mostAssembling <= limits.cutTextKeptBytes, "\(run.mostAssembling) bytes put together")
+            one.check(run.ledgerPeak <= run.largestPiece + limits.cutTextKeptBytes, "\(run.ledgerPeak) received bytes held")
             one.check(run.retainedAfterwards == 0, "\(run.retainedAfterwards) received bytes still held")
         }
         // 4.
@@ -352,7 +435,7 @@ final class FuzzTests: FuzzTestCase {
         // 7 and 8: the items are those of the plain reading, the ends of
         // updates among them.
         let expected = ReferenceFramer(bytes, width: width, height: height, format: format, listed: DecodeHarness.listed,
-                                       limits: Self.limits)
+                                       limits: limits)
         one.wasAccepted = expected.end != .refused
         one.check((whole.failure != nil) == (expected.end == .refused), "\(String(describing: whole.failure)), expected \(expected.end)")
         if whole.failure == nil { one.check(whole.isBetweenMessages == (expected.end == .between), "ends elsewhere") }
@@ -818,8 +901,10 @@ final class FuzzTests: FuzzTestCase {
         fuzz("client", cases: 700, weight: 0.01) { one in
             let (index, session) = bases.base(for: one) { generator in
                 let index = generator.below(3)
+                // Changes of size are more frequent here than elsewhere: what
+                // the client writes in answer to them is checked here only.
                 return (index, FuzzSession(format: DecoderTestCase.clientFormats[index].reference, encodings: everything,
-                                           others: true, using: &generator))
+                                           others: true, sizeChangeOdds: 3, using: &generator))
             }
             var stream = session.stream
             one.about = stream.mutate(splicing: stream.bytes, using: &one.generator)
@@ -879,6 +964,23 @@ final class FuzzTests: FuzzTestCase {
             one.check(error?.message != RFBFailure.internalError.message(host: EngineRun.host, port: EngineRun.port), "an internal error")
             // 7.
             one.check(run.sink.endCount == expected.updates, "\(run.sink.endCount) end calls, \(expected.updates) updates are whole")
+            // What the client wrote in answer: its two opening messages and
+            // then update requests only, never more of them than the two of
+            // the start and one for each update header it read (rfb.md 19,
+            // row 32), however often the host changed the size. Nothing, when
+            // the first piece already ended the connection: what waited to
+            // be written is dropped then.
+            let writes = ClientWrites(run.stream.written, after: ServerBytes.clientHandshake.count)
+            let headers = ReferenceFramer(stream.bytes, width: session.width, height: session.height, format: session.format,
+                                          listed: DecodeHarness.listed, limits: Self.limits)
+                .items.filter { $0 == .updateBegin }.count
+            let opening = [RFBNumbers.ClientMessageType.setPixelFormat, RFBNumbers.ClientMessageType.setEncodings]
+            one.check(writes.isWhole && (writes.types.isEmpty || (writes.types.prefix(2) == opening[...]
+                          && writes.types.dropFirst(2).allSatisfy { $0 == RFBNumbers.ClientMessageType.framebufferUpdateRequest })),
+                      "the client wrote \(writes.types)")
+            let mostRequests = options.limits.requestsOutstanding + headers
+            one.check(writes.requests.count <= mostRequests,
+                      "\(writes.requests.count) requests for \(headers) update headers, \(mostRequests) are the most")
             // 8. A stream that ends inside a message is refused by the plain
             // decoder and leaves the client waiting.
             one.wasAccepted = refusal == nil
