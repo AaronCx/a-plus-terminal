@@ -21,6 +21,13 @@ extension TestSeed {
     static let doubleTapWindow: TimeInterval? = ProcessInfo.processInfo
         .environment["APLUSTERMINAL_TEST_DOUBLE_TAP_WINDOW"].flatMap(TimeInterval.init).flatMap { $0 > 0 ? $0 : nil }
 
+    /// `APLUSTERMINAL_TEST_NO_SYSTEM_KEYBOARD=1`: the Monitor's text view
+    /// brings up its key bar and no keyboard, which is how iOS shows it with
+    /// a hardware keyboard attached. Whether a simulator shows its software
+    /// keyboard depends on what it was last used for.
+    static let hidesSystemKeyboard =
+        ProcessInfo.processInfo.environment["APLUSTERMINAL_TEST_NO_SYSTEM_KEYBOARD"] == "1"
+
     /// `APLUSTERMINAL_TEST_VNC_RECORDER=1`: every monitor this launch opens
     /// gets a `DebugRecordingBackend` instead of a real connection.
     static let recordsMonitorInput =

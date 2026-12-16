@@ -810,6 +810,20 @@ final class MonitorInputUITests: XCTestCase {
     /// U8, turned. One row in landscape: the fixed keys, then the strip.
     /// The canvas ends above the bar, and the keyboard survives the turn.
     func testTheBarHasOneRowInLandscape() throws {
+        try assertOneRowInLandscape()
+    }
+
+    /// The same with a hardware keyboard: the bar is alone at the bottom.
+    /// On iOS 26 it once kept the two rows of the portrait bar there, in the
+    /// height of one, because its content was drawn before the new layout
+    /// was stored.
+    func testTheBarAloneHasOneRowInLandscape() throws {
+        app.launchEnvironment["APLUSTERMINAL_TEST_NO_SYSTEM_KEYBOARD"] = "1"
+        try assertOneRowInLandscape()
+        XCTAssertFalse(keyBar.softwareKeyboardShown, "this is the bar without a keyboard")
+    }
+
+    private func assertOneRowInLandscape() throws {
         // Whatever happens below, the next test starts upright.
         addTeardownBlock {
             XCUIDevice.shared.orientation = .portrait

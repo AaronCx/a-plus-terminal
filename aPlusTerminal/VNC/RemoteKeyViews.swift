@@ -321,6 +321,11 @@ final class RemoteTextInputView: RemoteKeyCaptureView, UIKeyInput {
     }
 
     override var inputAccessoryView: UIView? { accessoryBar }
+
+    #if DEBUG
+    private let noKeyboard = UIView(frame: .zero)
+    override var inputView: UIView? { TestSeed.hidesSystemKeyboard ? noKeyboard : nil }
+    #endif
 }
 
 extension RemoteKeyPress {

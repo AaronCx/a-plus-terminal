@@ -161,6 +161,11 @@ one after the other, and how fast the pointer feels.
 - **A menu that did not say it had closed.** SwiftUI's `Menu` reported the end
   of a menu 35 to 55 seconds late, which left the pill awake for good. The
   pill's menus are UIKit's.
+- **The bar alone, turned to landscape** (26.2 and 26.5, not 27.2). With no
+  software keyboard the bar kept the two rows of portrait, stretched, in the
+  height of one: SwiftUI drew it just before the new layout was stored. The
+  layout is now stored a moment later, and a UI test turns the phone with the
+  keyboard left out. Worth a look with a real Bluetooth keyboard.
 - **Caps Lock's dot.** Because the Caps Lock key's own press still carries the
   flag when it switches off, the dot on the bar's Shift key stays on until the
   next hardware key.
