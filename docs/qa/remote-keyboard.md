@@ -3,8 +3,9 @@
 N is the first TestFlight build (the beta scheme) cut from `develop` after the
 pull request that added this file has merged. Its number goes into the line
 above and into the one message that asks Aaron to run the list. The Duo rows
-(Q35) need a build with laptop mode compiled in; `docs/qa/duo-laptop-mode.md`
-says how to make one.
+(Q35, and Q37 to Q46 on the drawn keyboard of the laptop pose) need a build
+with laptop mode compiled in; `docs/qa/duo-laptop-mode.md` says how to make
+one.
 
 Contents: [what the simulator showed](#what-the-simulator-showed),
 [what the key harness showed](#what-the-key-harness-showed),
@@ -12,9 +13,10 @@ Contents: [what the simulator showed](#what-the-simulator-showed),
 
 ## What the simulator showed
 
-Observed on 2026-12-12 and 2026-12-13 with Xcode 27.2, while this was built.
-Nothing here says anything about a device, a real hardware keyboard, real
-fingers, a Mac or a Windows host.
+Observed on 2026-12-12 and 2026-12-13 with Xcode 27.2, while this was built,
+and for the laptop pose's drawn keyboard on 2026-12-16. Nothing here says
+anything about a device, a real hardware keyboard, real fingers, a Mac or a
+Windows host.
 
 **Where.**
 
@@ -53,10 +55,37 @@ device may still differ.
 | E9 | Does a drag gesture on the whole pill let taps through to its buttons and menus? | 26.5: taps get through, but a press that starts on an item that opens a menu opens the menu at touch-down and never drags | The pill has a grip at its leading end, 32 points wide. The divider and the items that act on a tap drag it too (a tap on them still acts) |
 | E10 | Two fingers on the canvas: who is asked whether the scroll view's own pinch may begin? Does allowing it take the touches from the pointer, and does refusing it leave the scroll running? Is the canvas asked which recognizers may run together? Can a scroll and a pinch, or a scroll and a drag, both run? | 26.5. **Trackpad mode:** both are asked, first the trackpad surface the touches hit, then the canvas, and both give the one answer. Allowed: the surface's touches are cancelled, the canvas zooms, and nothing reached the host. Refused (two fingers up by 131 points while moving apart by 24): the scroll ran on, eight wheel steps, no zoom. **Touch mode:** the canvas is asked, for its own five recognizers and for the scroll view's pan and pinch, and it is also who is asked which of them may run together, in both orders. Two fingers that land together and move on a slant: apart by 100 points and up by 40 was a zoom and no wheel step, up by 131 and apart by 24 a scroll and no zoom, in both modes. The second finger 150 ms after the first, then both moving: a scroll, with no left button. The first finger 44 points ahead before the second lands: a drag from start to finish, with no wheel step and no zoom (the canvas's pinch used to begin beside it). Three fingers that land one after the other could not be made: when the third landed, the touches XCTest makes had lifted one of the first two, so there were never three on the canvas. Whether `delaysContentTouches` changes how a pinch feels cannot be seen in a simulator (row Q27) | No fallback: the scroll view keeps its own pinch. Three pairs were added to those that never run together. The two-finger tap and the canvas's pinch: without it every pinch in Touch mode ended in a right click on the host. The tap and the long press: "A press that is held" below. The drag and the canvas's pinch, so that a pinch whose first finger moved early does not drag on the host while it zooms. And a pinch does not begin with three fingers down in Control mode |
 | E11 | Does a key view keep first responder? | Through a rotation: yes. The text view through a pill menu, opened and closed: yes (27.2, and 26.5). To the Home screen and back: the text view is given up when the app stops being active and takes the keys again on return, and the keyboard comes back. A real fold on the Duo, flat to laptop and back, with the keyboard up: yes, and a locked Shift stayed locked. A pop-out: not observed, no simulator has Picture in Picture | Nothing for the text view. The view for hardware keys gives the keys up while a pill menu is open and takes them again after it: "A menu and a bare keyboard" below |
-| E12 | In the Duo's laptop pose, where is the bar? | **Above the band.** The bar's frame was 52 points tall and ended exactly at the band's top edge; the keyboard's keys began below the band. The remote picture ended at the bar's top edge | Nothing: the strip above the band is what the rule was written for |
+| E12 | In the Duo's laptop pose, where is the bar? | **Above the band.** The bar's frame was 52 points tall and ended exactly at the band's top edge; the keyboard's keys began below the band. The remote picture ended at the bar's top edge | Nothing then. Since then the pose draws its own keyboard below the fold, and neither the system keyboard nor the bar shows there: O1 to O11 below |
 | E13 | Is `deleteBackward` called again and again while the keyboard's delete key is held? | **No**: a press of 2.5 seconds made by XCUITest called it once (26.5) | Nothing to change. A real finger on a device is still to be tried (row Q3) |
 | E14 | How does XCUITest's typing arrive? | `typeText` arrives as one `insertText` per character, above a software keyboard and with the bar alone; its delete character arrives as `deleteBackward`. With the view for hardware keys in focus, `typeText` fails: XCUITest wants a text input. `typeKey` was not tried | The UI tests check the exact key events for typed text |
 | E15 | Does secure typing take effect on the hidden view, without giving up the keys? | Yes. On 26.5 the system leaves the keyboard out of screenshots while it is on, which only a secure keyboard gets; the bar stays, every typed character arrives, and the view does not resign. Off again, the keyboard is back in screenshots. With the bar alone (27.2), hardware keys and typed text arrive in both states. Which keyboard the eye sees, a third-party keyboard and the dictation key need a device | Nothing: the Secure Typing key stays. Row Q13 |
+
+### The drawn keyboard in the laptop pose (O1 to O11)
+
+Observed on 2026-12-16 on the iPhone Duo simulator, iOS 27.2, in a Debug
+build with the fold flag (`DUO_SDK`), folded with a hinge helper that moves
+the simulator's own hinge (the laptop pose is the inner display in
+landscape-left at 110 degrees). Touches came from XCUITest; where a row
+says "seam", it ran on the iPhone 17 Pro simulator, iOS 26.5, with the Debug
+fold seam (`APLUSTERMINAL_TEST_DUO_FOLD=laptop`), because XCTest's
+non-public way to make several fingers at once reaches nothing on the Duo's
+inner display. Temporary log lines, never committed, read the window's
+insets, the touch times and the fold regions. Nothing here says anything
+about a device or real fingers.
+
+| # | Question | Seen | What followed |
+|---|---|---|---|
+| O1 | The window's safe-area insets in the pose, with and without the system keyboard up before the fold. Is the window 669 by 951 with the band at 455.5 both times? | Yes, both times: the window 669 by 951, the band (0, 455.5, 669, 40). The insets read top 82, left 0, bottom 34, right 0, and the keyboard never entered them: the pose began with the keyboard up. The top value is not one the deck reads. Turned to landscape-right at 110 degrees the app kept the same window, band and pose | Nothing |
+| O2 | Where are the caps and the trackpad, in window coordinates? | Keys from (6, 503.67), 657 by 272; trackpad from (6, 783.67), 657 by 133.5. The design's numbers are 0.17 points higher: the simulator's band ends at 495.67 in XCUITest's frames | Nothing |
+| O3 | Does a key right under the band get its touch, and is a touch on the band delivered to anything? | esc and the sixth place of the top row, tapped 9.5 points under the band, sent their keys. Two taps on the band reached nothing | Nothing |
+| O4 | The time from a touch's own time stamp to the deck, for tab, Caps Lock, left ⇧ and fn against G, with the app deferring the system's edge gestures at the sides and without | With it 1.5 to 2.0 ms on average for each key (fn 4.5, its first touch 17.6); without it 1.8 to 3.1. No difference either way | Kept: synthesized touches may not meet the system's edge gate as a finger does, so the run cannot show what the deferral saves. Row D18 |
+| O5 | A real fold with the system keyboard up, and back | The keyboard slid away over an empty lower pane and the drawn one appeared; the keys went to the drawn keyboard. Unfolded, the system keyboard came back with its bar. One connection, nothing held down | Nothing |
+| O6 | A slow fold, 180 to 100 degrees over eight seconds, and back | The pose began once and ended once | Nothing |
+| O7 | A real unfold with a key held, and with a trackpad drag held, zoomed in, and back | A held through an unfold: it repeated, came up at the unfold, and nothing came after; nothing held, one connection (two runs). A trackpad button held through a real unfold could not be made: on the Duo, XCUITest's tap and the touch after it arrive more than 0.35 seconds apart, and through the seam the multi-finger driver doubled touches, so whether the button came up at the unfold or at the lift is not known. **Zoom**, on our own test server in our own container (a 1280 by 800 screen), pinched to 2.40 flat, then a real fold, unfold and fold, the canvas's own numbers written to the log: with the pointer in the middle the zoom stayed 2.40, one remote pixel stayed 1.26 points on the glass, and the pixel in the middle stayed (640, 400), every time. With the pointer 408 points below the middle, the fold moved the picture up 229 points, which left the pointer 48 points above the fold, at the same zoom; the unfold kept that place, and the next fold came back to the same picture. Unfolded there, the lowest 202 points of the canvas showed the black below the picture, as keeping the place means. An upright screen, 1080 by 1920, at 2.40: 4.00 in the pose (the limit, so a pixel was 0.95 points where it had been 1.19), 1.92 unfolded at that same size, and the pixel (540, 960) in the middle throughout. In Touch mode, zoomed in the pose, the trackpad below the fold moved the pointer to the left and the picture followed it, 48 points inside the edge, until the picture's own edge. | Keys and zoom: nothing. The held button: row D21 |
+| O8 | ⌘ held while another finger taps the trackpad and then the picture; two fingers on two keys (seam) | ⌘ went down before the first click and came up last; ⇧ and A in one event gave ⇧ around the A; two fingers on the trackpad a right click; A and S overlapping gave both in the order they landed. The driver doubled some touches; where it did not, the order was the designed one | Nothing |
+| O9 | A pill menu in the pose, and the Dictate key's sheet: is there any keyboard? Does the sheet lie across the fold? | No keyboard and no bar with any menu; the keys came back to the drawn keyboard after it. The dictation sheet covers the lower pane from about the second row down and does not cross the fold; the system's speech prompt stands above the fold. The app did not stop this time | Reported: where the sheet stands is row D8 |
+| O10 | How does XCUITest see a cap, and how long does reading all of them take? | A cap is an element of type key, labelled with its legend and found by its identifier. One snapshot gives all 78 in about 0.05 seconds; twenty quick taps typed all twenty letters in order. A point measured from the application's corner reaches nothing on the Duo simulator, one from the window's corner does | The UI tests touch from the window's corner |
+| O11 | The fold region's margins, and is there an occlusion region? | The band (0, 455.5, 669, 40) has margins of 20 at top and bottom: the 40 points hold them. In the pose one inactive occlusion region at the left; flat, an active one at the top right, where the Standard layout's pill sits | Nothing for the pose |
 
 ### The gestures, one by one
 
@@ -220,10 +249,19 @@ about a Mac, about Windows or about a device. CI never runs it.
 | L14 | 2,000 characters | The same, in order, typed out in 4.0 seconds |
 | L15 | L1, L4 and L11 with 50 ms of delay on what the host sends | As without it. The delay is on one direction only, so it says little about a slow way to the host |
 | L16, L17 | The 95 printable ASCII characters; "Ab" and "aB" under a locked Shift | The same, with their case |
+| L18 | Every cap of the drawn keyboard, both pages, for a Mac and for "⌘ sends Ctrl", through the keyboard's own input; then the 47 character keys under a held right ⇧ and with Caps Lock | Exactly the keys of the caps table, a press and a release each, in order. Caps Lock and fn appear nowhere; the lock bit is clear; nothing left down |
+| L19 | A held through five repeats; then a letter, ⇧, fn with Left and a drag, all held, and each way out in turn: the touches let go, the keyboard taken off screen, every finger cancelled, Control off; ⌘ locked, alone and behind 400 characters, when nothing shows it any more | Six presses and six releases. After each way out nothing held on the host, with the connection still up; the 400 characters with no ⌘ |
+| L20 | ⇧ over three letters; ⌘ and C; ⌘ tapped alone; ⌘ held around a tap on the trackpad; ⇧ around a tap-and-drag; the same with "⌘ sends Ctrl" | Each modifier down before what it modifies and up after it; the click carries the modifier; nothing at all for the lone tap |
 
-All 17 passed on 2026-12-13, and so did the two tests that do L1, L3, L4 and
-L10 through the real controls: the pill, the key bar, typed text and taps on
-the canvas.
+L1 to L17 passed on 2026-12-13, and so did the two tests that do L1, L3, L4
+and L10 through the real controls: the pill, the key bar, typed text and taps
+on the canvas. L18 to L20 passed on 2026-12-16 against a freshly started
+recorder, for both kinds of host, and so did the two tests that go through
+the running app in the laptop pose with synthesized touches (the Debug fold
+seam on the iPhone 17 Pro simulator): every cap of a Mac's shortcuts page,
+the function page's top row and a PC's top and bottom rows, as the caps table
+says, repeats taken out; and A held for one and a half seconds, then the
+Home button, with as many presses as releases and nothing left down.
 
 ## The checklist
 
@@ -298,5 +336,25 @@ wrong answer there is fixed on its own, before anything else.
 | Q32 | Close, Back to Sessions; reopen; Close, Disconnect | The monitor is still connected in the list, and still in the mode you left it; then it is gone | | |
 | Q33 | Keyboard up, then down, portrait. Once more zoomed in, and pinch back to the whole screen with the keyboard up | The picture resizes with no jump; a two-row bar whose keys line up with the keyboard's; pinched back, the whole remote screen above the bar | | |
 | Q34 | Rotate to landscape with the keyboard up. Zoom in, type, move the pointer. Turn back to portrait, and to landscape again, still zoomed in | Full screen, the bar in one row; the view follows the pointer. After each turn the picture keeps its zoom and fills the screen, and the whole screen works as the trackpad; the key bar shows the keys it showed before | | |
-| Q35 | iPhone Duo: closed, open flat, laptop pose; fold and unfold while typing and while ⌘ is locked; in the laptop pose tap the trackpad's keyboard button, type, hide the keyboard | Standard layout closed and flat (a one-row bar when flat); the deck in the laptop pose, with the keyboard below the fold and the remote screen above it and not covered; no reconnect; text that was being typed goes on across a fold; a locked ⌘ is still locked on the bar and on the Mac after it; no key or button that a finger was holding stays down; no key of the bar sits on the fold; the trackpad is back | | |
+| Q35 | iPhone Duo: closed, open flat, laptop pose; fold and unfold while typing and while ⌘ is locked | Standard layout closed and flat (a one-row bar when flat); in the laptop pose the drawn keyboard below the fold and the remote screen above it and not covered; no reconnect; text that was being typed goes on across a fold; a locked ⌘ is still locked, on the drawn keyboard and on the bar, and on the Mac after it; no key or button that a finger was holding stays down; no key sits on the fold | | |
 | Q36 | Lock ⌘, then: switch to another app; Disconnect; turn airplane mode on; force-quit the app. Start dragging a window and force-quit during the drag | After the first two the Mac's Keyboard Viewer shows nothing held. After the others note what it shows, and whether reconnecting and moving the pointer clears a stuck button | | |
+
+### The drawn keyboard, in the iPhone Duo's laptop pose
+
+**The build for these rows must come from `duo-archive.yml`** (a `test/**`
+push with `[duo-archive]` in the head commit; `docs/qa/duo-laptop-mode.md`
+says how): no other build has the laptop pose. Stand the Duo half-folded on a
+table, open a Mac monitor and turn on Control below the fold.
+
+| # | Do this | Expected | Build | Result |
+|---|---|---|---|---|
+| Q37 | TextEdit, the paragraph of Q3, twice, at your normal speed, with as many fingers as come naturally | What you typed. Count wrong, missing and doubled letters, and say whether the wrong ones are always the neighbour on the same side | | |
+| Q38 | Hold ⇧ and type a word. Tap ⇧ and a letter. Tap ⌘ and wait, then tap it again. Double-tap ⌘, tap tab three times, tap ⌘. Type fast and brush ⌘ with the thumb, also so that the next letter lands before the thumb is off it. Type "The" and "I am" ten times, fast | Capitals; one capital; nothing on the Mac; the switcher stays up and moves on three. The brush does nothing and the letters after it are letters, unless the thumb rests on ⌘ for a third of a second: then it is held, as on a Mac. Never "tHe", and never "i am" where you pressed ⇧. Did a ⌘ you meant ever fail to light, or a shortcut right after a letter come out as a letter? | | |
+| Q39 | Hold ⌘ and click two files with the trackpad, then one on the picture above the fold. Hold ⇧ and press → five times | Three files selected; five characters | | |
+| Q40 | Hold X, then delete, then → for three seconds each; hold ⌘ and Z for two | One steady stream of about ten a second after a short pause, and it stops at once. Doubled: say so (Q11, now for every key) | | |
+| Q41 | fn with each arrow, with delete, with 1. Tap fn, then F3. Tap F1–12 and press F5 | The legends change; line start and end, page up and down, forward delete; F3; F5 | | |
+| Q42 | The feel of the keys for five minutes | A light tap on every key, a firmer one when a modifier locks. Right, too strong, or late? Is the missing click missed? | | |
+| Q43 | Keyboard Viewer open: each modifier on each side, held; then Caps Lock and a word | Each lights its own key, left and right apart. Capitals, and the light on the cap; the Mac's own light stays off | | |
+| Q44 | A Windows monitor: the bottom row; ⌘ and ctrl with C and V; alt with F; alt tapped alone; win tapped alone, then win and E; start | Copy and paste twice; the File menu; **nothing** for the two lone taps; the Explorer; the Start menu | | |
+| Q45 | Hold ⇧ and, in turn: press the side button; take a call; switch the Mac's Wi-Fi off and on | Nothing held after the first two. After the last, note what Keyboard Viewer shows and whether ⇧ once clears it | | |
+| Q46 | VoiceOver: find keys, activate ⇧ and a letter, use "Lock" | A capital; the cap says "locked" | | |

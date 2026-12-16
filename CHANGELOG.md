@@ -28,6 +28,17 @@ In the first build after 79, App Store and TestFlight alike:
 - **Windows and Linux monitors:** "⌘ sends Ctrl" in the monitor's edit screen,
   on by default unless it signs in with the macOS login. The key bar then shows
   Ctrl, Alt and a Windows key, and Ctrl shortcuts.
+- **iPhone Duo laptop mode: a keyboard in the Monitor.** Half-folded on a
+  table, the Monitor draws a full Mac keyboard below the fold, with a trackpad
+  under it: a row of shortcuts that turns into F1 to F12, the number row, the
+  letters, and fn, ⌃, ⌥, ⌘, the space bar and the arrows. Keys go down and up
+  with your fingers and repeat while held. A modifier you hold works with the
+  keys and the trackpad; tap it for the next key, tap it twice to lock it. The
+  system keyboard never covers it, and the pill has no keyboard item there. A
+  Windows monitor gets ctrl, alt and a Windows key. View-only, the keys are
+  dimmed and "Turn On Control" sits in the trackpad's place. Folding and
+  unfolding keep the zoom and the place in the picture; with the pointer low
+  on the picture, the fold moves the picture just enough to keep it in view.
 
 The rest is compiled out of the 1.0.4 and 1.0.5 App Store builds; TestFlight
 builds from `develop` carry it.
