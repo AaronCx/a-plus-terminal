@@ -59,19 +59,21 @@ final class FuzzToolTests: XCTestCase {
     func testTheWatchdogNamesACaseThatDoesNotEnd() {
         let named = Mutex<[String]>([])
         let barked = expectation(description: "the watchdog spoke up")
-        let watchdog = FuzzWatchdog(seconds: 0.2) { name in
+        // Each quick case is a tenth of the limit, so that a thread that is
+        // woken late on a busy machine still has room.
+        let watchdog = FuzzWatchdog(seconds: 0.5) { name in
             named.withLock { $0.append(name) }
             barked.fulfill()
         }
         // Cases that end in time, for longer than the limit in all.
-        for number in 0..<8 {
+        for number in 0..<12 {
             watchdog.begin("quick:1:\(number)")
             Thread.sleep(forTimeInterval: 0.05)
         }
         XCTAssertEqual(named.withLock { $0 }, [])
         // None at all, for longer than the limit.
         watchdog.end()
-        Thread.sleep(forTimeInterval: 0.4)
+        Thread.sleep(forTimeInterval: 0.7)
         XCTAssertEqual(named.withLock { $0 }, [])
         // One that hangs.
         watchdog.begin("slow:1:9")
