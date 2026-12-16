@@ -130,15 +130,17 @@ close to their limits, and a busy machine moves them across.
 
 ## What does not pass, and why
 
-Raw, CopyRect, Hextile and ZRLE's raw tiles are within their limits. ZRLE's
-other cases are not, and the release run fails on them: 18 assertions in 10
-of the 18 tests.
+Raw, CopyRect, Hextile, ZRLE's raw tiles and its mixed desktop at 32 bits
+are within their limits. ZRLE's solid, packed palette, plain run and palette
+run tiles, at both pixel formats, and its mixed desktop at 16 bits are not,
+and the release run fails on them: 18 assertions in 9 of the 18 tests, in
+each of the three runs made with these limits.
 
 For **solid, palette and run tiles the yardstick cannot be met by any
 decoder.** Their compressed stream is small and inflates in a fraction of a
 millisecond, while the decoder still has to write every pixel of the frame:
 8 MB at 1920 by 1080 and 59 MB at 5120 by 2880. A frame of solid tiles is
-filled at 5,600 to 13,000 megapixels a second, about as fast as `memcpy`
+filled at 5,600 to 13,300 megapixels a second, about as fast as `memcpy`
 writes the same bytes, and is still 200 to 470 times its `inflate`. The
 yardstick fits tiles whose decompressed bytes are most of the work: raw
 tiles, at 1.3 to 1.5.
