@@ -915,49 +915,377 @@ final class MonitorInputUITests: XCTestCase {
         XCTAssertEqual(settledFrame(of: canvas).maxY, frame.minY, accuracy: 0.5)
         XCTAssertEqual(log().focus, "systemKeyboard", "the keyboard survives a rotation")
     }
+}
 
-    /// U9. iPhone Duo laptop pose (the fold seam): the deck's keyboard button
-    /// raises the live keyboard, nothing of the old compose sheet is left,
-    /// and putting the keyboard away gives the trackpad back.
-    func testTheLaptopDecksKeyboardButtonRaisesTheLiveKeyboard() throws {
-        app.launchEnvironment["APLUSTERMINAL_TEST_DUO_FOLD"] = "laptop"
-        launchMonitor()
-        let turnOn = app.buttons["monitorInfo.enableControl"].firstMatch
-        XCTAssertTrue(turnOn.waitForExistence(timeout: 5), "no laptop deck: is the fold seam on?")
-        turnOn.tap()
-        let trackpad = app.descendants(matching: .any)["monitorTrackpad"].firstMatch
-        XCTAssertTrue(trackpad.waitForExistence(timeout: 5), "Control on shows the trackpad below the fold")
-        let deckKeyboard = app.buttons["monitorTrackpad.keyboard"].firstMatch
-        XCTAssertTrue(deckKeyboard.exists)
-        XCTAssertEqual(deckKeyboard.label, "Open Keyboard")
-        XCTAssertTrue(waitForFocus("hardwareKeys"))
+// MARK: - The laptop pose (U11 to U17, U19)
 
-        deckKeyboard.tap()
-        XCTAssertTrue(waitForFocus("systemKeyboard"), "the deck's button did not raise the keyboard: \(log().focus ?? "nil")")
-        XCTAssertTrue(keyBar.bar.waitForExistence(timeout: 5), "no key bar")
-        // Nothing of the compose sheet: no sheet, no field, no "Type on …".
-        let typeOn = NSPredicate(format: "label CONTAINS[c] %@", "Type on")
-        XCTAssertEqual(app.staticTexts.matching(typeOn).count, 0)
-        XCTAssertEqual(app.buttons.matching(typeOn).count, 0)
-        XCTAssertFalse(app.textFields.firstMatch.exists)
-        XCTAssertFalse(app.secureTextFields.firstMatch.exists)
-        // The bar is not on the remote picture: the canvas ends above it.
-        let bar = settledFrame(of: keyBar.bar)
-        XCTAssertLessThanOrEqual(canvas.frame.maxY, bar.minY + 0.5, "the bar \(bar) sits on the canvas \(canvas.frame)")
-        // Keys go to the host.
-        app.typeText("a")
-        XCTAssertEqual(logWith(words: 2).words, ["K+61", "K-61"])
+/// The iPhone Duo laptop pose through the fold seam (`APLUSTERMINAL_TEST_DUO_FOLD`),
+/// which fabricates a 40-point band across the middle of the window on any
+/// simulator: the remote screen above it, the drawn keyboard and its
+/// trackpad below it (`MonitorDeck`). `APLUSTERMINAL_TEST_DUO_FOLD_FLIPS_MS`
+/// makes the app fold or unfold itself, once for each number, that long
+/// after a key went down on the recording backend: XCUITest cannot fold a
+/// phone, and while it presses a key it can do nothing else. Nothing here
+/// turns the device, and a modifier is never assumed to lock on the first
+/// double tap: its value is read, and the taps made again.
+extension MonitorInputUITests {
+    private var deck: MonitorDeck { MonitorDeck(app: app) }
 
-        // The keyboard covers the deck while it is up, its button included:
-        // the pill's keyboard item puts it away.
-        XCTAssertEqual(keyboardItem.label, "Hide Keyboard")
-        keyboardItem.tap()
-        XCTAssertTrue(waitForFocus("hardwareKeys"))
+    /// The seam's band: 40 points across the middle of the window.
+    private var band: CGRect {
+        let window = self.window
+        return CGRect(x: window.minX, y: window.midY - 20, width: window.width, height: 40)
+    }
+
+    /// Launches into the pose (or flat, `start`), with the app folding
+    /// itself `flips` times, and waits for the recording monitor.
+    private func launchPose(start: String = "laptop", flips: String? = nil,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        app.launchEnvironment["APLUSTERMINAL_TEST_DUO_FOLD"] = start
+        if let flips { app.launchEnvironment["APLUSTERMINAL_TEST_DUO_FOLD_FLIPS_MS"] = flips }
+        launchMonitor(file: file, line: line)
+    }
+
+    /// Waits until the probe says the pose is `pose` ("under", "beside" or
+    /// "none").
+    private func waitForPose(_ pose: String, timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if log().pose == pose { return true }
+            usleep(100_000)
+        }
+        return log().pose == pose
+    }
+
+    /// "Turn On Control", in the trackpad's place while view-only.
+    private func turnOnControlOnTheDeck(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(deck.enableControl.waitForExistence(timeout: 5), "no Turn On Control below the fold",
+                      file: file, line: line)
+        deck.enableControl.tap()
+        XCTAssertTrue(deck.trackpad.waitForExistence(timeout: 5), "Control on shows the trackpad", file: file, line: line)
+        XCTAssertTrue(waitForFocus("hardwareKeys"), "the keys' focus is \(log().focus ?? "nil")", file: file, line: line)
+    }
+
+    /// Neither the system keyboard nor its key bar, and the keys go to the
+    /// view that raises none. The simulator can behave as if a hardware
+    /// keyboard were connected, so the probe's focus is asked as well.
+    private func assertNoSystemKeyboard(_ what: String, focus: String = "hardwareKeys",
+                                        file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(keyBar.softwareKeyboardShown, "a software keyboard: \(what)", file: file, line: line)
+        XCTAssertFalse(keyBar.bar.exists, "the key bar: \(what)", file: file, line: line)
+        XCTAssertEqual(log().focus, focus, what, file: file, line: line)
+    }
+
+    /// The words since the first `count`, once at least `expected` of them,
+    /// repeats taken out, have arrived and nothing more came for half a
+    /// second.
+    private func words(since count: Int, expecting expected: Int, timeout: TimeInterval = 10) -> [String] {
+        let deadline = Date().addingTimeInterval(timeout)
+        var seen = log()
+        var quietSince = Date()
+        var last = seen.words.count
+        while Date() < deadline {
+            let new = MonitorDeckCaps.withoutRepeats(Array(seen.words.dropFirst(count)))
+            if new.count >= expected, Date().timeIntervalSince(quietSince) >= 0.5 { break }
+            usleep(100_000)
+            seen = log()
+            if seen.words.count != last {
+                last = seen.words.count
+                quietSince = Date()
+            }
+        }
+        MonitorDeck.assertRoom(in: seen)
+        return Array(seen.words.dropFirst(count))
+    }
+
+    /// U11. View-only in the pose: the remote screen ends at the band, every
+    /// cap and the notice are below it, nothing is on it, and nothing leaves
+    /// the window. A dimmed key sends nothing. "Turn On Control" brings the
+    /// trackpad, gives the keys to the view that raises no keyboard, and
+    /// neither the pill nor anything else offers the system keyboard.
+    func testTheLaptopPoseDrawsItsKeyboardBelowTheFoldAndNeverTheSystems() throws {
+        launchPose()
+        XCTAssertTrue(waitForPose("under"), "the pose: \(log().pose ?? "nil")")
+        let window = self.window
+        guard window.width >= 389 else {
+            XCTFail("the window is \(window.width) points wide: the drawn keyboard fits the seam's band from 389")
+            return
+        }
+        let band = self.band
+        XCTAssertTrue(deck.deck.waitForExistence(timeout: 5), "no drawn keyboard below the fold")
+        let canvasFrame = settledFrame(of: canvas)
+        XCTAssertGreaterThanOrEqual(canvasFrame.minY, window.minY, "\(canvasFrame)")
+        XCTAssertEqual(canvasFrame.width, window.width, accuracy: 0.5, "\(canvasFrame)")
+        XCTAssertEqual(canvasFrame.maxY, band.minY, accuracy: 0.5, "the canvas \(canvasFrame) ends at the band \(band)")
+        let frames = deck.frames()
+        XCTAssertEqual(frames.count, 78, "every cap: \(frames.keys.sorted())")
+        for (id, frame) in frames {
+            XCTAssertGreaterThanOrEqual(frame.minY, band.maxY - 0.5, "\(id) \(frame) is on the band or above it")
+            XCTAssertTrue(window.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(id) \(frame) leaves the window")
+        }
+        let notice = settledFrame(of: deck.enableControl)
+        XCTAssertGreaterThanOrEqual(notice.minY, band.maxY, "Turn On Control \(notice) is not below the band")
+        XCTAssertTrue(window.contains(notice), "\(notice)")
+        let pillFrame = settledPillFrame()
+        XCTAssertLessThanOrEqual(pillFrame.maxY, band.minY + 0.5, "the pill \(pillFrame) is not above the fold")
+        XCTAssertTrue(window.contains(pillFrame), "the pill is not wholly on screen: \(pillFrame)")
+        XCTAssertFalse(keyboardItem.exists, "no keyboard item while view-only")
+
+        // Dimmed: a key does nothing.
+        deck.tap("key.a", in: frames)
+        usleep(500_000)
+        XCTAssertEqual(log().words, [], "a dimmed key sent something")
+        XCTAssertEqual(log().focus, "none")
+
+        turnOnControlOnTheDeck()
+        let trackpad = settledFrame(of: deck.trackpad)
+        XCTAssertGreaterThanOrEqual(trackpad.minY, band.maxY, "the trackpad \(trackpad) is not below the band")
+        XCTAssertTrue(window.contains(trackpad), "\(trackpad)")
+        XCTAssertFalse(deck.enableControl.exists, "the notice stayed")
+        XCTAssertFalse(keyboardItem.exists, "the pill offers the system keyboard in the pose")
+        // Nothing of the deck that raised the system keyboard over the fold.
+        XCTAssertFalse(app.buttons["monitorTrackpad.keyboard"].exists, "the old deck's keyboard button")
+        XCTAssertFalse(app.buttons["monitorInfo.enableControl"].exists, "the old deck's connection info")
+        assertNoSystemKeyboard("Control on in the pose")
+        XCTAssertEqual(log().pose, "under")
+        XCTAssertEqual(log().words, [], "turning Control on sent input")
+    }
+
+    /// The walk of U12: every cap of `rows` that acts on the host, row by
+    /// row, each row compared with the table once its words have arrived.
+    private func walk(_ rows: [[MonitorDeckCaps.Cap]], _ what: String) {
+        let frames = deck.frames()
+        for (index, row) in rows.enumerated() {
+            let before = log().words.count
+            let expected = deck.press(row: row, in: frames) { value in
+                XCTAssertEqual(value, "on", "\(what): Caps Lock after one press")
+            }
+            if row.contains(where: { $0.id == "key.capsLock" }) {
+                XCTAssertEqual(deck.cap("key.capsLock").value as? String, "off", "\(what): Caps Lock after two")
+            }
+            let seen = words(since: before, expecting: expected.count)
+            XCTAssertEqual(MonitorDeckCaps.withoutRepeats(seen), expected, "\(what), row \(index): \(seen)")
+        }
+    }
+
+    /// U12. Every cap but Dictate, through the running app: for a Mac the
+    /// whole shortcuts page and then the top row of the function page (the
+    /// rows below are the same on both); on a second launch, for a monitor
+    /// that is not a Mac, the top and the bottom rows. Modifiers are held
+    /// for 0.6 seconds. Each row sends exactly what the table says, repeats
+    /// taken out; Caps Lock twice, its value read between; the Windows key
+    /// and then D arrive as D under Super. Nothing is left down.
+    func testEveryCapOfTheDrawnKeyboardSendsWhatTheTableSays() throws {
+        launchPose()
+        turnOnControlOnTheDeck()
+        walk(MonitorDeckCaps.rows(pc: false, functionPage: false), "a Mac, shortcuts")
+        deck.tap("key.rowSwitch", in: deck.frames())
+        XCTAssertTrue(deck.cap("key.f1").waitForExistence(timeout: 5), "the row switch did not turn the page")
+        walk([MonitorDeckCaps.rows(pc: false, functionPage: true)[0]], "a Mac, F1 to F12")
+        XCTAssertEqual(log().keysLeftDown, [], "\(log().words)")
+
+        app.terminate()
+        app.launchEnvironment["APLUSTERMINAL_TEST_VNC_SERVER"] =
+            #"{"name":"Recorder PC","host":"127.0.0.1","port":1,"username":"","auth":"none"}"#
+        launchPose()
+        turnOnControlOnTheDeck()
+        let pc = MonitorDeckCaps.rows(pc: true, functionPage: false)
+        walk([pc[0], pc[5]], "a PC")
+        XCTAssertEqual(log().keysLeftDown, [], "\(log().words)")
+    }
+
+    /// U13. A held arrow repeats, and stops when the finger lifts.
+    func testAHeldArrowRepeatsAndStopsAtTheLift() throws {
+        launchPose()
+        turnOnControlOnTheDeck()
+        deck.press("key.left", in: deck.frames(), for: 1.5)
+        let lifted = log().words.count
+        usleep(1_000_000)
+        let seen = log()
+        XCTAssertGreaterThanOrEqual(seen.words.filter { $0 == "K+ff51" }.count, 4, "at least three repeats: \(seen.words)")
+        XCTAssertEqual(seen.words.last, "K-ff51", "\(seen.words)")
+        XCTAssertEqual(seen.words.count, lifted, "something was sent after the lift: \(seen.words)")
+        XCTAssertEqual(Set(seen.words), ["K+ff51", "K-ff51"], "\(seen.words)")
+        XCTAssertEqual(seen.keysLeftDown, [])
+    }
+
+    /// U14. A held on the drawn keys, and the app unfolds under it 650 ms
+    /// after its down: the deck leaves the screen, A comes up while the
+    /// finger is still there, and the finger's own lift sends nothing.
+    func testAnUnfoldUnderAHeldKeyLetsItGo() throws {
+        launchPose(flips: "650")
+        turnOnControlOnTheDeck()
+        deck.press("key.a", in: deck.frames(), for: 2)
+        let lifted = log().words.count
+        usleep(1_000_000)
+        let seen = log()
+        XCTAssertEqual(seen.pose, "none", "the app did not unfold")
+        XCTAssertEqual(seen.words.last, "K-61", "\(seen.words)")
+        let downs = seen.words.filter { $0 == "K+61" }.count
+        // A hold that nobody ended has 17 downs in two seconds.
+        XCTAssertGreaterThanOrEqual(downs, 1, "\(seen.words)")
+        XCTAssertLessThan(downs, 10, "A was not let go at the unfold: \(seen.words)")
+        XCTAssertEqual(seen.words.count, lifted, "something was sent after the lift: \(seen.words)")
+        XCTAssertEqual(seen.keysLeftDown, [], "\(seen.words)")
+        XCTAssertEqual(seen.connections, 1)
+        assertNoSystemKeyboard("after an unfold with no keyboard wanted")
+    }
+
+    /// U15. The trackpad below the fold moves the pointer with no button and
+    /// clicks where the pointer is, in Trackpad mode and in Touch mode alike;
+    /// an armed Command goes down around its click.
+    func testTheTrackpadBelowTheFoldMovesClicksAndTakesAnArmedCommand() throws {
+        launchPose()
+        turnOnControlOnTheDeck()
+        let pad = deck.trackpad
+        for mode in ["Trackpad", "Touch"] {
+            if mode == "Touch" {
+                pick("Touch")
+                XCTAssertTrue(waitForFocus("hardwareKeys"), "\(log().focus ?? "nil")")
+            }
+            XCTAssertEqual(pointerItem.value as? String, mode)
+            let before = log().pointers.count
+            let from = pad.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+            let to = pad.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.7))
+            from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+            usleep(600_000)
+            let moves = Array(log().pointers.dropFirst(before))
+            XCTAssertGreaterThan(moves.count, 1, "\(mode): the drag did not move the pointer: \(log().words)")
+            XCTAssertEqual(Set(moves.map(\.buttons)), [0], "\(mode): a finger on a trackpad holds no button")
+            let end = try XCTUnwrap(moves.last)
+            XCTAssertGreaterThan(end.x, try XCTUnwrap(moves.first).x, "\(mode): the pointer follows the finger")
+
+            let count = log().words.count
+            pad.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.3)).tap()
+            let click = MonitorInputLog(value: "| " + words(since: count, expecting: 2).joined(separator: " "))
+            XCTAssertEqual(click.pointers.map(\.buttons), [1, 0], "\(mode): \(click.words)")
+            for pointer in click.pointers {
+                XCTAssertEqual(pointer.x, end.x, "\(mode): the click is where the pointer was: \(click.words)")
+                XCTAssertEqual(pointer.y, end.y, "\(mode): the click is where the pointer was: \(click.words)")
+            }
+            usleep(600_000)
+        }
+
+        // Command armed on the drawn keys, then a tap on the trackpad.
+        let command = deck.cap("key.leftCommand")
+        deck.tap("key.leftCommand", in: deck.frames())
+        XCTAssertEqual(command.value as? String, "on for the next key")
+        let count = log().words.count
+        pad.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let seen = words(since: count, expecting: 4)
+        XCTAssertEqual(seen.first, "K+ffeb", "\(seen)")
+        XCTAssertEqual(seen.last, "K-ffeb", "\(seen)")
+        let between = MonitorInputLog(value: "| " + seen.dropFirst().dropLast().joined(separator: " "))
+        XCTAssertEqual(between.pointers.map(\.buttons), [1, 0], "Super around one click: \(seen)")
+        XCTAssertEqual(between.keys, [], "\(seen)")
+        XCTAssertEqual(command.value as? String, "off", "used up by the click")
+        XCTAssertEqual(log().keysLeftDown, [])
+    }
+
+    /// U16. Each of the pill's menus, opened and closed in the pose with
+    /// Command locked on the drawn keys: no keyboard comes up at any point,
+    /// nobody has the keys while a menu is open and the view for hardware
+    /// keys has them again after it, and Command stays locked throughout.
+    func testThePillsMenusInThePoseBringNoKeyboardAndKeepALockedCommand() throws {
+        launchPose()
+        turnOnControlOnTheDeck()
+        XCTAssertTrue(deck.lock("key.leftCommand"), "Command did not lock: \(String(describing: deck.cap("key.leftCommand").value))")
+        XCTAssertEqual(log().keysLeftDown, [0xFFEB], "\(log().words)")
+        let command = deck.cap("key.leftCommand")
+        let nowhere = deck.at(band)
+        for (item, entry) in [(closeItem, "Back to Sessions"), (pointerItem, "View Only"), (qualityItem, "Sharp")] {
+            item.tap()
+            let menuEntry = app.buttons[entry].firstMatch
+            XCTAssertTrue(menuEntry.waitForExistence(timeout: 5), "the menu with \(entry)")
+            XCTAssertTrue(waitForFocus("none"), "\(entry) open: \(log().focus ?? "nil")")
+            assertNoSystemKeyboard("the menu with \(entry) open", focus: "none")
+            XCTAssertEqual(command.value as? String, "locked", "the menu with \(entry) open")
+            // Closed without a choice: a tap on the band, where nothing is.
+            nowhere.tap()
+            let gone = NSPredicate(format: "exists == false")
+            expectation(for: gone, evaluatedWith: menuEntry)
+            waitForExpectations(timeout: 5)
+            XCTAssertTrue(waitForFocus("hardwareKeys"), "after the menu with \(entry): \(log().focus ?? "nil")")
+            assertNoSystemKeyboard("after the menu with \(entry)")
+            XCTAssertEqual(command.value as? String, "locked", "after the menu with \(entry)")
+        }
+        let seen = log()
+        XCTAssertEqual(seen.keys, [MonitorInputLog.Key(keysym: 0xFFEB, down: true)], "\(seen.words)")
+        XCTAssertEqual(seen.connections, 1)
+        deck.tap("key.leftCommand", in: deck.frames())
+        XCTAssertEqual(words(since: 0, expecting: 2), ["K+ffeb", "K-ffeb"])
+    }
+
+    /// U17. Two flips. Flat, the system keyboard up, Command locked on its
+    /// bar: that down folds the app. In the pose the keys go to the view that
+    /// raises no keyboard, and Command is locked on the drawn keys, never up
+    /// in between; C on the caps arrives under it and unfolds the app. Flat
+    /// again, the keyboard and its bar are back with Command still locked.
+    func testAFoldAndAnUnfoldWithTheKeyboardUpKeepALockedCommand() throws {
+        launchPose(start: "flat", flips: "650,650")
+        XCTAssertEqual(log().pose, "none")
+        raiseKeyboard()
+        XCTAssertTrue(keyBar.lock(keyBar.key("command")), "Command did not lock on the bar")
+        XCTAssertTrue(waitForPose("under"), "the lock did not fold the app: \(log().pose ?? "nil")")
+        XCTAssertTrue(waitForFocus("hardwareKeys"), "\(log().focus ?? "nil")")
         let gone = NSPredicate(format: "exists == false")
         expectation(for: gone, evaluatedWith: keyBar.bar)
-        // One look at the screen has taken four seconds on a busy machine.
-        waitForExpectations(timeout: 15)
-        XCTAssertTrue(trackpad.exists, "the trackpad is back")
-        XCTAssertTrue(deckKeyboard.isHittable, "and its keyboard button with it")
+        waitForExpectations(timeout: 5)
+        assertNoSystemKeyboard("folded with the keyboard up")
+        let command = deck.cap("key.leftCommand")
+        XCTAssertTrue(command.waitForExistence(timeout: 5), "no drawn keyboard")
+        XCTAssertEqual(command.value as? String, "locked", "the bar's lock is lit on the drawn keys")
+        XCTAssertEqual(log().words, ["K+ffeb"], "Command came up in between")
+
+        deck.tap("key.c", in: deck.frames())
+        XCTAssertTrue(waitForPose("none"), "C did not unfold the app: \(log().pose ?? "nil")")
+        XCTAssertTrue(waitForFocus("systemKeyboard"), "the keyboard did not come back: \(log().focus ?? "nil")")
+        XCTAssertTrue(keyBar.bar.waitForExistence(timeout: 5), "no key bar after the unfold")
+        XCTAssertEqual(keyBar.key("command").value as? String, "locked", "Command after the unfold")
+        let seen = log()
+        XCTAssertEqual(seen.words, ["K+ffeb", "K+63", "K-63"], "C under Command, and Command never up")
+        XCTAssertEqual(seen.connections, 1)
+        keyBar.key("command").tap()
+        XCTAssertEqual(words(since: 3, expecting: 1), ["K-ffeb"])
+    }
+
+    /// U19. One flip. Opened in the pose and the system keyboard never
+    /// raised; Command locked on the drawn keys, and its down unfolds the
+    /// app. With nothing on screen to show it any more, Command comes up, no
+    /// keyboard appears, and a tap on the picture is a plain click.
+    func testAnUnfoldWithNoKeyboardLetsGoOfACommandLockedOnTheDrawnKeys() throws {
+        launchPose(flips: "650")
+        turnOnControlOnTheDeck()
+        let command = deck.cap("key.leftCommand")
+        let frame = command.frame
+        // Locked once its down has reached the host, and then the cap is
+        // gone 650 ms later. Until that down nothing can unfold the app, so
+        // the cap is there whenever the record does not have it yet.
+        for _ in 0..<6 where !log().words.contains("K+ffeb") {
+            if command.value as? String == "on for the next key" {
+                // Armed by a double tap that came too slowly: one tap more
+                // lets go, and sends nothing.
+                deck.at(frame).tap()
+                usleep(500_000)
+            }
+            deck.at(frame).doubleTap()
+            usleep(200_000)
+        }
+        XCTAssertTrue(log().words.contains("K+ffeb"), "Command did not lock on the drawn keys: \(log().words)")
+        XCTAssertTrue(waitForPose("none"), "the lock did not unfold the app: \(log().pose ?? "nil")")
+        let released = words(since: 0, expecting: 2)
+        XCTAssertEqual(released, ["K+ffeb", "K-ffeb"], "Command comes up with nothing to show it")
+        XCTAssertTrue(waitForFocus("hardwareKeys"), "\(log().focus ?? "nil")")
+        assertNoSystemKeyboard("an unfold with no keyboard wanted")
+
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let seen = log()
+        let tap = MonitorInputLog(value: "| " + words(since: 2, expecting: 2).joined(separator: " "))
+        XCTAssertEqual(tap.keys, [], "a key around the tap: \(seen.words)")
+        XCTAssertEqual(Array(tap.pointers.map(\.buttons).suffix(2)), [1, 0], "a press and a release: \(tap.words)")
+        XCTAssertEqual(tap.pointers.count, tap.words.count, "\(tap.words)")
+        XCTAssertLessThanOrEqual(tap.pointers.count, 3, "a move, a press and a release at most: \(tap.words)")
+        XCTAssertEqual(log().keys.map(\.keysym), [0xFFEB, 0xFFEB], "the last key words are Command's")
+        XCTAssertEqual(log().connections, 1)
     }
 }

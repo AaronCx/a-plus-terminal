@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 /// The Monitor's trackpad surface: below the fold in iPhone Duo laptop mode,
@@ -133,27 +132,5 @@ final class VNCTrackpadView: UIView {
         for event in events {
             onPointer?(event.action, event.point)
         }
-    }
-}
-
-/// `VNCTrackpadView` wired to a session: its pointer actions go through the
-/// session's Control-mode gate like the canvas's own, and move the cursor
-/// overlay the same way.
-struct VNCTrackpadSurface: UIViewRepresentable {
-    let session: VNCMonitorSession
-
-    func makeUIView(context: Context) -> VNCTrackpadView {
-        let view = VNCTrackpadView()
-        view.onPointer = { [weak session] action, point in
-            session?.sendPointer(action, at: point)
-        }
-        view.cursor = { [weak session] in
-            session?.cursorPosition
-        }
-        return view
-    }
-
-    func updateUIView(_ view: VNCTrackpadView, context: Context) {
-        view.framebufferSize = session.framebufferSize
     }
 }

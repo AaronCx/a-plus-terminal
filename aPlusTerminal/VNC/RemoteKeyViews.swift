@@ -133,12 +133,18 @@ class RemoteKeyCaptureView: UIView {
         #endif
         if resigned, holdsFocus {
             holdsFocus = false
-            // Presses in flight will not be reported to this view again: the
-            // owner releases everything that is down.
+            // Presses in flight will not be reported to this view again.
+            // Either the owner releases everything that is down, or it keeps
+            // what something else on screen still holds, and only this view's
+            // own keys come up: keys that type first, then modifiers, whose
+            // key numbers are the highest. After a release of everything
+            // these ups send nothing.
+            let down = forwarded.values.map(\.id).sorted { $0.usage < $1.usage }
             forwarded.removeAll()
             swallowed.removeAll()
             pairing = KeyCommandPairing()
             handlers.resigned()
+            down.forEach(handlers.keyUp)
             focusLost?()
         }
         return resigned
@@ -381,10 +387,22 @@ enum MonitorKeyFocus: Equatable, Sendable {
     /// `RemoteTextInputView`: the system keyboard with the key bar.
     case systemKeyboard
 
+    /// `laptopPose`: the Monitor draws its own keyboard below the fold, so
+    /// the system keyboard never comes up, whatever is wanted. The wish is
+    /// kept: the keyboard comes back when the pose ends.
     static func target(connectedOrReconnecting: Bool, controlEnabled: Bool, keyboardWanted: Bool,
-                       sceneActive: Bool, sheetPresented: Bool) -> MonitorKeyFocus {
+                       laptopPose: Bool, sceneActive: Bool, sheetPresented: Bool) -> MonitorKeyFocus {
         guard connectedOrReconnecting, controlEnabled, sceneActive, !sheetPresented else { return .none }
-        return keyboardWanted ? .systemKeyboard : .hardwareKeys
+        return keyboardWanted && !laptopPose ? .systemKeyboard : .hardwareKeys
+    }
+
+    /// Whether something on screen shows the sticky modifiers, and can let go
+    /// of them, while the keys' focus is `focus`: the key bar, which is up
+    /// with the system keyboard, or the laptop pose's drawn keyboard, which
+    /// is there whoever has the keys. `monitorInFront`: the Monitor may send
+    /// keys at all (connected, Control on, active, no sheet over it).
+    static func showsModifiers(_ focus: MonitorKeyFocus, laptopPose: Bool, monitorInFront: Bool) -> Bool {
+        focus == .systemKeyboard || (laptopPose && monitorInFront)
     }
 }
 
@@ -394,8 +412,9 @@ enum MonitorKeyFocus: Equatable, Sendable {
 @MainActor
 @Observable
 final class MonitorKeyboardFocus {
-    /// The user's wish: the pill's keyboard item, the deck's keyboard button
-    /// and the bar's hide key change it. False each time a Monitor appears.
+    /// The user's wish: the pill's keyboard item and the bar's hide key
+    /// change it. False each time a Monitor appears. The laptop pose never
+    /// shows the system keyboard and leaves the wish as it is.
     var keyboardWanted = false
     private(set) var current = MonitorKeyFocus.none
     /// Secure entry for the system keyboard, switched by a key of the bar.
@@ -409,12 +428,20 @@ final class MonitorKeyboardFocus {
     @ObservationIgnored weak var captureView: RemoteKeyCaptureView?
     @ObservationIgnored weak var textView: RemoteTextInputView?
     @ObservationIgnored private var applying = false
+    /// True only inside an `apply` that was told so: the resignation it
+    /// causes takes the hardware keys along, and nothing else. Never for a
+    /// resignation that UIKit started.
+    @ObservationIgnored private(set) var keepsInput = false
 
     /// Makes first responder what `target` says. A view that is not in a
     /// window yet is tried again from the container's `didMoveToWindow`.
-    func apply(_ target: MonitorKeyFocus) {
+    func apply(_ target: MonitorKeyFocus, keepingInput: Bool = false) {
         applying = true
-        defer { applying = false }
+        keepsInput = keepingInput
+        defer {
+            applying = false
+            keepsInput = false
+        }
         let wanted: UIView? = switch target {
         case .none: nil
         case .hardwareKeys: captureView

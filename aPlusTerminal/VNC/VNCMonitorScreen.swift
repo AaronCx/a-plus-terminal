@@ -16,7 +16,7 @@ import UIKit.UIGestureRecognizerSubclass
 /// (and its delicate tab-bar ownership) stays untouched. It has no navigation
 /// bar of its own: the pill is the only way out, so it is always there.
 /// On an iPhone Duo in the laptop pose the remote screen sits above the fold
-/// and a trackpad (or, view-only, the connection info) below it.
+/// and a drawn keyboard with its trackpad below it (`VNCLaptopDeck`).
 struct VNCMonitorScreen: View {
     @Environment(VNCMonitorManager.self) private var vncManager
     @Environment(PiPCoordinator.self) private var pip
@@ -39,23 +39,30 @@ struct VNCMonitorScreen: View {
     @State private var pillMenuOpen = false
     /// The Monitor is being left: nothing takes the keys any more.
     @State private var leaving = false
-    /// iPhone Duo laptop mode: the fold, read as the terminal reads it
-    /// (`DuoLaptopProbes`); see `laptopLayout`.
+    /// iPhone Duo laptop pose: the fold, read as the terminal reads it
+    /// (`DuoLaptopProbes`); see `laptopPose`.
     @State private var fold = DuoFold.flat
-    /// The software keyboard's top edge while it is up (`DuoLaptopProbes`).
-    /// For laptop mode's strip only: the Standard layout asks the key bar
-    /// where it is (`keyboardCover`).
-    @State private var keyboardTop: CGFloat?
+    /// The window's own safe-area insets, without any keyboard
+    /// (`MonitorWindowInsets`). Nil until they have been read once.
+    @State private var windowInsets: RemoteDeckInsets?
+    /// The page the drawn keyboard's top row shows. Here and not in the deck,
+    /// so that it outlives a fold.
+    @State private var deckTopRow = RemoteDeckTopRow.shortcuts
 
-    /// iPhone Duo laptop mode: the remote screen above the fold, the deck
-    /// (trackpad or connection info) below it. nil is the normal layout, for
-    /// every other pose, every other phone and the setting off.
+    /// iPhone Duo laptop pose: the remote screen above the fold, the drawn
+    /// keyboard and its trackpad below it. nil is the Standard layout, for
+    /// every other pose, every other phone, the setting off and a pane too
+    /// small for the keyboard.
     ///
     /// Only values change with it, never the view tree around the canvas:
     /// a fold keeps the same canvas (and its display link), connection,
-    /// Control mode, key views and keyboard, and only resizes the canvas.
-    private var laptopLayout: VNCMonitorLaptopLayout? {
-        VNCMonitorLaptopLayout(fold: fold, enabled: settings.laptopLayoutWhenHalfFolded)
+    /// Control mode, key views and zoom, and only resizes the canvas.
+    private var laptopPose: VNCLaptopPose? {
+        var fold = fold
+        #if DEBUG
+        fold = TestSeed.seamFold(fold)
+        #endif
+        return VNCLaptopPose(fold: fold, enabled: settings.laptopLayoutWhenHalfFolded, insets: windowInsets)
     }
 
     /// Which key view should be first responder now.
@@ -67,6 +74,7 @@ struct VNCMonitorScreen: View {
             connectedOrReconnecting: session.state == .connected || session.state == .reconnecting,
             controlEnabled: session.controlEnabled,
             keyboardWanted: focus.keyboardWanted,
+            laptopPose: laptopPose != nil,
             sceneActive: scenePhase == .active,
             sheetPresented: showDictation
         )
@@ -81,13 +89,24 @@ struct VNCMonitorScreen: View {
 
     /// First responder is moved here, by explicit calls at the moments that
     /// can change the answer, and never from a view update.
-    private func applyFocus() {
+    private func applyFocus(menuOpen: Bool? = nil) {
         guard !leaving else { return }
-        focus.apply(focusTarget(menuOpen: pillMenuOpen))
+        let inPose = laptopPose != nil, inFront = focusTarget(menuOpen: false) != .none
+        func shown(with focus: MonitorKeyFocus) -> Bool {
+            MonitorKeyFocus.showsModifiers(focus, laptopPose: inPose, monitorInFront: inFront)
+        }
+        let next = focusTarget(menuOpen: menuOpen ?? pillMenuOpen)
+        // Locked modifiers and text that is still being typed outlive a move
+        // of the focus from one thing that shows the modifiers to another
+        // (the key bar, the drawn keyboard), and no other move.
+        focus.apply(next, keepingInput: session.modifiersAreShown && shown(with: next))
+        // What came of it, not what was wanted.
+        session.modifiersAreShown = shown(with: focus.current)
     }
 
     private var keyHandlers: RemoteKeyCaptureView.Handlers {
         let session = session
+        let focus = focus
         return RemoteKeyCaptureView.Handlers(
             keyDown: { session.keyDown($0) },
             keyUp: { session.keyUp($0) },
@@ -95,9 +114,11 @@ struct VNCMonitorScreen: View {
             text: { typeOnHost($0) },
             backspace: { session.tapKey(.named(.backspace)) },
             // Whatever is down is let go with the keys' focus: a modifier
-            // that stayed locked with no bar on screen to unlock it would be
-            // a trap.
-            resigned: { session.releaseAllInput() }
+            // that stayed locked with nothing on screen to unlock it would be
+            // a trap. Not when a fold hands it from the key bar to the drawn
+            // keyboard or back (`applyFocus`): then the move takes only the
+            // hardware keys the view had down, which it releases itself.
+            resigned: { if !focus.keepsInput { session.releaseAllInput() } }
         )
     }
 
@@ -110,16 +131,23 @@ struct VNCMonitorScreen: View {
     }
 
     var body: some View {
-        let laptop = laptopLayout
+        let laptop = laptopPose
         ZStack {
             Color.black.ignoresSafeArea()
 
+            MonitorWindowInsets { windowInsets = $0 }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
             // Edge to edge: under the Dynamic Island and the home indicator,
-            // and above the keyboard and its key bar. In laptop mode it ends
-            // at the fold: the deck below is the screen's bottom inset.
+            // and above the keyboard and its key bar. In the laptop pose it
+            // ends at the fold: the deck below is the screen's bottom inset,
+            // and its drawn keyboard counts as a keyboard that is up.
             GeometryReader { proxy in
                 VNCFramebufferCanvas(session: session, laptopLayout: laptop != nil,
-                                     keyboardUp: focus.current == .systemKeyboard, onTouch: applyFocus)
+                                     keyboardUp: laptop != nil || focus.current == .systemKeyboard,
+                                     onTouch: { applyFocus() })
                     .padding(.bottom, laptop == nil ? keyboardCover(of: proxy) : 0)
             }
             .ignoresSafeArea([.container, .keyboard], edges: laptop == nil ? .all : [])
@@ -187,15 +215,14 @@ struct VNCMonitorScreen: View {
                     session: session,
                     area: CGRect(origin: .zero, size: room),
                     keyboardUp: focus.current == .systemKeyboard,
+                    laptopPose: laptop != nil,
                     resting: $pillResting,
                     onKeyboard: { focus.keyboardWanted.toggle() },
                     onMenu: { open in
                         pillMenuOpen = open
                         // A menu also closes because its entry left the
                         // Monitor: then the keys go to nobody.
-                        if !leaving {
-                            focus.apply(focusTarget(menuOpen: open))
-                        }
+                        applyFocus(menuOpen: open)
                     },
                     onLeave: { leave() }
                 )
@@ -203,7 +230,8 @@ struct VNCMonitorScreen: View {
 
             #if DEBUG
             if TestSeed.recordsMonitorInput {
-                MonitorInputProbe(pillResting: pillResting, focus: focus.current)
+                MonitorInputProbe(pillResting: pillResting, focus: focus.current,
+                                  arrangement: laptop?.deck.arrangement)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             #endif
@@ -214,27 +242,20 @@ struct VNCMonitorScreen: View {
         // ignores the container's safe area, and stale after a rotation
         // with the key bar alone at the bottom (iOS 26.5 and 27.2).
         .ignoresSafeArea(.keyboard)
-        // Laptop mode only: the band and the deck, from the fold's top
+        // Laptop pose only: the empty band and the deck, from the fold's top
         // edge to the bottom of the window (`DuoLaptopProbes` lets the
         // screen run there). The canvas, the status cards, the telemetry
         // overlay and the pill above all end at the fold.
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let laptop {
-                VStack(spacing: 0) {
-                    // Whatever part of the keyboard reaches above the band
-                    // (its key bar, if the system puts it there): a clear
-                    // strip it comes up over, so it never sits on the remote
-                    // picture.
-                    Color.clear
-                        .frame(height: keyboardStrip(above: laptop))
-                    VNCMonitorLaptopDeck(session: session, layout: laptop) {
-                        focus.keyboardWanted.toggle()
-                    }
-                }
+                VNCLaptopDeck(session: session, pose: laptop, topRow: $deckTopRow,
+                              onTouch: { applyFocus() }, onDictate: dictate)
             }
         }
-        .modifier(DuoLaptopProbes(fold: $fold, keyboardTop: $keyboardTop, laptop: laptop != nil))
-        .sheet(isPresented: $showDictation, onDismiss: applyFocus) {
+        // The system keyboard's own edge is of no use here: the pose never
+        // has that keyboard, and the Standard layout asks the key bar.
+        .modifier(DuoLaptopProbes(fold: $fold, keyboardTop: .constant(nil), laptop: laptop != nil))
+        .sheet(isPresented: $showDictation, onDismiss: { applyFocus() }) {
             DictationSheet { text, appendReturn in
                 typeOnHost(appendReturn ? text + "\n" : text)
             }
@@ -245,11 +266,14 @@ struct VNCMonitorScreen: View {
         // Asks the system to dim the home indicator and to let the first
         // swipe up from the bottom edge only show it, so that a drag near
         // the remote screen's lower edge (a Mac's Dock) does not throw the
-        // user out of the app.
+        // user out of the app. In the laptop pose at the sides too: the
+        // drawn Tab, Caps Lock, Shift and fn are there, and a touch the
+        // system looks at first would make them late.
         .persistentSystemOverlays(.hidden)
-        .defersSystemGestures(on: .bottom)
+        .defersSystemGestures(on: laptop == nil ? .bottom : [.bottom, .horizontal])
         .animation(.easeOut(duration: 0.2), value: notTyped)
-        // Who has the keys follows these five, and nothing else.
+        // Who has the keys follows these five and the fold (below), and
+        // nothing else.
         .onChange(of: session.state) { _, state in
             if state != .connected && state != .reconnecting {
                 focus.keyboardWanted = false
@@ -274,9 +298,12 @@ struct VNCMonitorScreen: View {
         }
         .onChange(of: laptop != nil) {
             // The screen changed shape under the fingers: what a touch holds
-            // is let go. Text that is being typed, locked modifiers and the
-            // keyboard itself stay.
+            // is let go. Text that is being typed stays.
             session.releaseTouchInput()
+            // Into the pose the system keyboard goes away; out of it, it
+            // comes back if it is still wanted. Locked modifiers stay when it
+            // does; with no keyboard of either kind they go off.
+            applyFocus()
         }
         .onAppear { pip.vncScreenAppeared(session) }
         .onDisappear {
@@ -297,17 +324,9 @@ struct VNCMonitorScreen: View {
         return min(max(0, frame.maxY - top), max(0, frame.height - 80))
     }
 
-    /// Laptop mode: how much of the keyboard reaches above the fold's band.
-    /// Zero when the keyboard is down, or starts at or below the band. Never
-    /// more than the key bar is tall: UIKit sends scaled keyboard frames in
-    /// the middle of a rotation, and one of those must not swallow the canvas.
-    private func keyboardStrip(above laptop: VNCMonitorLaptopLayout) -> CGFloat {
-        let overlap = keyboardTop.map { max(0, laptop.split.band.minY - $0) } ?? 0
-        return min(overlap, RemoteBarLayout(width: laptop.split.band.width).height)
-    }
-
-    /// The bar's Dictate key. The keyboard is let go first, by `apply`, so
-    /// that it comes back when the sheet is gone.
+    /// The bar's Dictate key, and the drawn keyboard's. The keys' focus is
+    /// let go first, by `apply`, so that it comes back when the sheet is
+    /// gone.
     private func dictate() {
         focus.apply(.none)
         showDictation = true

@@ -136,31 +136,44 @@ final class RemoteKeyViewTests: XCTestCase {
 
     // MARK: - A10, focus
 
+    /// F1. 64 combinations, and in the laptop pose never the system
+    /// keyboard, whatever is wanted.
     func testTheFocusRuleOverEveryCombinationOfItsInputs() {
-        for bits in 0..<32 {
+        for bits in 0..<64 {
             let connected = bits & 1 != 0
             let control = bits & 2 != 0
             let wanted = bits & 4 != 0
             let active = bits & 8 != 0
             let sheet = bits & 16 != 0
+            let pose = bits & 32 != 0
             let target = MonitorKeyFocus.target(connectedOrReconnecting: connected, controlEnabled: control,
-                                                keyboardWanted: wanted, sceneActive: active, sheetPresented: sheet)
+                                                keyboardWanted: wanted, laptopPose: pose, sceneActive: active,
+                                                sheetPresented: sheet)
             let expected: MonitorKeyFocus = connected && control && active && !sheet
-                ? (wanted ? .systemKeyboard : .hardwareKeys)
+                ? (wanted && !pose ? .systemKeyboard : .hardwareKeys)
                 : .none
             XCTAssertEqual(target, expected, """
-                connected \(connected), Control \(control), keyboard wanted \(wanted), active \(active), sheet \(sheet)
+                connected \(connected), Control \(control), keyboard wanted \(wanted), active \(active), \
+                sheet \(sheet), laptop pose \(pose)
                 """)
+            if pose {
+                XCTAssertNotEqual(target, .systemKeyboard, "the system keyboard in the laptop pose, \(bits)")
+            }
         }
-        // The four that matter most, spelled out.
+        // The five that matter most, spelled out.
         XCTAssertEqual(MonitorKeyFocus.target(connectedOrReconnecting: true, controlEnabled: false, keyboardWanted: true,
-                                              sceneActive: true, sheetPresented: false), .none, "view-only")
+                                              laptopPose: false, sceneActive: true, sheetPresented: false),
+                       .none, "view-only")
         XCTAssertEqual(MonitorKeyFocus.target(connectedOrReconnecting: true, controlEnabled: true, keyboardWanted: false,
-                                              sceneActive: true, sheetPresented: false), .hardwareKeys)
+                                              laptopPose: false, sceneActive: true, sheetPresented: false), .hardwareKeys)
         XCTAssertEqual(MonitorKeyFocus.target(connectedOrReconnecting: true, controlEnabled: true, keyboardWanted: true,
-                                              sceneActive: true, sheetPresented: false), .systemKeyboard)
+                                              laptopPose: false, sceneActive: true, sheetPresented: false), .systemKeyboard)
         XCTAssertEqual(MonitorKeyFocus.target(connectedOrReconnecting: true, controlEnabled: true, keyboardWanted: true,
-                                              sceneActive: true, sheetPresented: true), .none, "a sheet has the keys")
+                                              laptopPose: false, sceneActive: true, sheetPresented: true),
+                       .none, "a sheet has the keys")
+        XCTAssertEqual(MonitorKeyFocus.target(connectedOrReconnecting: true, controlEnabled: true, keyboardWanted: true,
+                                              laptopPose: true, sceneActive: true, sheetPresented: false),
+                       .hardwareKeys, "the pose draws its own keyboard: the wish waits for the unfold")
     }
 
     func testApplyMakesExactlyTheWantedViewFirstResponder() throws {
@@ -246,6 +259,138 @@ final class RemoteKeyViewTests: XCTestCase {
         focus.apply(.systemKeyboard)
         focus.apply(.hardwareKeys)
         XCTAssertTrue(focus.keyboardWanted)
+    }
+
+    // MARK: - What a move of the keys' focus keeps (the laptop pose)
+
+    /// A hardware key as a press, which UIKit hands a responder and a test
+    /// cannot get from a keyboard.
+    private final class ScriptedKey: UIKey {
+        private let usage: UIKeyboardHIDUsage
+        private let text: String
+
+        init(_ usage: UIKeyboardHIDUsage, _ text: String) {
+            self.usage = usage
+            self.text = text
+            super.init()
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override var keyCode: UIKeyboardHIDUsage { usage }
+        override var characters: String { text }
+        override var charactersIgnoringModifiers: String { text }
+        override var modifierFlags: UIKeyModifierFlags { [] }
+    }
+
+    private final class ScriptedPress: UIPress {
+        private let scripted: UIKey
+
+        init(_ key: UIKey) {
+            scripted = key
+            super.init()
+        }
+
+        override var key: UIKey? { scripted }
+    }
+
+    /// What a key view tells its owner, one line per call, in order.
+    private func record(_ view: RemoteKeyCaptureView, focus: MonitorKeyboardFocus) -> () -> [String] {
+        var lines: [String] = []
+        view.handlers.keyDown = { lines.append("down \(String($0.id.usage, radix: 16))") }
+        view.handlers.keyUp = { lines.append("up \(String($0.usage, radix: 16))") }
+        view.handlers.resigned = { [weak focus] in lines.append("resigned keepsInput=\(focus?.keepsInput == true)") }
+        return { lines }
+    }
+
+    /// F2. A fold with the system keyboard up hands the keys from the text
+    /// view to the view for hardware keys and keeps what something on screen
+    /// still shows: the owner hears of the resignation while `keepsInput` is
+    /// true, and the text view then sends the ups of its own keys that were
+    /// down, keys first and modifiers last. Their late lifts send nothing.
+    /// The wish for the keyboard is kept for the unfold.
+    func testAMoveThatKeepsInputResignsWithTheFlagAndSendsTheViewsOwnUps() throws {
+        let (focus, capture, text) = try makeFocus()
+        focus.keyboardWanted = true
+        focus.apply(.systemKeyboard)
+        XCTAssertTrue(text.isFirstResponder)
+        let lines = record(text, focus: focus)
+        let presses = [ScriptedPress(ScriptedKey(.keyboardLeftShift, "")),
+                       ScriptedPress(ScriptedKey(.keyboardA, "a")),
+                       ScriptedPress(ScriptedKey(.keyboardLeftArrow, UIKeyCommand.inputLeftArrow))]
+        text.pressesBegan(Set(presses), with: nil)
+        XCTAssertEqual(Set(lines()), ["down e1", "down 4", "down 50"])
+        let downs = lines().count
+
+        focus.apply(.hardwareKeys, keepingInput: true)
+        XCTAssertEqual(Array(lines().dropFirst(downs)), ["resigned keepsInput=true", "up 4", "up 50", "up e1"])
+        XCTAssertFalse(focus.keepsInput, "only inside the apply that was told so")
+        XCTAssertTrue(capture.isFirstResponder)
+        XCTAssertEqual(focus.current, .hardwareKeys)
+        XCTAssertTrue(focus.keyboardWanted, "the keyboard comes back after the unfold")
+
+        text.pressesEnded(Set(presses), with: nil)
+        XCTAssertEqual(lines().count, downs + 4, "the fingers' late lifts send nothing: \(lines())")
+    }
+
+    /// F3. Every other resignation is as in step 2: an apply that was not
+    /// told to keep, and one that UIKit starts, both reach the owner with
+    /// `keepsInput` false, and the view's own ups follow, which send nothing
+    /// after a release of everything.
+    func testEveryOtherResignationHasTheFlagOff() throws {
+        let (focus, capture, text) = try makeFocus()
+        focus.keyboardWanted = true
+        focus.apply(.systemKeyboard)
+        var lines = record(text, focus: focus)
+        let key = ScriptedPress(ScriptedKey(.keyboardB, "b"))
+        text.pressesBegan([key], with: nil)
+        focus.apply(.hardwareKeys)
+        XCTAssertEqual(lines(), ["down 5", "resigned keepsInput=false", "up 5"], "the keyboard put away by hand")
+        XCTAssertFalse(focus.keepsInput)
+
+        lines = record(capture, focus: focus)
+        let other = ScriptedPress(ScriptedKey(.keyboardC, "c"))
+        capture.pressesBegan([other], with: nil)
+        XCTAssertTrue(capture.resignFirstResponder(), "UIKit takes the keys: a presentation")
+        XCTAssertEqual(lines(), ["down 6", "resigned keepsInput=false", "up 6"])
+        XCTAssertEqual(focus.current, .none)
+        XCTAssertFalse(focus.keepsInput)
+        XCTAssertTrue(focus.keyboardWanted, "the capture view's resignation is no answer about the keyboard")
+    }
+
+    /// F4. What shows the sticky modifiers: the key bar, which is up with
+    /// the system keyboard, or the laptop pose's drawn keyboard while the
+    /// Monitor is in front. And from that, what each move of the focus
+    /// keeps: locked modifiers and text that is being typed outlive a move
+    /// from one thing that shows them to another, and no other move.
+    func testWhatShowsTheModifiersAndWhatEachMoveKeeps() {
+        func shows(_ focus: MonitorKeyFocus, pose: Bool, front: Bool = true) -> Bool {
+            MonitorKeyFocus.showsModifiers(focus, laptopPose: pose, monitorInFront: front)
+        }
+        for focus in [MonitorKeyFocus.none, .hardwareKeys, .systemKeyboard] {
+            for pose in [false, true] {
+                for front in [false, true] {
+                    XCTAssertEqual(shows(focus, pose: pose, front: front),
+                                   focus == .systemKeyboard || (pose && front), "\(focus), pose \(pose), front \(front)")
+                }
+            }
+        }
+        let bar = shows(.systemKeyboard, pose: false)
+        let deck = shows(.hardwareKeys, pose: true)
+        let bare = shows(.hardwareKeys, pose: false)
+        let moves: [(String, before: Bool, after: Bool, kept: Bool)] = [
+            ("a fold with the keyboard up", bar, deck, true),
+            ("an unfold that brings the keyboard back", deck, bar, true),
+            ("an unfold with no keyboard wanted", deck, bare, false),
+            ("a pill menu in the pose", deck, shows(.none, pose: true), true),
+            ("a pill menu in the Standard layout", bare, shows(.none, pose: false), false),
+            ("the keyboard put away by hand", bar, bare, false),
+            ("the keyboard brought up from the pill in the Standard layout, as in step 2", bare, bar, false),
+            ("the app going inactive in the pose", deck, shows(.none, pose: true, front: false), false),
+        ]
+        for move in moves {
+            XCTAssertEqual(move.before && move.after, move.kept, move.0)
+        }
     }
 
     func testSecureTypingNeedsTheSystemKeyboardAndGoesOffWithIt() throws {

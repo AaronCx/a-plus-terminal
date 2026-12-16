@@ -57,11 +57,13 @@ enum VNCPillItem: String, CaseIterable, Sendable {
 enum VNCPillItems {
     /// The items the pill shows, in order. An item whose action cannot work
     /// is not shown. Close always is: with no navigation bar, the pill is
-    /// the only way out of the Monitor.
-    static func visible(state: VNCMonitorSessionState, controlEnabled: Bool, pipAvailable: Bool) -> [VNCPillItem] {
+    /// the only way out of the Monitor. No keyboard item in the laptop pose:
+    /// the system keyboard never comes up there.
+    static func visible(state: VNCMonitorSessionState, controlEnabled: Bool, pipAvailable: Bool,
+                        laptopPose: Bool = false) -> [VNCPillItem] {
         let connected = state == .connected
         var items: [VNCPillItem] = [.close]
-        if controlEnabled, connected || state == .reconnecting {
+        if controlEnabled, !laptopPose, connected || state == .reconnecting {
             items.append(.keyboard)
         }
         if connected {
@@ -222,6 +224,8 @@ struct VNCMonitorPill: View {
     /// laptop pose.
     var area: CGRect
     var keyboardUp: Bool
+    /// iPhone Duo laptop pose: the keyboard is drawn below the fold.
+    var laptopPose = false
     /// The pill's state, for whoever shows it elsewhere.
     @Binding var resting: Bool
     var onKeyboard: () -> Void
@@ -268,7 +272,7 @@ struct VNCMonitorPill: View {
 
     var body: some View {
         let items = VNCPillItems.visible(state: session.state, controlEnabled: session.controlEnabled,
-                                         pipAvailable: pip.isAvailable)
+                                         pipAvailable: pip.isAvailable, laptopPose: laptopPose)
         let rest = VNCPillRest(connected: session.state == .connected,
                                assistiveTechnology: voiceOver || switchControl,
                                // Of an item that is still there.

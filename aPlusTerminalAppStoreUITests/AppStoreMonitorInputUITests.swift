@@ -1,8 +1,8 @@
 import XCTest
 
-/// The Monitor's Standard layout and its live keyboard in the App Store
-/// candidate: the same screen and the same keys as in the beta app, checked
-/// in the build that ships. The beta-side suite (`MonitorInputUITests`) has
+/// The Monitor's Standard layout, its live keyboard and the laptop pose's
+/// drawn keyboard in the App Store candidate: the same screen and the same
+/// keys as in the beta app, checked in the build that ships. The beta-side suite (`MonitorInputUITests`) has
 /// the rest; this one proves that nothing of it is beta-only.
 ///
 /// Driven with no server: `APLUSTERMINAL_TEST_VNC_RECORDER=1` gives the
@@ -98,5 +98,40 @@ final class AppStoreMonitorInputUITests: XCTestCase {
         XCTAssertEqual(seen.focus, "systemKeyboard")
         XCTAssertEqual(seen.typedText, "Hi!", "\(seen.words)")
         XCTAssertEqual(seen.keysLeftDown, [], "\(seen.words)")
+    }
+
+    /// U18. The iPhone Duo laptop pose through the fold seam: the same drawn
+    /// keyboard in the build that ships. "Turn On Control" below the fold,
+    /// "hi" on the caps, and a held A that comes up when the finger lifts;
+    /// no system keyboard and no item that would raise one.
+    func testTheLaptopPoseDrawsTheSameKeyboardInTheAppStoreBuild() throws {
+        app.launchEnvironment["APLUSTERMINAL_TEST_DUO_FOLD"] = "laptop"
+        launchMonitor()
+        var deadline = Date().addingTimeInterval(5)
+        while log().pose != "under", Date() < deadline { usleep(100_000) }
+        XCTAssertEqual(log().pose, "under", "the fold seam did not bring the pose")
+        let deck = MonitorDeck(app: app)
+        XCTAssertTrue(deck.enableControl.waitForExistence(timeout: 5), "no Turn On Control below the fold")
+        deck.enableControl.tap()
+        XCTAssertTrue(deck.trackpad.waitForExistence(timeout: 5), "Control on shows the trackpad")
+        XCTAssertFalse(keyboardItem.exists, "the pill offers the system keyboard in the pose")
+        let frames = deck.frames()
+        XCTAssertEqual(frames.count, 78, "every cap: \(frames.keys.sorted())")
+
+        deck.tap("key.h", in: frames)
+        deck.tap("key.i", in: frames)
+        deck.press("key.a", in: frames, for: 1)
+        var seen = log()
+        deadline = Date().addingTimeInterval(5)
+        while seen.words.last != "K-61", Date() < deadline {
+            usleep(100_000)
+            seen = log()
+        }
+        XCTAssertEqual(MonitorDeckCaps.withoutRepeats(seen.words), ["K+68", "K-68", "K+69", "K-69", "K+61", "K-61"],
+                       "\(seen.words)")
+        XCTAssertEqual(seen.keysLeftDown, [], "\(seen.words)")
+        XCTAssertEqual(seen.focus, "hardwareKeys")
+        XCTAssertFalse(MonitorKeyBar(app: app).bar.exists, "the key bar in the pose")
+        XCTAssertFalse(MonitorKeyBar(app: app).softwareKeyboardShown, "a software keyboard in the pose")
     }
 }

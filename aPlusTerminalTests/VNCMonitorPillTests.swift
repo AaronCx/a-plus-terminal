@@ -64,19 +64,19 @@ final class VNCMonitorPillTests: XCTestCase {
 
     func testABottomCornerRidesAboveTheFoldInTheLaptopPose() throws {
         // The iPhone Duo simulator's band in the laptop pose (iOS 27.2), as
-        // `VNCMonitorLaptopLayoutTests` has it.
+        // `VNCLaptopPoseTests` has it.
         let window = CGRect(x: 0, y: 0, width: 669, height: 951)
         let band = CGRect(x: 0, y: 455.5, width: 669, height: 40)
         let fold = DuoFold.reading(regions: [band], localOrigin: .zero, window: window, contentTop: 102)
-        let layout = try XCTUnwrap(VNCMonitorLaptopLayout(fold: fold, enabled: true))
+        let pose = try XCTUnwrap(VNCLaptopPose(fold: fold, enabled: true, insets: RemoteDeckInsets(bottom: 34)))
         // The pill's area in that pose is the remote screen's: what is above the fold.
         for corner in VNCPillCorner.allCases {
-            let frame = corner.frame(pill: pill, in: layout.screen)
-            XCTAssertTrue(layout.screen.contains(frame), "\(corner): \(frame)")
-            XCTAssertFalse(frame.intersects(layout.split.band), "\(corner) is on the band")
-            XCTAssertFalse(frame.intersects(layout.split.input), "\(corner) is on the deck")
+            let frame = corner.frame(pill: pill, in: pose.screen)
+            XCTAssertTrue(pose.screen.contains(frame), "\(corner): \(frame)")
+            XCTAssertFalse(frame.intersects(pose.split.band), "\(corner) is on the band")
+            XCTAssertFalse(frame.intersects(pose.split.input), "\(corner) is on the deck")
         }
-        XCTAssertEqual(VNCPillCorner.bottomTrailing.frame(pill: pill, in: layout.screen).maxY, band.minY - 12)
+        XCTAssertEqual(VNCPillCorner.bottomTrailing.frame(pill: pill, in: pose.screen).maxY, band.minY - 12)
     }
 
     func testTheRawValuesAreWhatIsStored() {
@@ -134,6 +134,30 @@ final class VNCMonitorPillTests: XCTestCase {
                        [.close, .keyboard])
         XCTAssertEqual(VNCPillItems.visible(state: .reconnecting, controlEnabled: false, pipAvailable: true),
                        [.close])
+    }
+
+    /// F5. In the laptop pose the pill has no keyboard item, in any state:
+    /// the system keyboard never comes up there, and an item whose action
+    /// cannot work is not shown. Everything else is as in the Standard
+    /// layout.
+    func testTheLaptopPoseHasNoKeyboardItemInAnyState() {
+        let every: [VNCMonitorSessionState] = [
+            .idle, .connecting, .authenticating, .connected, .reconnecting, .suspended,
+            .failed("The host closed the connection."), .closed,
+        ]
+        for state in every {
+            for control in [false, true] {
+                for pip in [false, true] {
+                    let standard = VNCPillItems.visible(state: state, controlEnabled: control, pipAvailable: pip)
+                    let posed = VNCPillItems.visible(state: state, controlEnabled: control, pipAvailable: pip,
+                                                     laptopPose: true)
+                    XCTAssertFalse(posed.contains(.keyboard), "\(state), Control \(control), pop-out \(pip)")
+                    XCTAssertEqual(posed, standard.filter { $0 != .keyboard }, "\(state), Control \(control)")
+                }
+            }
+        }
+        XCTAssertEqual(VNCPillItems.visible(state: .connected, controlEnabled: true, pipAvailable: true, laptopPose: true),
+                       [.close, .pointer, .quality, .popOut])
     }
 
     func testCloseIsThereInEveryStateAndAloneWhenNotConnected() {
@@ -391,12 +415,19 @@ final class DebugRecordingBackendTests: XCTestCase {
                                    "S640,400,0,1", "S3,4,-2,0"])
         XCTAssertEqual(MonitorInputProbe.value(pillResting: false, wakes: 0, focus: .systemKeyboard, connections: 1,
                                                words: ["K+ffe1", "K-ffe1"]),
-                       "pill=visible wakes=0 focus=systemKeyboard connections=1 | K+ffe1 K-ffe1")
+                       "pill=visible wakes=0 focus=systemKeyboard pose=none connections=1 | K+ffe1 K-ffe1")
         XCTAssertEqual(MonitorInputProbe.value(pillResting: true, wakes: 3, focus: .none, connections: 2, words: []),
-                       "pill=resting wakes=3 focus=none connections=2 | ")
+                       "pill=resting wakes=3 focus=none pose=none connections=2 | ")
         XCTAssertEqual(MonitorInputProbe.value(pillResting: true, wakes: 3, focus: .hardwareKeys, connections: 2,
                                                words: []),
-                       "pill=resting wakes=3 focus=hardwareKeys connections=2 | ")
+                       "pill=resting wakes=3 focus=hardwareKeys pose=none connections=2 | ")
+        // The laptop pose, as the UI tests read it.
+        XCTAssertEqual(MonitorInputProbe.value(pillResting: false, wakes: 1, focus: .hardwareKeys,
+                                               arrangement: .trackpadUnder, connections: 1, words: []),
+                       "pill=visible wakes=1 focus=hardwareKeys pose=under connections=1 | ")
+        XCTAssertEqual(MonitorInputProbe.value(pillResting: false, wakes: 1, focus: .none,
+                                               arrangement: .trackpadBeside, connections: 1, words: ["K+61"]),
+                       "pill=visible wakes=1 focus=none pose=beside connections=1 | K+61")
     }
 
     func testTheLogKeepsTheNewestFourHundredWords() {

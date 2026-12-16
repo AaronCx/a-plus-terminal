@@ -49,6 +49,10 @@ struct MonitorInputLog: Equatable {
     /// takes hardware keys and raises no keyboard) or "systemKeyboard".
     var focus: String? { fields["focus"] }
 
+    /// The iPhone Duo laptop pose: "under" or "beside" (where the trackpad is
+    /// beside the drawn keys), or "none", the Standard layout.
+    var pose: String? { fields["pose"] }
+
     /// How many connections the app started this launch.
     var connections: Int? { fields["connections"].flatMap { Int($0) } }
 
@@ -249,5 +253,137 @@ struct MonitorKeyBar {
         for _ in 0..<4 where !(element.exists && window.contains(element.frame)) {
             pageStrip()
         }
+    }
+}
+
+/// The iPhone Duo laptop pose's drawn keyboard as a UI test finds it: below
+/// the fold, `monitor.deck`, with one element per cap
+/// (`monitor.deck.key.<name>`, `monitor.deck.shortcut.<name>`) and the
+/// trackpad (`monitorTrackpad`). Every cap's frame comes from one snapshot,
+/// because 78 queries would take a tree each, and a cap is pressed at a
+/// coordinate. The caps' ids here are without `monitor.deck.`, as in
+/// `MonitorDeckCaps`.
+struct MonitorDeck {
+    let app: XCUIApplication
+
+    /// The record keeps the newest 400 words (`DebugMonitorInputLog.limit`):
+    /// a test that reads "since the last row" by position goes wrong once the
+    /// oldest fall out.
+    static let recordLimit = 400
+    /// How long a modifier is held, so that it is a hold and not a tap
+    /// (`RemoteDrawnModifiers.holdThreshold` is 0.3 seconds).
+    static let modifierHold: TimeInterval = 0.6
+
+    var deck: XCUIElement { app.descendants(matching: .any)["monitor.deck"].firstMatch }
+    var trackpad: XCUIElement { app.descendants(matching: .any)["monitorTrackpad"].firstMatch }
+    /// In the trackpad's place while nothing can be sent.
+    var enableControl: XCUIElement { app.buttons["monitor.deck.enableControl"].firstMatch }
+
+    /// One cap, by its id without `monitor.deck.`: `key.a`, `shortcut.copy`.
+    func cap(_ id: String) -> XCUIElement { app.descendants(matching: .any)["monitor.deck.\(id)"].firstMatch }
+
+    /// Every cap's frame on the screen, by its id without `monitor.deck.`,
+    /// from one snapshot. Empty when the deck is not on screen.
+    func frames() -> [String: CGRect] {
+        guard deck.exists, let root = try? deck.snapshot() else { return [:] }
+        var frames: [String: CGRect] = [:]
+        var stack = [root]
+        while let node = stack.popLast() {
+            if node.identifier.hasPrefix("monitor.deck.key.") || node.identifier.hasPrefix("monitor.deck.shortcut.") {
+                frames[String(node.identifier.dropFirst("monitor.deck.".count))] = node.frame
+            }
+            stack += node.children
+        }
+        return frames
+    }
+
+    /// The middle of `frame`, as a place to touch. From the window's corner:
+    /// on the iPhone Duo simulator a coordinate taken from the application's
+    /// own corner reached nothing in the app, while one from the window's
+    /// did (iOS 27.2).
+    func at(_ frame: CGRect) -> XCUICoordinate {
+        let window = app.windows.firstMatch
+        let origin = window.frame.origin
+        return window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - origin.x, dy: frame.midY - origin.y))
+    }
+
+    func tap(_ id: String, in frames: [String: CGRect], file: StaticString = #filePath, line: UInt = #line) {
+        guard let frame = frames[id] else {
+            XCTFail("MonitorDeck: no cap \(id) on the deck", file: file, line: line)
+            return
+        }
+        at(frame).tap()
+    }
+
+    func press(_ id: String, in frames: [String: CGRect], for duration: TimeInterval,
+               file: StaticString = #filePath, line: UInt = #line) {
+        guard let frame = frames[id] else {
+            XCTFail("MonitorDeck: no cap \(id) on the deck", file: file, line: line)
+            return
+        }
+        at(frame).press(forDuration: duration)
+    }
+
+    /// Locks a modifier of the deck: two taps close together. A double tap
+    /// that a busy machine stretches past the double-tap window only arms the
+    /// modifier, and a tap more lets it go again, which sends nothing; so it
+    /// is simply made again. True when the cap reads "locked".
+    @discardableResult
+    func lock(_ id: String) -> Bool {
+        let modifier = cap(id)
+        for _ in 0..<6 {
+            guard modifier.exists else { return false }
+            let value = modifier.value as? String
+            if value == "locked" { return true }
+            if value == "on for the next key" {
+                at(modifier.frame).tap()
+                usleep(500_000)
+            }
+            at(modifier.frame).doubleTap()
+            usleep(300_000)
+        }
+        return modifier.exists && modifier.value as? String == "locked"
+    }
+
+    /// What one cap sends, in the record's words: its keysyms down in order
+    /// and up in the reverse one.
+    static func words(_ cap: MonitorDeckCaps.Cap) -> [String] {
+        cap.sends.map { "K+" + String($0, radix: 16) } + cap.sends.reversed().map { "K-" + String($0, radix: 16) }
+    }
+
+    /// Presses every cap of `row` that acts on the host, in order: a modifier
+    /// for `modifierHold`, every other cap with a tap. Dictate and the row
+    /// switch act inside the app and are left out. Caps Lock is pressed
+    /// twice, and `capsLock` is told its value in between, so that the rest
+    /// of the walk is as the table says. The Windows key, which only arms,
+    /// is followed by D. Returns the words the row must send, in order.
+    func press(row: [MonitorDeckCaps.Cap], in frames: [String: CGRect],
+               capsLock: (String?) -> Void = { _ in }) -> [String] {
+        var expected: [String] = []
+        for cap in row where !cap.isLocal {
+            if cap.isModifier {
+                press(cap.id, in: frames, for: Self.modifierHold)
+            } else {
+                tap(cap.id, in: frames)
+            }
+            expected += Self.words(cap)
+            if cap.id == "key.capsLock" {
+                capsLock(self.cap(cap.id).value as? String)
+                tap(cap.id, in: frames)
+            }
+            if cap.id == "key.windows" {
+                tap("key.d", in: frames)
+                expected += ["K+ffeb", "K+64", "K-64", "K-ffeb"]
+            }
+        }
+        return expected
+    }
+
+    /// Fails by this helper's name when the probe's record is full: from
+    /// then on its words cannot be read by position.
+    static func assertRoom(in log: MonitorInputLog, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertLessThan(log.words.count, recordLimit,
+                          "MonitorDeck: the probe's record is full, so words have fallen out of it", file: file, line: line)
     }
 }

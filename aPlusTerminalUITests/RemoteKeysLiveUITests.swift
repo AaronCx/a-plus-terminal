@@ -7,7 +7,9 @@ import XCTest
 /// test then asks the recorder what an X program on the host received and
 /// what is still down. Scenarios L1, L3, L4 and L10 of
 /// `RemoteKeysLiveTests`, which drives the session itself, once more from
-/// where the user's fingers are.
+/// where the user's fingers are; and, in the iPhone Duo laptop pose that the
+/// fold seam brings on any simulator, L18's walk over the drawn keyboard
+/// (LU3) and a held drawn key (LU4).
 ///
 /// The host is our own container on this machine's loopback; nothing here
 /// says anything about a Mac, about Windows or about a device.
@@ -28,6 +30,8 @@ import XCTest
 final class RemoteKeysLiveUITests: XCTestCase {
     private var app: XCUIApplication!
     private var recorder: KeyRecorderClient!
+    /// The seed as the run gave it.
+    private var seed: [String: Any] = [:]
 
     private static let monitorName = "keys-live-ui"
 
@@ -38,6 +42,7 @@ final class RemoteKeysLiveUITests: XCTestCase {
         try XCTSkipUnless(!json.isEmpty, "no VNC host seeded")
         var seed = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                                  "the seed is not a JSON object")
+        self.seed = seed
         guard let controlPort = seed["keysControlPort"] as? Int else {
             throw XCTSkip("the seeded VNC host has no key recorder (no keysControlPort in the seed)")
         }
@@ -99,6 +104,7 @@ final class RemoteKeysLiveUITests: XCTestCase {
     private struct Entry {
         let kind: String
         let name: String?
+        let keysym: UInt32?
         let text: String
         let button: Int?
         let state: Int
@@ -106,6 +112,7 @@ final class RemoteKeysLiveUITests: XCTestCase {
         init(_ object: [String: Any]) {
             kind = object["ev"] as? String ?? ""
             name = object["name"] as? String
+            keysym = (object["keysym"] as? String).flatMap { UInt32($0.dropFirst(2), radix: 16) }
             text = object["text"] as? String ?? ""
             button = object["button"] as? Int
             state = object["state"] as? Int ?? 0
@@ -113,6 +120,12 @@ final class RemoteKeysLiveUITests: XCTestCase {
 
         var isKey: Bool { kind == "KeyPress" || kind == "KeyRelease" }
         var isButton: Bool { kind == "ButtonPress" || kind == "ButtonRelease" }
+
+        /// A key event as the Monitor's probe writes it: `K+61`, `K-61`.
+        var word: String? {
+            guard isKey, let keysym else { return nil }
+            return (kind == "KeyPress" ? "K+" : "K-") + String(keysym, radix: 16)
+        }
 
         /// `Shift_L↓`, `H↑`, `B1↓`: a key by the name the host's X library
         /// gives it, a button by its number.
@@ -270,6 +283,110 @@ final class RemoteKeysLiveUITests: XCTestCase {
         }
         XCTAssertEqual(line(left), "Shift_L↑")
         try assertNothingIsDown("the app left")
+        app.activate()
+        XCTAssertTrue(pill.waitForExistence(timeout: 10))
+    }
+
+    // MARK: - The laptop pose
+
+    /// Launches in the laptop pose (the fold seam), waits for the monitor to
+    /// connect and switches Control on below the fold. `pc`: the monitor
+    /// signs in as a host that is not a Mac, so its Command keys send
+    /// Control. Then left Shift, held: the very first key a freshly started
+    /// server gets arrives with no keysym when its layout lacks it.
+    private func openMonitorInThePose(pc: Bool = false) throws {
+        var seed = self.seed.filter { ["host", "port", "username"].contains($0.key) }
+        // A name of its own for each port: the seed changes nothing of the
+        // address of a monitor that an earlier run saved under its name.
+        seed["name"] = "\(Self.monitorName)-\(seed["port"].map { "\($0)" } ?? "")" + (pc ? "-pc" : "")
+        if pc { seed["auth"] = "none" }
+        app.launchEnvironment["APLUSTERMINAL_TEST_VNC_SERVER"] =
+            String(decoding: try JSONSerialization.data(withJSONObject: seed), as: UTF8.self)
+        app.launchEnvironment["APLUSTERMINAL_TEST_DUO_FOLD"] = "laptop"
+        app.launch()
+        if !pill.waitForExistence(timeout: 15) {
+            app.terminate()
+            app.launch()
+        }
+        XCTAssertTrue(pill.waitForExistence(timeout: 15), "the Monitor never opened")
+        XCTAssertTrue(pointerItem.waitForExistence(timeout: 60),
+                      "the monitor never connected: is the key recorder up on the seeded port?")
+        let deck = MonitorDeck(app: app)
+        XCTAssertTrue(deck.enableControl.waitForExistence(timeout: 5), "no Turn On Control below the fold")
+        deck.enableControl.tap()
+        XCTAssertTrue(deck.trackpad.waitForExistence(timeout: 5), "Control on shows the trackpad")
+        usleep(800_000)
+        deck.press("key.leftShift", in: deck.frames(), for: MonitorDeck.modifierHold)
+        try settle()
+    }
+
+    /// LU3. U12's walk through the running app against the X server: every
+    /// cap but Dictate, for a Mac the whole shortcuts page and the top row of
+    /// the function page, and for a host that is not a Mac the top and the
+    /// bottom rows. Each row arrives exactly as the table says, repeats taken
+    /// out. Caps Lock and fn reach the host nowhere, the lock bit is clear,
+    /// and nothing is left down.
+    func testEveryCapOfTheDrawnKeyboardArrivesOnTheHostAsTheTableSays() throws {
+        for pc in [false, true] {
+            let what = pc ? "a PC" : "a Mac"
+            if pc { app.terminate() }
+            try recorder.send("RESET")
+            try openMonitorInThePose(pc: pc)
+            let deck = MonitorDeck(app: app)
+            var walks: [(String, [[MonitorDeckCaps.Cap]])] = []
+            if pc {
+                let rows = MonitorDeckCaps.rows(pc: true, functionPage: false)
+                walks = [("top and bottom rows", [rows[0], rows[5]])]
+            } else {
+                walks = [("shortcuts", MonitorDeckCaps.rows(pc: false, functionPage: false)),
+                         ("F1 to F12", [MonitorDeckCaps.rows(pc: false, functionPage: true)[0]])]
+            }
+            var everything: [Entry] = []
+            for (page, rows) in walks {
+                if page == "F1 to F12" {
+                    deck.tap("key.rowSwitch", in: deck.frames())
+                    XCTAssertTrue(deck.cap("key.f1").waitForExistence(timeout: 5), "the row switch did not turn the page")
+                }
+                let frames = deck.frames()
+                for (index, row) in rows.enumerated() {
+                    var expected: [String] = []
+                    let events = try record("LU3 \(what), \(page), row \(index)") {
+                        expected = deck.press(row: row, in: frames)
+                    }
+                    everything += events
+                    let words = MonitorDeckCaps.withoutRepeats(events.compactMap(\.word))
+                    XCTAssertEqual(words, expected, "\(what), \(page), row \(index): \(line(events))")
+                    XCTAssertEqual(events.filter(\.isKey).count, events.compactMap(\.word).count,
+                                   "a key with no keysym: \(line(events))")
+                }
+            }
+            XCTAssertFalse(everything.contains { $0.name == "Caps_Lock" }, "\(what): Caps Lock reached the host")
+            XCTAssertFalse(everything.contains(where: \.isButton), "\(what): a click")
+            try assertNothingIsDown("LU3 \(what)")
+        }
+    }
+
+    /// LU4. A held for 1.5 seconds on the drawn keys, then the Home button:
+    /// as many releases as presses, and nothing down on the host after the
+    /// app has left the foreground.
+    func testAHeldDrawnKeyAndLeavingTheAppLeaveNothingDown() throws {
+        try recorder.send("RESET")
+        try openMonitorInThePose()
+        let deck = MonitorDeck(app: app)
+        let held = try record("LU4 A held") {
+            deck.press("key.a", in: deck.frames(), for: 1.5)
+        }
+        let presses = held.filter { $0.kind == "KeyPress" }
+        let releases = held.filter { $0.kind == "KeyRelease" }
+        XCTAssertEqual(presses.count, releases.count, line(held))
+        XCTAssertGreaterThan(presses.count, 1, "a held key repeats: \(line(held))")
+        XCTAssertEqual(Set(held.compactMap(\.keysym)), [0x61], line(held))
+        XCTAssertEqual(held.last?.label, "a↑", line(held))
+        let left = try record("LU4 the app leaves the foreground") {
+            XCUIDevice.shared.press(.home)
+        }
+        XCTAssertEqual(left.filter(\.isKey).count, 0, "leaving sent keys: \(line(left))")
+        try assertNothingIsDown("LU4 after leaving")
         app.activate()
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
     }
