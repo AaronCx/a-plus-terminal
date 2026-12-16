@@ -8,8 +8,9 @@ import XCTest
 /// The canvas's pointer input: whose a touch is in view-only, Touch and
 /// Trackpad mode, Touch mode's two-finger tap and scroll, the one decision
 /// between a scroll for the host and a zoom of the canvas, which recognizers
-/// may run together, and when the canvas moves its content to show the
-/// pointer. On the real canvas view, as `VNCCanvasGeometryTests` builds one,
+/// may run together, when the canvas moves its content to show the pointer,
+/// and what it shows again when it changes shape while zoomed. On the real
+/// canvas view, as `VNCCanvasGeometryTests` builds one,
 /// and on the pure rules of `VNCCanvasInput.swift`.
 ///
 /// What no unit test can make is a touch: the handlers are called with
@@ -1109,6 +1110,174 @@ final class VNCCanvasInputTests: XCTestCase {
         trackpad.frame = CGRect(x: 0, y: 0, width: 400, height: 500)
         trackpad.layoutIfNeeded()
         XCTAssertEqual(trackpad.contentOffset.y, 1575 - 500 + 48, accuracy: 0.01)
+    }
+
+    // MARK: - Z. What a canvas that changes shape while zoomed shows again (design 6.6)
+
+    /// The iPhone Duo flat, and above the fold in the laptop pose.
+    private let duoFlat = CGSize(width: 669, height: 951)
+    private let duoTop = CGSize(width: 669, height: 455.5)
+    private let zoomLimits: ClosedRange<CGFloat> = 1...4
+
+    /// A fold or an unfold of a canvas that was laid out for the size it had.
+    private func refold(_ view: VNCCanvasRefit.View, _ screen: CGSize, from: CGSize,
+                        to: CGSize) -> VNCCanvasRefit.View {
+        VNCCanvasRefit.keeping(view, scale: .onTheGlass, viewport: from, laidOutFor: from, to: to,
+                               content: screen, limits: zoomLimits)
+    }
+
+    /// The remote pixel in the middle of a canvas of `size`, laid out for
+    /// `laidOutFor`, that shows `view`. Not clamped to the picture.
+    private func middle(of view: VNCCanvasRefit.View, _ screen: CGSize, in size: CGSize,
+                        laidOutFor: CGSize? = nil) -> CGPoint {
+        let fitted = VNCPointMapping.fittedRect(content: screen, in: laidOutFor ?? size)
+        let x = (view.offset.x + size.width / 2) / view.zoom
+        let y = (view.offset.y + size.height / 2) / view.zoom
+        return CGPoint(x: (x - fitted.minX) / fitted.width * screen.width,
+                       y: (y - fitted.minY) / fitted.height * screen.height)
+    }
+
+    /// A view of `size` at `zoom`, with the middle of the content in the middle.
+    private func centred(_ size: CGSize, zoom: CGFloat) -> VNCCanvasRefit.View {
+        VNCCanvasRefit.View(zoom: zoom, offset: CGPoint(x: size.width * (zoom - 1) / 2,
+                                                        y: size.height * (zoom - 1) / 2))
+    }
+
+    /// Z3. Three remote screens at three zooms, folded and unfolded: one
+    /// remote pixel as large on the glass and the same pixel in the middle,
+    /// as far as the limit of 4 allows (design 6.6's table).
+    func testAFoldKeepsThePixelsSizeOnTheGlassAndThePixelInTheMiddleThereAndBack() {
+        // The screen, the zoom, the zoom in the pose, the zoom unfolded again.
+        let table: [(screen: CGSize, zoom: CGFloat, posed: CGFloat, back: CGFloat)] = [
+            (CGSize(width: 2560, height: 1600), 1.5, 1.5, 1.5),
+            (CGSize(width: 2560, height: 1600), 2.5, 2.5, 2.5),
+            (CGSize(width: 2560, height: 1600), 4, 4, 4),
+            (CGSize(width: 3456, height: 2234), 1.5, 1.5, 1.5),
+            (CGSize(width: 3456, height: 2234), 2.5, 2.5, 2.5),
+            (CGSize(width: 3456, height: 2234), 4, 4, 4),
+            // Upright: the pose's height decides, and a pixel needs 3.13
+            // times; past the limit it is a little smaller, and the unfold
+            // keeps that size.
+            (CGSize(width: 1080, height: 1920), 1.5, 3.13, 1.5),
+            (CGSize(width: 1080, height: 1920), 2.5, 4, 1.92),
+            (CGSize(width: 1080, height: 1920), 4, 4, 1.92),
+        ]
+        for row in table {
+            let label = "\(row.screen) at \(row.zoom)"
+            let start = centred(duoFlat, zoom: row.zoom)
+            let posed = refold(start, row.screen, from: duoFlat, to: duoTop)
+            let back = refold(posed, row.screen, from: duoTop, to: duoFlat)
+            XCTAssertEqual(posed.zoom, row.posed, accuracy: 0.005, label)
+            XCTAssertEqual(back.zoom, row.back, accuracy: 0.005, label)
+            let a = middle(of: start, row.screen, in: duoFlat)
+            let b = middle(of: posed, row.screen, in: duoTop)
+            let c = middle(of: back, row.screen, in: duoFlat)
+            XCTAssertEqual(b.x, a.x, accuracy: 1, "the same pixel in the middle in the pose: \(label)")
+            XCTAssertEqual(b.y, a.y, accuracy: 1, "the same pixel in the middle in the pose: \(label)")
+            XCTAssertEqual(c.x, a.x, accuracy: 1, "and unfolded: \(label)")
+            XCTAssertEqual(c.y, a.y, accuracy: 1, "and unfolded: \(label)")
+            if posed.zoom < zoomLimits.upperBound {
+                let glass = row.zoom * VNCPointMapping.fitScale(content: row.screen, in: duoFlat)
+                XCTAssertEqual(posed.zoom * VNCPointMapping.fitScale(content: row.screen, in: duoTop), glass,
+                               accuracy: 1e-6, "the same size on the glass: \(label)")
+            }
+        }
+    }
+
+    /// Z4. The limits and the edges: an unzoomed canvas keeps nothing, a zoom
+    /// below the minimum after the unfold is the whole picture, and what was
+    /// in the middle near a corner, or in the margin beside the picture, is
+    /// shown as near as the content allows, never beyond it.
+    func testTheRefitStaysInsideTheZoomLimitsAndTheContent() {
+        let screen = CGSize(width: 2560, height: 1600)
+        let whole = VNCCanvasRefit.View(zoom: 1, offset: .zero)
+        XCTAssertEqual(refold(whole, screen, from: duoFlat, to: duoTop), whole, "the whole picture stays whole")
+        XCTAssertEqual(VNCCanvasRefit.keeping(whole, scale: .zoom, viewport: duoFlat, laidOutFor: duoFlat,
+                                              to: CGSize(width: 951, height: 669), content: screen, limits: zoomLimits),
+                       whole, "unzoomed, a rotation has nothing to keep")
+
+        // Upright, 1.2 in the pose is less than the whole picture flat.
+        let upright = CGSize(width: 1080, height: 1920)
+        XCTAssertEqual(refold(centred(duoTop, zoom: 1.2), upright, from: duoTop, to: duoFlat), whole)
+
+        // A rotation keeps the zoom itself, where a fold would change it.
+        let turned = VNCCanvasRefit.keeping(centred(duoFlat, zoom: 3), scale: .zoom, viewport: duoFlat,
+                                            laidOutFor: duoFlat, to: CGSize(width: 951, height: 669),
+                                            content: upright, limits: zoomLimits)
+        XCTAssertEqual(turned.zoom, 3, accuracy: 1e-9)
+
+        // Each corner of the content at zoom 3, in turn, folded and unfolded.
+        for zoom in [CGFloat(1.5), 3, 4] {
+            for (u, v) in [(CGFloat(0), CGFloat(0)), (1, 0), (0, 1), (1, 1)] {
+                let start = VNCCanvasRefit.View(zoom: zoom, offset: CGPoint(x: duoFlat.width * (zoom - 1) * u,
+                                                                            y: duoFlat.height * (zoom - 1) * v))
+                for (from, to) in [(duoFlat, duoTop), (duoTop, duoFlat)] {
+                    let view = refold(start, screen, from: from, to: to)
+                    let label = "zoom \(zoom), corner \(u), \(v), \(from) to \(to)"
+                    XCTAssertGreaterThanOrEqual(view.offset.x, 0, label)
+                    XCTAssertGreaterThanOrEqual(view.offset.y, 0, label)
+                    XCTAssertLessThanOrEqual(view.offset.x, to.width * (view.zoom - 1) + 1e-9, label)
+                    XCTAssertLessThanOrEqual(view.offset.y, to.height * (view.zoom - 1) + 1e-9, label)
+                }
+            }
+        }
+
+        // Flat at zoom 3 from the top left, the middle of what is visible is
+        // in the black margin above the picture. In the pose the picture's
+        // top edge is what comes nearest: it is in view.
+        let corner = refold(VNCCanvasRefit.View(zoom: 3, offset: .zero), screen, from: duoFlat, to: duoTop)
+        XCTAssertEqual(corner.zoom, 3, accuracy: 1e-9)
+        XCTAssertEqual(corner.offset, .zero)
+        let pictureTop = VNCPointMapping.fittedRect(content: screen, in: duoTop).minY * corner.zoom
+        XCTAssertTrue((0...duoTop.height).contains(pictureTop - corner.offset.y), "the picture's top edge is in view")
+
+        // The same corner at zoom 4, and a canvas whose new picture has a
+        // margin above it of 70.9 points: the place nearest to the margin
+        // that was in the middle is the picture's top edge, and that is what
+        // comes to the middle, 3.75 points down the content.
+        let shorter = CGSize(width: 669, height: 560)
+        let edge = VNCCanvasRefit.keeping(VNCCanvasRefit.View(zoom: 4, offset: .zero), scale: .zoom,
+                                          viewport: duoFlat, laidOutFor: duoFlat, to: shorter,
+                                          content: screen, limits: zoomLimits)
+        XCTAssertEqual(edge.zoom, 4, accuracy: 1e-9)
+        XCTAssertEqual(edge.offset.x, 0, accuracy: 1e-9)
+        XCTAssertEqual(edge.offset.y, 3.75, accuracy: 1e-9)
+        XCTAssertEqual(middle(of: edge, screen, in: shorter).y, 0, accuracy: 1e-9, "the picture's top edge in the middle")
+    }
+
+    /// Z5. A canvas the keyboard had shortened while it was zoomed keeps the
+    /// layout it had: the refit reads what was visible from the shorter
+    /// viewport and the place from the taller layout. With no remote screen
+    /// yet there is no pixel to keep: a fold shows the whole content, and a
+    /// rotation its middle at the same zoom.
+    func testTheRefitReadsAShortenedCanvasAndKnowsWhenThereIsNoPictureYet() {
+        let screen = CGSize(width: 2560, height: 1600)
+        let shortened = CGSize(width: 669, height: 560)
+        let start = VNCCanvasRefit.View(zoom: 2, offset: CGPoint(x: 300, y: 700))
+        let before = middle(of: start, screen, in: shortened, laidOutFor: duoFlat)
+        let posed = VNCCanvasRefit.keeping(start, scale: .onTheGlass, viewport: shortened, laidOutFor: duoFlat,
+                                           to: duoTop, content: screen, limits: zoomLimits)
+        let after = middle(of: posed, screen, in: duoTop)
+        XCTAssertEqual(after.x, before.x, accuracy: 1, "a canvas the keyboard had shortened")
+        XCTAssertEqual(after.y, before.y, accuracy: 1, "a canvas the keyboard had shortened")
+        let turned = CGSize(width: 951, height: 669)
+        let rotated = VNCCanvasRefit.keeping(start, scale: .zoom, viewport: shortened, laidOutFor: duoFlat,
+                                             to: turned, content: screen, limits: zoomLimits)
+        XCTAssertEqual(rotated.zoom, 2, accuracy: 1e-9)
+        let middleTurned = middle(of: rotated, screen, in: turned)
+        XCTAssertEqual(middleTurned.x, before.x, accuracy: 1, "and turned")
+        XCTAssertEqual(middleTurned.y, before.y, accuracy: 1, "and turned")
+
+        let nothing = CGSize.zero
+        XCTAssertEqual(VNCCanvasRefit.keeping(VNCCanvasRefit.View(zoom: 2, offset: CGPoint(x: 5, y: 5)),
+                                              scale: .onTheGlass, viewport: duoFlat, laidOutFor: duoFlat, to: duoTop,
+                                              content: nothing, limits: zoomLimits),
+                       VNCCanvasRefit.View(zoom: 1, offset: .zero), "no remote screen yet: no pixel to keep")
+        XCTAssertEqual(VNCCanvasRefit.keeping(VNCCanvasRefit.View(zoom: 2, offset: CGPoint(x: 5, y: 5)),
+                                              scale: .zoom, viewport: duoFlat, laidOutFor: duoFlat, to: turned,
+                                              content: nothing, limits: zoomLimits),
+                       VNCCanvasRefit.View(zoom: 2, offset: CGPoint(x: 475.5, y: 334.5)),
+                       "no remote screen yet: the same zoom, the middle of the content")
     }
 }
 

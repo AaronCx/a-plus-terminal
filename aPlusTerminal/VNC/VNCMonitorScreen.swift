@@ -571,9 +571,11 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     private var cursor = CursorState(shape: nil, hotspot: .zero, position: nil)
     /// The bounds size the content was last fitted to.
     private var fittedSize: CGSize = .zero
-    /// iPhone Duo laptop mode (the canvas ends at the fold). Folding into or
-    /// out of it while zoomed refits the whole remote screen; a rotation
-    /// keeps the zoom, and the keyboard changes nothing but the visible part.
+    /// iPhone Duo laptop pose (the canvas ends at the fold). Folding into or
+    /// out of it while zoomed keeps what was in the middle, at the size it
+    /// had on the glass; a rotation keeps what was in the middle, and the
+    /// zoom (`VNCCanvasRefit`). The keyboard changes nothing but the visible
+    /// part, unless the canvas outgrows its picture when it goes.
     var laptopLayout = false {
         didSet {
             guard laptopLayout != oldValue else { return }
@@ -589,11 +591,16 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     /// The bounds size at the last layout pass: a new one is a new visible
     /// part (the keyboard came or went, a rotation, a fold).
     private var laidOutSize: CGSize = .zero
-    /// What was in the middle of the visible part at the last layout pass,
-    /// in `imageView`'s own coordinates. Kept for `fitKeepingZoom`: when the
-    /// bounds change their size, the scroll view has already moved the offset
-    /// to one the new size allows.
-    private var visibleMiddle = CGPoint.zero
+    private typealias Shown = (view: VNCCanvasRefit.View, size: CGSize)
+    /// What the canvas showed at the last layout pass. Kept for a refit: when
+    /// the bounds change their size, the scroll view has already moved the
+    /// offset to one the new size allows.
+    private var shown: Shown = (VNCCanvasRefit.View(zoom: 1, offset: .zero), .zero)
+    /// What it showed before its size last changed: where a fold starts from.
+    /// The fold's flag and its new size can arrive in either order with other
+    /// passes between them (following the pointer asks for one), so `shown`
+    /// can be of the new size already when the flag comes.
+    private var shownBefore: Shown = (VNCCanvasRefit.View(zoom: 1, offset: .zero), .zero)
     private var controlEnabled = false
     /// True between our leftDown and leftUp — the release must fire exactly
     /// once even across off-content exits and gesture cancellation.
@@ -740,18 +747,29 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if contentSizeSet, bounds.size != fittedSize, laptopLayout != fittedForLaptopLayout,
-           zoomScale != minimumZoomScale {
-            // An iPhone Duo folding into or out of laptop mode while zoomed:
-            // start again from the whole remote screen, fitted to the new
-            // size, rather than keep a zoomed image laid out for the old one.
-            // The flag and the new size can arrive in either order; the
-            // flag's setter asks for this layout pass again.
+        if bounds.size != laidOutSize { shownBefore = shown }
+        // An iPhone Duo folded into or out of the laptop pose. The flag and
+        // the new size can arrive in either order; the flag's setter asks for
+        // this layout pass again.
+        let folded = laptopLayout != fittedForLaptopLayout && bounds.size != fittedSize
+        // The phone turned, or the canvas grew taller than the zoomed layout
+        // (the keyboard went away). Laid out for the old width the picture
+        // would be a strip with black around it, and in Trackpad mode the
+        // surface, which is as large as the layout, would leave a part of the
+        // canvas that no finger can use. A canvas that grows in the laptop
+        // pose is being unfolded: the flag that says so is on its way.
+        let outgrown = !isZooming && (bounds.width != fittedSize.width
+            || (!laptopLayout && imageView.frame.height < bounds.height))
+        var kept: VNCCanvasRefit.View?
+        if contentSizeSet, zoomScale != minimumZoomScale, folded || outgrown {
+            // Lay the content out for the new size (below, at zoom 1), then
+            // show the same place of the remote screen again.
+            let from = folded ? shownBefore : shown
+            kept = VNCCanvasRefit.keeping(from.view, scale: folded ? .onTheGlass : .zoom,
+                                          viewport: from.size, laidOutFor: fittedSize, to: bounds.size,
+                                          content: framebufferSize, limits: minimumZoomScale...maximumZoomScale)
             setZoomScale(minimumZoomScale, animated: false)
             contentOffset = .zero
-        } else if contentSizeSet, zoomScale != minimumZoomScale, !isZooming,
-                  bounds.width != fittedSize.width || imageView.frame.height < bounds.height {
-            fitKeepingZoom()
         }
         if !contentSizeSet || zoomScale == minimumZoomScale {
             // All of the canvas, from the content's origin: after a pinch back
@@ -766,50 +784,22 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
             fittedSize = bounds.size
             fittedForLaptopLayout = laptopLayout
         }
+        if let kept {
+            setZoomScale(kept.zoom, animated: false)
+            contentOffset = kept.offset
+        }
         layoutMetalView()
         // Rotation/size changes arrive without a new frame — the overlay
         // must re-map or it drifts (review finding).
         layoutCursor()
-        if bounds.size != laidOutSize {
+        if bounds.size != laidOutSize || kept != nil {
             laidOutSize = bounds.size
-            // This is where the keyboard's arrival actually shrinks the
-            // canvas: bring the pointer back into what is left to see.
+            // This is where the keyboard's arrival, or a fold, actually
+            // shrinks the canvas: bring the pointer back into what is left
+            // to see.
             followPointer(.viewportChanged)
         }
-        visibleMiddle = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: imageView)
-    }
-
-    /// The canvas changed its width while it was zoomed (a rotation), or grew
-    /// taller than the zoomed layout (the keyboard went away): the picture is
-    /// fitted to the new size, at the same zoom and around the
-    /// place of the remote screen that was in the middle. Laid out for the
-    /// old width it would be a strip with black around it, and in Trackpad
-    /// mode the surface, which is as large as the layout, would leave a part
-    /// of the canvas that no finger can use.
-    private func fitKeepingZoom() {
-        let zoom = zoomScale
-        let middle = visibleMiddle
-        let old = VNCPointMapping.fittedRect(content: framebufferSize, in: imageView.bounds.size)
-        // The place as a fraction of the picture; in the margin beside it,
-        // the nearest edge.
-        let place = old.width > 0
-            ? CGPoint(x: min(max((middle.x - old.minX) / old.width, 0), 1),
-                      y: min(max((middle.y - old.minY) / old.height, 0), 1))
-            : CGPoint(x: 0.5, y: 0.5)
-
-        setZoomScale(minimumZoomScale, animated: false)
-        imageView.frame = CGRect(origin: .zero, size: bounds.size)
-        contentSize = bounds.size
-        fittedSize = bounds.size
-        fittedForLaptopLayout = laptopLayout
-        setZoomScale(zoom, animated: false)
-
-        let new = VNCPointMapping.fittedRect(content: framebufferSize, in: bounds.size)
-        let target = new.width > 0
-            ? CGPoint(x: (new.minX + place.x * new.width) * zoom, y: (new.minY + place.y * new.height) * zoom)
-            : CGPoint(x: contentSize.width / 2, y: contentSize.height / 2)
-        contentOffset = CGPoint(x: min(max(target.x - bounds.width / 2, 0), max(0, contentSize.width - bounds.width)),
-                                y: min(max(target.y - bounds.height / 2, 0), max(0, contentSize.height - bounds.height)))
+        shown = (VNCCanvasRefit.View(zoom: zoomScale, offset: contentOffset), bounds.size)
     }
 
     /// In `imageView`'s own (unzoomed) coordinates, like the cursor layer,
