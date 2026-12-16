@@ -110,6 +110,20 @@ final class MonitorInputUITests: XCTestCase {
         return frame
     }
 
+    /// The items of the pill, from left to right: each says it is 44 points
+    /// square and beside the one before it. VoiceOver activates the middle of
+    /// what an element says. On iOS 27.2 Close said it was the whole pill.
+    private func assertItemsSayTheirOwnPlace(_ items: [XCUIElement], file: StaticString = #filePath, line: UInt = #line) {
+        let frames = items.map(\.frame)
+        for (index, frame) in frames.enumerated() {
+            XCTAssertEqual(frame.width, 44, accuracy: 0.5, "\(frames)", file: file, line: line)
+            XCTAssertEqual(frame.height, 44, accuracy: 0.5, "\(frames)", file: file, line: line)
+            if index > 0 {
+                XCTAssertGreaterThan(frame.minX, frames[index - 1].maxX - 0.5, "\(frames)", file: file, line: line)
+            }
+        }
+    }
+
     /// Waits until `holds` is true, five seconds at most. On a busy machine
     /// the app pages and lays out well after the event that asked for it.
     private func waitUntil(_ holds: () -> Bool) -> Bool {
@@ -207,6 +221,7 @@ final class MonitorInputUITests: XCTestCase {
         XCTAssertTrue(qualityItem.exists)
         XCTAssertEqual(qualityItem.value as? String, "Balanced")
         XCTAssertFalse(keyboardItem.exists, "no keyboard item while view-only")
+        assertItemsSayTheirOwnPlace([closeItem, pointerItem, qualityItem])
 
         // Edge to edge: the canvas is the window.
         let canvasFrame = canvas.frame
@@ -249,6 +264,7 @@ final class MonitorInputUITests: XCTestCase {
         XCTAssertTrue(keyboardItem.waitForExistence(timeout: 2), "the tap on a resting pill did not act")
         XCTAssertGreaterThan(try XCTUnwrap(log().wakes), wakes, "a tap wakes the pill")
         XCTAssertEqual(pointerItem.label, "Pointer Mode")
+        assertItemsSayTheirOwnPlace([closeItem, keyboardItem, pointerItem, qualityItem])
 
         dragPill(to: CGVector(dx: 0.1, dy: 0.75))
         XCTAssertTrue(keyboardItem.exists, "the pill lost its items in the drag")

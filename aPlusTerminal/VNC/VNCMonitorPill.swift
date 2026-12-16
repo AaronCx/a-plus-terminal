@@ -567,6 +567,20 @@ private struct VNCPillMenuButton: UIViewRepresentable {
         var onChoose: ((VNCPillChoice) -> Void)?
         var onOpenChange: ((Bool) -> Void)?
 
+        /// The button's own place. On iOS 27.2 the first button of the pill
+        /// said it was as large as the pill, which is the accessibility
+        /// container around it; VoiceOver activates the middle of what an
+        /// element says, and that was another item.
+        override var accessibilityFrame: CGRect {
+            get { UIAccessibility.convertToScreenCoordinates(bounds, in: self) }
+            set {}
+        }
+
+        override var accessibilityActivationPoint: CGPoint {
+            get { CGPoint(x: accessibilityFrame.midX, y: accessibilityFrame.midY) }
+            set {}
+        }
+
         override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                              willDisplayMenuFor configuration: UIContextMenuConfiguration,
                                              animator: (any UIContextMenuInteractionAnimating)?) {
