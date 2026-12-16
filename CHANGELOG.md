@@ -39,6 +39,9 @@ In the first build after 79, App Store and TestFlight alike:
   dimmed and "Turn On Control" sits in the trackpad's place. Folding and
   unfolding keep the zoom and the place in the picture; with the pointer low
   on the picture, the fold moves the picture just enough to keep it in view.
+  A remote screen taller than it is wide can need more than the largest zoom
+  in the half-height pose; it then shows a little smaller there, and stays
+  that size when you unfold.
 
 The rest is compiled out of the 1.0.4 and 1.0.5 App Store builds; TestFlight
 builds from `develop` carry it.
