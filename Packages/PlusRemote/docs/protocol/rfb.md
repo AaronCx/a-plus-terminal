@@ -462,6 +462,18 @@ decoded by the fallback is marked as such wherever it is shown.
 [RFC 6143, section 7.1.2; community RFB specification, "String Encodings";
 our choice for the fallback and the mark]
 
+A host's string is shown inside a sentence of ours, on one line: a refusal's
+reason, the desktop's name. So before it is shown, every character of
+Unicode's general categories Cc (control characters), Cf (format
+characters), Zl and Zp (line and paragraph separators) becomes a space. The
+format characters are invisible and steer how the text around them is shown:
+a right-to-left override would show the words after it backwards, so the
+sentence would read otherwise than the bytes the host sent. A space is an
+alteration a person can see. Example: the reason
+`57 72 6f 6e 67 20 e2 80 ae 64 72 6f 77 73 73 61 70` ("Wrong ", U+202E,
+"drowssap", which a text view shows as "Wrong password") is shown as
+"Wrong  drowssap", with two spaces.
+[our choice; scratch check, 2026-12-16, with Unicode 16.0's categories]
 
 ### 2.3 The three phases
 
@@ -4509,6 +4521,7 @@ DesktopSize or ExtendedDesktopSize caused by a real change of size.
 | What the system's `inflate` does with good data followed by damage: the 23 bytes of section 7.7 given at once, a byte at a time, and with 3 bytes of room (2026-12-13, zlib 1.2.12 of macOS 27.2) | the same 8 bytes come out each way, and the call that meets the damage can be the one that writes them: section 7.7 |
 | The longest valid form of a ZRLE tile, for every tile size and CPIXEL size, and the rectangle limit of section 7.7 against the most its tiles can decompress to, for every rectangle up to 400 by 400 (2026-12-13) | section 7.6: the larger of two figures; the limit is never below it, by at least 525 bytes |
 | Whether a slice of a received piece of bytes keeps the whole piece alive: 2,000 pieces of 256 KiB, one byte of each kept (2026-12-13) | it does: 503 MiB stayed in memory for 2,000 kept bytes. With each piece counted at its whole size and reading stopped at 8 MiB, the same input stayed within 8.25 MiB (section 19, row 24) |
+| The cleaning of section 2.2, on its example and on a zero-width space, an isolate and its end, a byte-order mark and a soft hyphen (`61 e2 80 8b 62 e2 81 a6 63 e2 81 a9 ef bb bf 64 c2 ad 65`), with the Unicode 16.0 categories of Python's own tables (2026-12-16) | "Wrong  drowssap" and "a b c  d e", as our client gives them |
 | The example of section 8.2, 4,001 changes of size in one update, played to our own client from a script, cut four ways (2026-12-16) | one surface of 65 by 64, the left 64 columns of the old picture in it, and one request for everything, at the next update header. Before section 8.2 bounded it, the same update cost 4,001 surfaces, 4,001 sizes for the owner and 4,001 requests in a quarter of a second |
 
 A check that does not read this file cannot vouch for it. Whoever changes a
@@ -4694,6 +4707,7 @@ None was taken from another project.
 
 | Section | Vector |
 |---|---|
+| 2.2 | A host's string with a right-to-left override in it, as it is shown |
 | 3.7 | VNC authentication: four key strings, one challenge, the responses |
 | 3.13 | Five handshake transcripts: 3.8 with None, 3.3 with VNC authentication, 3.7 with None, a refusal before any type is agreed, a refusal after the response |
 | 5.1 to 5.6 | One example of every core message the client sends |
