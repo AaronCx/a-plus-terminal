@@ -80,31 +80,35 @@ final class PlusRFBBackendTests: XCTestCase {
 
     @MainActor
     func testAChangeOfSizeAsksForEverythingAgain() {
-        // rfb.md 8.2, step 5. The clock jumps a second at each look, so that
-        // the ceiling on requests plays no part.
-        let clock = SteppingClock()
-        var options = RFBOptions.standard
-        options.clock = { clock.next() }
-        let run = EngineRun([
-            .send(ServerBytes.handshake(width: 6, height: 4)),
-            .send(update([ServerBytes.desktopSize(width: 7, height: 5), ServerBytes.desktopSize(width: 7, height: 5)])),
-        ], options: options).connected()
-        XCTAssertTrue(run.wait { run.sink.endCount == 1 })
-        run.settle()
+        // rfb.md 8.2, step 5: the next request is for everything, once,
+        // although the host repeats itself. Two requests are outstanding
+        // after the header, so it is the next header's (row 32). The clock
+        // jumps a second at each look, so that the ceiling on requests
+        // plays no part.
         let old = "00 00 00 00 00 06 00 04", new = "00 00 00 00 00 07 00 05"
-        // The two of the start, the one for the header, and everything once
-        // more at the new size: once, although the host repeats itself.
-        XCTAssertEqual(Array(run.stream.written.suffix(40)),
-                       hex("03 00 \(old)") + hex("03 01 \(old)") + hex("03 01 \(old)") + hex("03 00 \(new)"))
+        let first = [ServerBytes.handshake(width: 6, height: 4),
+                     update([ServerBytes.desktopSize(width: 7, height: 5), ServerBytes.desktopSize(width: 7, height: 5)])]
+        for chunking in EngineRun.fourWays {
+            let run = EngineRun(first.map { .send($0) } + [.send(update([])), .send(update([])), .quiet],
+                                chunking: chunking, options: SteppingClock.options()).connected()
+            XCTAssertTrue(run.wait { run.sink.endCount == 3 }, "\(chunking)")
+            run.settle()
+            // The two of the start, the one for the first header; everything
+            // at the new size at the second; and after that, as before, one
+            // incremental request if the third header found room for it.
+            let written = Array(run.stream.written.dropFirst(ServerBytes.clientHandshake.count + 20 + 4 + 4 * 8))
+            XCTAssertEqual(Array(written.prefix(40)),
+                           hex("03 00 \(old)") + hex("03 01 \(old)") + hex("03 01 \(old)") + hex("03 00 \(new)"),
+                           "\(chunking)")
+            XCTAssertTrue(written.count == 40 || Array(written.dropFirst(40)) == hex("03 01 \(new)"), "\(chunking)")
+        }
     }
 
     @MainActor
     func testRequestsStopWhileTwoUpdatesWaitForTheScreen() {
         // rfb.md 13.3: with the sink held in update 1, the header of update
         // 2 brings no request, and the end of the call brings the one owed.
-        let clock = SteppingClock()
-        var options = RFBOptions.standard
-        options.clock = { clock.next() }
+        let options = SteppingClock.options()
         let sink = RecordingSink()
         let gate = sink.holdEnd(1)
         let changes = hex("03 01 00 00 00 00 00 04 00 04")
@@ -119,12 +123,6 @@ final class PlusRFBBackendTests: XCTestCase {
         XCTAssertTrue(run.wait { sink.endCount == 2 })
         run.settle()
         XCTAssertEqual(Array(run.stream.written.dropFirst(before.count)), changes)
-    }
-
-    /// A clock that is a second later at every look.
-    private final class SteppingClock: Sendable {
-        private let time = Atomic<UInt64>(1)
-        func next() -> UInt64 { time.add(1_000_000_000, ordering: .relaxed).newValue }
     }
 
     @MainActor

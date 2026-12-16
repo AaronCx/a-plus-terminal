@@ -6,6 +6,15 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: a host that changes the size of the screen again and again
+  costs the client one request and one surface. The request for everything
+  that follows a change of size (`docs/protocol/rfb.md` 8.2) is now the next
+  request that the limits of section 19, row 32 allow, and a further change
+  asks for nothing more until it has left; changes of size with nothing
+  drawn between them make one surface, of the last size, keeping only what
+  every size of the run had; and the delegate hears the newest size, not
+  every one. Before, 4,001 changes in one update of 48 KB cost 4,001
+  requests, surfaces and calls on the main actor.
 - `PlusRFB`: tests against a real server, and benchmarks of the decoders.
   `LiveServerTests` connect the whole client, over the system's TCP, to a VNC
   server on this machine's loopback address that `PLUSRFB_LIVE_SERVER`

@@ -90,6 +90,18 @@ final class EngineRun {
         Self.settle(link)
     }
 
+    /// Settles both lanes until `condition` holds, without delivering an
+    /// event: the main actor stays busy meanwhile. False when it did not in
+    /// time.
+    func settle(seconds: Double = 60, until condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() {
+            if Date() > deadline { return condition() }
+            settle()
+        }
+        return true
+    }
+
     static func settle(_ link: RFBLink) {
         // Each lane can hand the other something new; a hand-over is done
         // after one round, and what it causes after the next.

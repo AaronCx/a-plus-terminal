@@ -9,7 +9,8 @@ import RemoteCore
 ///
 /// - Every event is delivered on the main actor in the order it happened,
 ///   never inside the call that caused it, and nothing is delivered after
-///   `.disconnected`.
+///   `.disconnected`. A size, a pointer shape and a clipboard text that come
+///   faster than the main actor runs are told as the newest of each.
 /// - After `disconnect()` only the states that close the connection still
 ///   arrive. The frame sink is detached before that call returns; a frame
 ///   call that was already under way on the decoding thread may reach it
@@ -188,8 +189,12 @@ public final class PlusRFBBackend: RemoteDesktopBackend {
         case .credentialNeeded(let request, let ticket):
             ask(request, ticket: ticket)
         case .framebufferSize(let size):
-            input.framebufferSize = size
-            delegate?.backend(self, didChangeFramebufferSize: CGSize(width: size.width, height: size.height))
+            resized(to: size)
+        case .sizeWaiting:
+            // The handshake's size was posted before anything that could
+            // put a newer one here, so this one is newer.
+            guard let size = delivery?.size.take() else { return }
+            resized(to: size)
         case .established(let granted, let isAppleHost):
             input.isAppleHost = isAppleHost
             capabilities = granted
@@ -210,6 +215,11 @@ public final class PlusRFBBackend: RemoteDesktopBackend {
             guard let text = delivery?.clipboard.take() else { return }
             delegate?.backend(self, didReceiveClipboard: text)
         }
+    }
+
+    private func resized(to size: RemotePixelSize) {
+        input.framebufferSize = size
+        delegate?.backend(self, didChangeFramebufferSize: CGSize(width: size.width, height: size.height))
     }
 
     private func move(to state: RemoteConnectionState) {

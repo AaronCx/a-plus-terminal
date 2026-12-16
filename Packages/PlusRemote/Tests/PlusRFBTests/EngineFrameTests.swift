@@ -154,18 +154,99 @@ final class EngineFrameTests: XCTestCase {
     }
 
     @MainActor
-    func testTheOwnerHearsOfEachSize() {
+    func testTheOwnerHearsTheFirstSizeAndThenTheNewest() {
+        // The main actor is busy until both lanes are done: it hears the
+        // handshake's size and then the newest, once.
         let stream = ServerBytes.handshake(width: 3, height: 2) + update([ServerBytes.desktopSize(width: 4, height: 3)])
             + update([ServerBytes.desktopSize(width: 5, height: 1)])
         let run = EngineRun([.send(stream)]).connected()
-        XCTAssertTrue(run.wait { run.sink.endCount == 2 })
-        run.settle()
+        XCTAssertTrue(run.settle(until: { run.sink.endCount == 2 }))
         run.turn()
         XCTAssertEqual(run.delegate.events, [
-            .state(.connecting), .size(width: 3, height: 2), .state(.connected),
-            .size(width: 4, height: 3), .size(width: 5, height: 1),
+            .state(.connecting), .size(width: 3, height: 2), .state(.connected), .size(width: 5, height: 1),
         ])
         XCTAssertEqual(run.sink.livingSurfaces, 1, "the surfaces before a change of size are let go")
+    }
+
+    @MainActor
+    func testAHostThatChangesTheSizeAgainAndAgainGetsOneRequestAndOneSurface() {
+        // 4,001 changes of size in one update, between 65 and 64 columns:
+        // one surface, of the last size, one size for the owner, and one
+        // request for everything, which waits for the next header because
+        // two requests are outstanding (rfb.md 8.2; 19, row 32). Before,
+        // that was 4,001 surfaces, sizes and requests.
+        let changes = (0...4_000).map { ServerBytes.desktopSize(width: $0 % 2 == 0 ? 65 : 64, height: 64) }
+        let stream = ServerBytes.handshake(width: 64, height: 64) + update(changes)
+        for chunking in EngineRun.fourWays {
+            let run = EngineRun([.send(stream), .send(ServerBytes.wholeUpdate(2, width: 65, height: 64)), .quiet],
+                                chunking: chunking, options: SteppingClock.options()).connected()
+            XCTAssertTrue(run.wait(seconds: 60) { run.sink.endCount == 2 }, "\(chunking)")
+            run.settle()
+            run.turn()
+            let changed = run.sink.recorded.filter { if case .change = $0 { true } else { false } }
+            XCTAssertEqual(changed, [.change(width: 64, height: 64), .change(width: 65, height: 64)], "\(chunking)")
+            XCTAssertEqual(run.delegate.events.filter { if case .size = $0 { true } else { false } },
+                           [.size(width: 64, height: 64), .size(width: 65, height: 64)], "\(chunking)")
+            let writes = ClientWrites(run.stream.written, after: ServerBytes.clientHandshake.count)
+            XCTAssertTrue(writes.isWhole, "\(chunking)")
+            XCTAssertEqual(writes.requests, [
+                .init(incremental: false, x: 0, y: 0, width: 64, height: 64),
+                .init(incremental: true, x: 0, y: 0, width: 64, height: 64),
+                .init(incremental: true, x: 0, y: 0, width: 64, height: 64),
+                .init(incremental: false, x: 0, y: 0, width: 65, height: 64),
+            ], "\(chunking)")
+            XCTAssertEqual(run.sink.picturesAtEnd.last, [UInt32](repeating: ServerBytes.colour(ofUpdate: 2), count: 65 * 64),
+                           "\(chunking)")
+        }
+    }
+
+    @MainActor
+    func testSizesThatChangeBetweenRectanglesCostTheBusyMainActorOneEvent() {
+        // A change of size before each of 2,000 rectangles of one pixel: a
+        // surface each, since each is drawn on, but the owner, busy all the
+        // while, hears the newest size once; and the requests stay within
+        // row 32: the start's two and one for the header.
+        var rectangles: [[UInt8]] = []
+        for index in 0..<2_000 {
+            rectangles.append(ServerBytes.desktopSize(width: 8 + index % 3, height: 8))
+            rectangles.append(ServerBytes.painted(0, 0, 1, 1, 0x0000_00ff))
+        }
+        let run = EngineRun([.send(ServerBytes.handshake(width: 4, height: 4) + update(rectangles)), .quiet],
+                            options: SteppingClock.options()).connected()
+        XCTAssertTrue(run.settle(until: { run.sink.endCount == 1 }))
+        run.turn()
+        let changed = run.sink.recorded.filter { if case .change = $0 { true } else { false } }
+        XCTAssertEqual(changed.count, 1 + 2_000)
+        XCTAssertEqual(run.delegate.events, [
+            .state(.connecting), .size(width: 4, height: 4), .state(.connected), .size(width: 9, height: 8),
+        ])
+        let writes = ClientWrites(run.stream.written, after: ServerBytes.clientHandshake.count)
+        XCTAssertEqual(writes.requests.count, 3, "\(writes.requests)")
+    }
+
+    @MainActor
+    func testARunOfSizesKeepsOnlyWhatEverySizeOfItHad() {
+        // 4x4 painted, then 2x4, 4x2 and 4x4 again with nothing drawn
+        // between: one new surface, and of the old picture only the 2x2
+        // that every size of the run shared, as one change at a time would
+        // have left it (rfb.md 8.2). A run that ends where it began, through
+        // sizes that all held the whole picture, makes none.
+        let stream = ServerBytes.handshake(width: 4, height: 4) + update([ServerBytes.painted(0, 0, 4, 4, 0x11)])
+            + update([ServerBytes.desktopSize(width: 2, height: 4), ServerBytes.desktopSize(width: 4, height: 2),
+                      ServerBytes.desktopSize(width: 4, height: 4)])
+            + update([ServerBytes.desktopSize(width: 5, height: 5), ServerBytes.desktopSize(width: 4, height: 4)])
+        for chunking in EngineRun.fourWays {
+            let run = EngineRun([.send(stream), .quiet], chunking: chunking).connected()
+            XCTAssertTrue(run.wait { run.sink.endCount == 3 }, "\(chunking)")
+            let a: UInt32 = 0xff00_0011, k: UInt32 = 0xff00_0000
+            XCTAssertEqual(run.sink.picturesAtEnd, [
+                [UInt32](repeating: a, count: 16),
+                [a, a, k, k, a, a, k, k, k, k, k, k, k, k, k, k],
+                [a, a, k, k, a, a, k, k, k, k, k, k, k, k, k, k],
+            ], "\(chunking)")
+            let changed = run.sink.recorded.filter { if case .change = $0 { true } else { false } }
+            XCTAssertEqual(changed, [.change(width: 4, height: 4), .change(width: 4, height: 4)], "\(chunking)")
+        }
     }
 
     // MARK: The reader never waits, and holds no more than it may
