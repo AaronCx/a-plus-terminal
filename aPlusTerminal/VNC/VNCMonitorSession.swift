@@ -450,7 +450,11 @@ final class VNCMonitorSession: Identifiable, Hashable {
     func keyDown(_ press: RemoteKeyPress) {
         guard acceptsInput else { return }
         commitDrawnModifiers()
-        drawnModifiers.keyWentDown(press.id, sticky: Set(modifierStates.keys), at: inputClock.now())
+        // While text is still being typed, a tap on a modifier waits behind
+        // it and `modifierStates` does not show it yet: the key counts as
+        // typing then, which can only make a brushed modifier a miss.
+        let sticky = pendingTextCount == 0 ? Set(modifierStates.keys) : []
+        drawnModifiers.keyWentDown(press.id, sticky: sticky, at: inputClock.now())
         drive { $0.keyDown(press, at: $1) }
     }
 
@@ -514,10 +518,13 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// read back before the next. Not while text is still being typed: a tap
     /// then waits behind the text and cannot be read back, and three taps
     /// that run later lock and let go again, a lone press of the key on the
-    /// host. True only when the modifier is locked afterwards.
+    /// host. True only when the modifier is locked afterwards, which one that
+    /// is locked already is, text or no text.
     @discardableResult
     func lockModifier(_ modifier: RemoteModifier) -> Bool {
-        guard acceptsInput, modifiersAreShown, pendingTextCount == 0 else { return false }
+        guard acceptsInput, modifiersAreShown else { return false }
+        if modifierStates[modifier] == .locked { return true }
+        guard pendingTextCount == 0 else { return false }
         for _ in 0..<3 where modifierStates[modifier] != .locked {
             tapModifier(modifier)
         }
@@ -540,8 +547,12 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// ends as that kind of drag; then the keys that type; then modifiers.
     /// True: something was sent, and it needs time to be written before the
     /// connection may be closed (`VNCMonitorManager.afterReleasingInput`).
+    /// The trackpad below the fold leads the picture no longer either: the
+    /// screen may be going away, and the next one may open flat, with no
+    /// fold to report. The trackpad's next move takes the lead again.
     @discardableResult
     func releaseAllInput() -> Bool {
+        endTrackpadLead()
         guard let connection, state == .connected else {
             forgetInput()
             return false
@@ -574,6 +585,12 @@ final class VNCMonitorSession: Identifiable, Hashable {
         return inputClock.now() - lastSentAt < VNCMonitorManager.releaseDrain
     }
 
+    private func endTrackpadLead() {
+        if pointerMovedByTrackpad {
+            pointerMovedByTrackpad = false
+        }
+    }
+
     /// Nothing can be sent (the connection is gone), or nothing is down (a
     /// new one has just opened).
     private func forgetInput() {
@@ -599,9 +616,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// no move of the pointer, whoever reports it.
     func releaseTouchInput() {
         forgetDrawnKeys()
-        if pointerMovedByTrackpad {
-            pointerMovedByTrackpad = false
-        }
+        endTrackpadLead()
         if let connection, state == .connected, !heldButtons.isEmpty {
             let position = cursorPosition ?? .zero
             connection.pointer(x: Int(position.x), y: Int(position.y), buttons: [])
