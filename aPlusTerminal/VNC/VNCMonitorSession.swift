@@ -507,6 +507,23 @@ final class VNCMonitorSession: Identifiable, Hashable {
         drive { $0.tapModifier(modifier, at: $1) }
     }
 
+    /// Locks `modifier` for one activation that cannot be the two taps that
+    /// lock (VoiceOver's "Lock", on the key bar and on the drawn keys): two
+    /// taps from off; from armed one more, or three when the first came too
+    /// long ago to count as a double tap (that one then lets go). Each tap is
+    /// read back before the next. Not while text is still being typed: a tap
+    /// then waits behind the text and cannot be read back, and three taps
+    /// that run later lock and let go again, a lone press of the key on the
+    /// host. True only when the modifier is locked afterwards.
+    @discardableResult
+    func lockModifier(_ modifier: RemoteModifier) -> Bool {
+        guard acceptsInput, modifiersAreShown, pendingTextCount == 0 else { return false }
+        for _ in 0..<3 where modifierStates[modifier] != .locked {
+            tapModifier(modifier)
+        }
+        return modifierStates[modifier] == .locked
+    }
+
     /// A whole key combination, from the key bar's shortcuts or from a key
     /// command.
     func perform(_ shortcut: RemoteShortcut) {

@@ -361,6 +361,41 @@ final class RemoteDeckInputTests: XCTestCase {
         XCTAssertEqual(deck.dictations, 1)
     }
 
+    /// I15, "Lock" while text is still being typed (review finding,
+    /// 2026-12-16). A tap then waits behind the text and cannot be read
+    /// back, and three of them, run later, lock and let go again: a lone
+    /// press of the Windows key on a PC. So nothing is sent and nothing
+    /// locks, there is no lock haptic, and the action says it failed. Once
+    /// the text is typed, "Lock" locks. The key bar's "Lock" is the same
+    /// call of the session, shown here with a Mac's Command.
+    func testI15LockWhileTextIsBeingTypedSendsNothing() {
+        let deck = bench(pc: true)
+        XCTAssertEqual(deck.session.typeText(String(repeating: "x", count: 300)), .typed)
+        XCTAssertGreaterThan(deck.session.pendingTextCount, 0)
+        let haptics = deck.haptics.count
+        XCTAssertFalse(deck.input.lock(deck.index("windows")), "the action fails while text is typed")
+        XCTAssertEqual(deck.haptics.count, haptics, "no lock haptic")
+        deck.run(2)
+        XCTAssertEqual(deck.session.pendingTextCount, 0)
+        let line = deck.take()
+        XCTAssertEqual(deck.typedCount(line), 300)
+        XCTAssertFalse(line.contains("Super"), "no lone press of the Windows key: \(line)")
+        XCTAssertEqual(deck.state(.windows), .off)
+        XCTAssertTrue(deck.input.lock(deck.index("windows")), "after the text")
+        XCTAssertEqual(deck.take(), "Super_L↓")
+        XCTAssertEqual(deck.state(.windows), .locked)
+        XCTAssertEqual(deck.haptics.last, .modifierLocked)
+
+        let mac = bench()
+        mac.session.typeText(String(repeating: "x", count: 300))
+        XCTAssertFalse(mac.session.lockModifier(.command), "the key bar's Lock")
+        mac.run(2)
+        XCTAssertFalse(mac.take().contains("Super"))
+        XCTAssertEqual(mac.state(.command), .off)
+        XCTAssertTrue(mac.session.lockModifier(.command))
+        XCTAssertEqual(mac.take(), "Super_L↓")
+    }
+
     /// I16. fn held: the layer, its legends and the top row at once; what
     /// the keys it changes send; back when it lifts. fn lifting before the
     /// key it changed; fn tapped; fn with an armed ⌘ and a held ⇧; a

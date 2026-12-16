@@ -209,15 +209,16 @@ final class RemoteDeckInput {
         return true
     }
 
-    /// An activation cannot be the two taps that lock: two from off; from
-    /// armed one more, or three when the first came too long ago to count as
-    /// a double tap (that one then lets go).
+    /// An activation cannot be the two taps that lock
+    /// (`VNCMonitorSession.lockModifier`). The lock's haptic, and true, only
+    /// when the modifier is locked afterwards: not while text is still being
+    /// typed, for one.
     func lock(_ index: Int) -> Bool {
         guard let session, model?.live == true, let modifier = stickyModifier(of: keys[index]) else { return false }
-        for _ in 0..<3 where session.modifierStates[modifier] != .locked { session.tapModifier(modifier) }
-        onHaptic(.modifierLocked)
+        let locked = session.lockModifier(modifier)
+        if locked { onHaptic(.modifierLocked) }
         refresh()
-        return true
+        return locked
     }
 
     // MARK: What a cap shows
