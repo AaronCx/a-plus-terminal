@@ -159,3 +159,20 @@ ones. One that fails prints its name, `<target>:<seed>:<case>`, and
 that input again and prints it. After a crash the name is in the file the run
 named at its start. Whatever is found is cut down by hand and becomes a named
 test of the part that was wrong, beside the fix.
+
+By hand, before a change to a decoder, optimised; the lines it prints that
+begin `bench-row:` replace the table in `docs/benchmarks.md`:
+
+```sh
+PLUSRFB_BENCH=1 swift test -c release -Xswiftc -enable-testing --filter DecoderBenchmarks
+```
+
+By hand, against a real server: the test container of `docs/protocol/rfb.md`
+on this machine's loopback address, and if there is one a second instance
+behind a slowed-down link. The tests know that container's picture, so they
+are for it alone. Without the first variable they are skipped, and a skip is
+not a pass; an address that is not a loopback address is refused.
+
+```sh
+PLUSRFB_LIVE_SERVER=127.0.0.1:<port> PLUSRFB_LIVE_SERVER_LINK=127.0.0.1:<port> swift test --filter LiveServerTests
+```

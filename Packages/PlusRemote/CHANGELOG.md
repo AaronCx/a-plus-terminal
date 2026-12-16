@@ -6,6 +6,24 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: tests against a real server, and benchmarks of the decoders.
+  `LiveServerTests` connect the whole client, over the system's TCP, to a VNC
+  server on this machine's loopback address that `PLUSRFB_LIVE_SERVER`
+  names, and to no other host; without it they are skipped. They know the
+  picture of the test container of `docs/protocol/rfb.md`: at each pixel
+  format, with Raw, Hextile and ZRLE alone and with the balanced list, the
+  client has to stay connected, receive pixels and show a frame marker that
+  is never torn; Hextile and ZRLE have to give Raw's picture of a region
+  that stands still; the handshakes of 3.3 and 3.7, a slow screen, a refused
+  port and a disconnect in the handshake and between updates are played; and
+  over twenty seconds they count how many of the server's frames reached the
+  screen. `DecoderBenchmarks` decode whole frames of 1920 by 1080 and 5120 by
+  2880 through the real decoders into a real surface, and compare each with
+  a yardstick timed in the same process: copying the bytes, moving the rows,
+  inflating the same zlib stream. An ordinary run decodes every case once at
+  64 by 64 and checks the picture; with `PLUSRFB_BENCH=1` in an optimised
+  build the ratios are held against limits. `docs/benchmarks.md` has the
+  figures. Neither changes the client.
 - Recorded connections to a real server, and the tool that makes them.
   `scripts/rfbcap.swift` is one file run as a script: a relay on the loopback
   address that writes down every byte both ways, a scripted client that holds
