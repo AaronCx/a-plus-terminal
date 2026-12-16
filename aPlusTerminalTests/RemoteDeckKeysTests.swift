@@ -120,4 +120,83 @@ final class RemoteDeckKeysTests: XCTestCase {
         XCTAssertEqual(pc.map(\.action), mac.map(\.action), "the same keys")
         XCTAssertEqual(pc.map(\.width), [1, 1, 1, 1.25, 5, 1.25, 1, 1, 1, 1, 1])
     }
+
+    // MARK: K5, the legends against the engine
+
+    /// The keysyms legends that are words or symbols promise, written by hand
+    /// from RFC 6143's key table: not read from the engine's tables.
+    private static let wordLegends: [String: UInt32] = [
+        "esc": 0xFF1B, "home": 0xFF50, "end": 0xFF57, "pgup": 0xFF55, "pgdn": 0xFF56,
+    ]
+    private static let symbolLegends: [String: UInt32] = [
+        "delete.left": 0xFF08, "delete.right": 0xFFFF, "arrow.right.to.line": 0xFF09, "return": 0xFF0D,
+        "arrow.left": 0xFF51, "arrow.up": 0xFF52, "arrow.down": 0xFF54, "arrow.right": 0xFF53,
+    ]
+
+    /// What a key drawn with `face` has to send: the shifted character of a
+    /// pair or the capital of a letter under Shift, the plain one otherwise;
+    /// a word's or a symbol's key whatever the modifiers. Empty: nothing
+    /// (Caps Lock). Zero: a legend this table does not know, which fails.
+    private static func promised(by face: RemoteDeckKey.Face, shifted: Bool) -> [UInt32] {
+        switch face {
+        case .pair(let upper, let lower):
+            return (shifted ? upper : lower).unicodeScalars.map(\.value)
+        case .text(let text):
+            if text.isEmpty { return [0x20] }
+            if let word = wordLegends[text] { return [word] }
+            if text.hasPrefix("F"), let number = UInt32(text.dropFirst()) { return [0xFFBE + number - 1] }
+            // A letter, drawn as a capital.
+            return (shifted ? text.uppercased() : text.lowercased()).unicodeScalars.map(\.value)
+        case .symbol(let name):
+            if name == "capslock" { return [] }
+            return [symbolLegends[name] ?? 0]
+        }
+    }
+
+    /// K5. Every legend agrees with what the engine makes of its key, through
+    /// a real session: plain, under a held Shift, and under a held fn, where
+    /// a key shows its fn legend (or its own, where fn changes nothing).
+    /// Every key that has a real down and up, on both pages, for both kinds
+    /// of host. The keysyms of modifiers held around a key are left out.
+    @MainActor
+    func testK5EveryLegendAgreesWithWhatTheEngineMakesOfTheKey() {
+        typealias Held = (usage: Int, modifier: RemoteModifier)
+        let cases: [(under: String, held: Held?)] = [
+            ("plain", nil),
+            ("Shift", (usage: 0xE1, modifier: .shift)),
+            ("fn", (usage: RemoteKeyPress.functionKeyUsage, modifier: .function)),
+        ]
+        var checked = 0
+        for (pc, page) in pages {
+            let keys = RemoteDeckKeys.rows(pc: pc, topRow: page).joined().filter { $0.usage != nil && $0.touchKind == .key }
+            for (under, held) in cases {
+                let deck = DeckBench(pc: pc)
+                defer { deck.close() }
+                if let held {
+                    deck.session.modifierKeyDown(RemoteKeyPress(source: .drawn, usage: held.usage), held.modifier)
+                    deck.run(0.35)
+                }
+                for key in keys {
+                    guard let usage = key.usage else { continue }
+                    _ = deck.take()
+                    deck.session.keyDown(RemoteKeyPress(source: .drawn, usage: usage))
+                    deck.session.keyUp(RemoteKeyPress.ID(source: .drawn, usage: usage))
+                    let sent = deck.backend.events.compactMap { event -> UInt32? in
+                        guard case .key(let keysym, true) = event, !(0xFFE1...0xFFEE).contains(keysym.rawValue) else { return nil }
+                        return keysym.rawValue
+                    }
+                    let face = under == "fn" ? key.fnFace ?? key.face : key.face
+                    let wanted = Self.promised(by: face, shifted: under == "Shift")
+                    XCTAssertEqual(sent, wanted, "\(key.id) \(under), \(name(pc, page)): the legend is \(face)")
+                    if key.id == RemoteDeckKeys.capsLockID {
+                        // Back off, so that what follows is as the legends say.
+                        deck.session.keyDown(RemoteKeyPress(source: .drawn, usage: usage))
+                        deck.session.keyUp(RemoteKeyPress.ID(source: .drawn, usage: usage))
+                    }
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(checked, 700)
+    }
 }

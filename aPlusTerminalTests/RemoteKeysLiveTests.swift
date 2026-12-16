@@ -30,7 +30,8 @@ import XCTest
 /// `recordsFolder` is a folder on this Mac into which each scenario writes
 /// the recorder's record (`<scenario>.jsonl`).
 ///
-/// Each test is one scenario, L1 to L17 by its name. `sync` says how a test
+/// Each test is one scenario, L1 to L20 by its name; L18 to L20, the laptop
+/// pose's drawn keyboard, are at the end of the file. `sync` says how a test
 /// knows that the server has everything it sent.
 @MainActor
 final class RemoteKeysLiveTests: XCTestCase {
@@ -786,5 +787,404 @@ final class RemoteKeysLiveTests: XCTestCase {
             XCTAssertFalse(events.contains { $0.name == "Caps_Lock" }, line(events))
         }
         try await finish("L17", host)
+    }
+}
+
+// MARK: - L18 to L20, the laptop pose's drawn keyboard
+
+/// The drawn keyboard of the laptop pose, through a `RemoteDeckView`'s own
+/// input on a live monitor: what the fingers of each test would do, on a
+/// clock the test moves, so that a hold is a hold and a tap a tap on any
+/// machine. Group L of step 3.
+extension RemoteKeysLiveTests {
+    /// The iPhone Duo's pane in the pose, live, on `session`'s values: what
+    /// SwiftUI hands the deck.
+    private func show(_ deck: RemoteDeckView, on session: VNCMonitorSession, topRow: RemoteDeckTopRow = .shortcuts) {
+        deck.show(RemoteDeckInput.Model(
+            layout: DeckBench.duo, pc: session.server.effectiveVNCCommandSendsControl,
+            live: session.state == .connected && session.controlEnabled, topRow: topRow,
+            modifierStates: session.modifierStates, capsLockOn: session.capsLockOn,
+            releases: session.drawnKeyReleases), framebufferSize: session.framebufferSize)
+    }
+
+    private func deck(on host: Host) -> RemoteDeckView {
+        let deck = RemoteDeckView(frame: CGRect(x: 0, y: 951 - 455.5, width: 669, height: 455.5))
+        deck.attach(to: host.session)
+        show(deck, on: host.session)
+        return deck
+    }
+
+    private func index(_ name: String, on deck: RemoteDeckView) -> Int {
+        guard let index = deck.input.keys.firstIndex(where: { DeckBench.name(of: $0) == name }) else {
+            XCTFail("no key \(name) on this page")
+            return 0
+        }
+        return index
+    }
+
+    private func land(_ name: String, _ finger: Int, on deck: RemoteDeckView) {
+        let cap = deck.input.places[index(name, on: deck)].cap
+        deck.input.landed([(touch: finger, point: CGPoint(x: cap.midX, y: cap.midY))])
+    }
+
+    /// Time passes as the session's own wake-up would let it.
+    private func pass(_ seconds: TimeInterval, _ clock: TestInputClock, _ session: VNCMonitorSession) {
+        clock.now += seconds
+        session.advanceKeyboard()
+    }
+
+    /// A finger on a key for `seconds`, then half a second before the next.
+    private func press(_ name: String, on deck: RemoteDeckView, for seconds: TimeInterval = 0.05,
+                       _ clock: TestInputClock, _ session: VNCMonitorSession) {
+        land(name, 1, on: deck)
+        pass(seconds, clock, session)
+        deck.input.lifted([1])
+        pass(0.5, clock, session)
+    }
+
+    /// Two taps 0.1 s apart: inside the double-tap window, so a modifier
+    /// locks.
+    private func doubleTap(_ name: String, on deck: RemoteDeckView, _ clock: TestInputClock,
+                           _ session: VNCMonitorSession) {
+        for _ in 0..<2 {
+            land(name, 1, on: deck)
+            pass(0.05, clock, session)
+            deck.input.lifted([1])
+            pass(0.1, clock, session)
+        }
+    }
+
+    /// Lets a hand clock's text be typed out.
+    private func typeOut(_ clock: TestInputClock, _ session: VNCMonitorSession) async {
+        for _ in 0..<20_000 where session.pendingTextCount > 0 {
+            pass(0.01, clock, session)
+            await Task.yield()
+        }
+    }
+
+    // MARK: L18, every cap
+
+    /// L18. Every cap of both pages, for a Mac and for a PC, pressed on a
+    /// deck's input, modifiers held 0.35 s; Caps Lock and the Windows key
+    /// are pressed a second time, which turns them off again, so that every
+    /// cap starts from nothing. Then the 47 character keys under a held right
+    /// Shift and with Caps Lock. The X server receives exactly the caps
+    /// table's keysyms, each pressed and released, in order. Caps Lock and fn
+    /// reach it nowhere, the lock bit stays clear and nothing is left down.
+    func testL18EveryCapOfTheDrawnKeyboardArrivesAsTheTableSays() async throws {
+        let clock = TestInputClock()
+        clock.now = 100
+        handClock = clock
+        for pc in [false, true] {
+            let id = pc ? "L18-pc" : "L18-mac"
+            let host = try await begin(id, on: main, commandSendsControl: pc, clock: clock.clock)
+            let session = host.session
+            let deck = deck(on: host)
+            var dictations = 0
+            var switches = 0
+            deck.input.onDictate = { dictations += 1 }
+            deck.input.onSwitchRow = { switches += 1 }
+            var everything: [Entry] = []
+            for functionPage in [false, true] {
+                show(deck, on: session, topRow: functionPage ? .function : .shortcuts)
+                let table = Array(MonitorDeckCaps.rows(pc: pc, functionPage: functionPage).joined())
+                XCTAssertEqual(deck.input.keys.map(\.id), table.map { "monitor.deck." + $0.id })
+                for cap in table {
+                    let name = String(cap.id.split(separator: ".").last ?? "")
+                    let step = "\(functionPage ? "F1 to F12" : "shortcuts") \(cap.id)"
+                    let events = try await record(step, on: host) {
+                        press(name, on: deck, for: cap.isModifier ? 0.35 : 0.05, clock, session)
+                        if cap.id == "key.windows" {
+                            // Armed by the tap and used by nothing. A tap
+                            // after the double-tap window turns it off.
+                            XCTAssertEqual(session.modifierStates[.windows], .armed, step)
+                            press(name, on: deck, clock, session)
+                            XCTAssertEqual(session.modifierStates[.windows], nil, step)
+                        }
+                        if cap.id == "key.capsLock" {
+                            // On, and off again by a second press, so that the
+                            // rest of the walk is as the table says.
+                            XCTAssertTrue(session.capsLockOn, step)
+                            press(name, on: deck, clock, session)
+                            XCTAssertFalse(session.capsLockOn, step)
+                        }
+                    }
+                    let presses = Array(repeating: "KeyPress", count: cap.sends.count)
+                    let releases = Array(repeating: "KeyRelease", count: cap.sends.count)
+                    let keysyms: [UInt32] = cap.sends + cap.sends.reversed()
+                    XCTAssertEqual(events.map(\.kind), presses + releases, "\(id) \(step): \(line(events))")
+                    XCTAssertEqual(events.compactMap(\.keysym), keysyms, "\(id) \(step): \(line(events))")
+                    everything += events
+                }
+            }
+            XCTAssertEqual(dictations, 1, "Dictate calls its owner and sends nothing")
+            XCTAssertEqual(switches, 2, "the row switch calls its owner and sends nothing")
+
+            // The 47 character keys under a held right Shift.
+            let characterKeys = deck.input.keys.filter { key in
+                guard case .key(let usage) = key.action, (0x04...0x38).contains(usage) else { return false }
+                return !(0x28...0x2C).contains(usage)
+            }.map { DeckBench.name(of: $0) }
+            XCTAssertEqual(characterKeys.count, 47)
+            let shifted = try await record("47 keys under a held right Shift", on: host) {
+                land("rightShift", 2, on: deck)
+                pass(0.35, clock, session)
+                for name in characterKeys {
+                    press(name, on: deck, clock, session)
+                }
+                deck.input.lifted([2])
+                pass(0.5, clock, session)
+            }
+            XCTAssertEqual(typed(shifted), MonitorDeckCaps.shifted, line(shifted))
+            XCTAssertEqual(shifted.first?.label, "Shift_R↓")
+            XCTAssertEqual(shifted.last?.label, "Shift_R↑")
+            XCTAssertEqual(shifted.count, 2 + 2 * 47, line(shifted))
+
+            // And with Caps Lock: each capital inside its own Shift.
+            let locked = try await record("47 keys with Caps Lock", on: host) {
+                press("capsLock", on: deck, clock, session)
+                XCTAssertTrue(session.capsLockOn)
+                for name in characterKeys {
+                    press(name, on: deck, clock, session)
+                }
+                press("capsLock", on: deck, clock, session)
+                XCTAssertFalse(session.capsLockOn)
+            }
+            XCTAssertEqual(typed(locked), MonitorDeckCaps.capsLock, line(locked))
+            XCTAssertFalse(try down(host.instance).lock, "the lock bit")
+            everything += shifted + locked
+            XCTAssertFalse(everything.contains { $0.name == "Caps_Lock" }, "Caps Lock reached the host")
+            XCTAssertFalse(everything.contains { $0.isKey && ($0.keysym ?? 0) == 0 }, "a key with no keysym (fn?)")
+            try await finish(id, host)
+        }
+    }
+
+    // MARK: L19, nothing stays down
+
+    /// L19. A held through five repeats: six presses and six releases. Then
+    /// a letter, Shift, fn with Left and a drag on the deck's trackpad, all
+    /// held, and in turn each way out that keeps the connection: the
+    /// session's `releaseTouchInput`, the deck taken out of its window, every
+    /// finger cancelled, Control off. After each the X server has no key and
+    /// no button down, and the fingers' late lift sends nothing. Then ⌘
+    /// locked, once alone and once behind 400 characters, and nothing on
+    /// screen shows the sticky modifiers any more: alone, its up at once;
+    /// behind the text, every character and no ⌘ at all. For a Mac, and
+    /// the same with "⌘ sends Ctrl".
+    func testL19NoDrawnKeyStaysDownOnTheHost() async throws {
+        let clock = TestInputClock()
+        clock.now = 100
+        handClock = clock
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene, "the test host's scene")
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 669, height: 951)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        for pc in [false, true] {
+            try await noDrawnKeyStaysDown(pc ? "L19-pc" : "L19-mac", commandSendsControl: pc, in: window, clock)
+        }
+    }
+
+    private func noDrawnKeyStaysDown(_ id: String, commandSendsControl: Bool, in window: UIWindow,
+                                     _ clock: TestInputClock) async throws {
+        let host = try await begin(id, on: main, commandSendsControl: commandSendsControl, clock: clock.clock)
+        let session = host.session
+        let command = commandSendsControl ? "Control_L" : "Super_L"
+        let deck = deck(on: host)
+        window.addSubview(deck)
+        defer { deck.removeFromSuperview() }
+
+        let repeats = try await record("a held through five repeats", on: host) {
+            land("a", 1, on: deck)
+            let start = clock.now
+            for delay in [0.45, 0.56, 0.67, 0.78, 0.89] {
+                clock.now = start + delay
+                session.advanceKeyboard()
+            }
+            deck.input.lifted([1])
+            pass(0.5, clock, session)
+        }
+        XCTAssertEqual(line(repeats), Array(repeating: "a↓ a↑", count: 6).joined(separator: " "))
+
+        // The trackpad's own time, in its fingers' events.
+        var padTime: TimeInterval = 1_000
+        let ways: [(name: String, leave: () -> Void)] = [
+            ("releaseTouchInput", { session.releaseTouchInput() }),
+            ("the deck taken out of its window", { deck.removeFromSuperview() }),
+            ("every finger cancelled", {
+                deck.input.cancelled([1, 2, 3, 4])
+                deck.trackpad.touchesCancelled([], with: nil)
+            }),
+            ("Control off", { session.setControlEnabled(false) }),
+        ]
+        for way in ways {
+            session.setControlEnabled(true)
+            if deck.window == nil { window.addSubview(deck) }
+            show(deck, on: session)
+            pass(1, clock, session)
+            _ = try await record("\(way.name): a letter, Shift, fn with Left and a drag, all held", on: host) {
+                land("leftShift", 1, on: deck)
+                pass(0.35, clock, session)
+                land("a", 2, on: deck)
+                pass(0.1, clock, session)
+                land("fn", 3, on: deck)
+                pass(0.35, clock, session)
+                land("left", 4, on: deck)
+                // A tap, then a drag: the left button stays down.
+                let pad = deck.convert(CGPoint(x: deck.trackpad.frame.midX, y: deck.trackpad.frame.midY), to: nil)
+                deck.trackpad.touchesChanged(to: [9: pad], at: padTime)
+                deck.trackpad.touchesChanged(to: [:], at: padTime + 0.05)
+                deck.trackpad.touchesChanged(to: [9: pad], at: padTime + 0.1)
+                deck.trackpad.touchesChanged(to: [9: CGPoint(x: pad.x + 30, y: pad.y)], at: padTime + 0.2)
+            }
+            let held = try down(host.instance)
+            XCTAssertEqual(held.keys.count, 3, "\(way.name): Shift, a and Home are down first: \(held.keys)")
+            XCTAssertEqual(held.buttons, [1], "\(way.name): the button is down first")
+
+            _ = try await record(way.name, on: host) {
+                way.leave()
+                // What SwiftUI then hands the deck.
+                show(deck, on: session)
+            }
+            XCTAssertEqual(session.state, .connected, "\(way.name): the connection is still up")
+            let after = try down(host.instance)
+            XCTAssertEqual(after.keys, [], way.name)
+            XCTAssertEqual(after.buttons, [], way.name)
+
+            let late = try await record("\(way.name): the fingers lift late", on: host) {
+                deck.input.lifted([1, 2, 3, 4])
+                deck.trackpad.touchesChanged(to: [:], at: padTime + 0.3)
+                pass(2, clock, session)
+            }
+            XCTAssertEqual(line(late), "", "\(way.name): nothing at the late lift, nothing repeats")
+            padTime += 10
+        }
+        session.setControlEnabled(true)
+        if deck.window == nil { window.addSubview(deck) }
+        show(deck, on: session)
+        pass(1, clock, session)
+
+        let alone = try await record("Command locked, then nothing shows it", on: host) {
+            doubleTap("leftCommand", on: deck, clock, session)
+            XCTAssertEqual(session.modifierStates[.command], .locked)
+            session.modifiersAreShown = false
+        }
+        XCTAssertEqual(line(alone), "\(command)↓ \(command)↑", id)
+        XCTAssertEqual(session.modifierStates, [:])
+        session.modifiersAreShown = true
+        show(deck, on: session)
+
+        let paragraph = String(repeating: "x", count: 400)
+        let behind = try await record("Command locked behind 400 characters, then nothing shows it", on: host) {
+            session.typeText(paragraph)
+            doubleTap("leftCommand", on: deck, clock, session)
+            XCTAssertEqual(session.modifierStates, [:], "the taps wait behind the text")
+            session.modifiersAreShown = false
+            await typeOut(clock, session)
+        }
+        XCTAssertEqual(typed(behind), paragraph, "every character")
+        XCTAssertFalse(behind.contains { $0.name == command }, "\(id): \(line(behind))")
+        XCTAssertEqual(session.modifierStates, [:])
+        session.modifiersAreShown = true
+        try await finish(id, host)
+    }
+
+    // MARK: L20, modifiers held, tapped and around clicks
+
+    /// L20. Drawn Shift held over three letters; ⌘ and C; ⌘ tapped alone,
+    /// which sends nothing at all; ⌘ held around a tap on the deck's
+    /// trackpad, whose click carries ⌘'s bit; Shift held around a tap and a
+    /// drag, whose buttons carry Shift's bit. For a Mac, and the same with
+    /// "⌘ sends Ctrl".
+    func testL20DrawnModifiersHeldTappedAndAroundClicks() async throws {
+        let clock = TestInputClock()
+        clock.now = 100
+        handClock = clock
+        var padTime: TimeInterval = 1_000
+        for pc in [false, true] {
+            let id = pc ? "L20-pc" : "L20-mac"
+            let host = try await begin(id, on: main, commandSendsControl: pc, clock: clock.clock)
+            let session = host.session
+            let deck = deck(on: host)
+            let command = pc ? "Control_L" : "Super_L"
+            let pad = CGPoint(x: deck.trackpad.frame.midX, y: deck.trackpad.frame.midY)
+
+            // Which bit of an event's state the modifier is, is learned:
+            // pressed alone, its own release carries it.
+            let alone = try await record("the modifier alone", on: host) {
+                session.perform(RemoteShortcut([.command], nil))
+            }
+            XCTAssertEqual(line(alone), "\(command)↓ \(command)↑")
+            let commandBit = try XCTUnwrap(alone.last?.state)
+            XCTAssertNotEqual(commandBit, 0)
+
+            let three = try await record("Shift over three letters", on: host) {
+                land("leftShift", 2, on: deck)
+                pass(0.1, clock, session)
+                for name in ["q", "w", "e"] {
+                    press(name, on: deck, for: 0.05, clock, session)
+                }
+                deck.input.lifted([2])
+                pass(0.5, clock, session)
+            }
+            XCTAssertEqual(line(three), "Shift_L↓ Q↓ Q↑ W↓ W↑ E↓ E↑ Shift_L↑", id)
+            let shiftBit = try XCTUnwrap(three.last?.state)
+            XCTAssertNotEqual(shiftBit, 0)
+
+            let copy = try await record("Command and C", on: host) {
+                land("leftCommand", 2, on: deck)
+                pass(0.08, clock, session)
+                press("c", on: deck, for: 0.05, clock, session)
+                deck.input.lifted([2])
+                pass(0.5, clock, session)
+            }
+            XCTAssertEqual(line(copy), "\(command)↓ c↓ c↑ \(command)↑", id)
+
+            pass(1, clock, session)
+            let tapped = try await record("Command tapped alone", on: host) {
+                press("leftCommand", on: deck, for: 0.05, clock, session)
+                XCTAssertEqual(session.modifierStates[.command], .armed)
+                pass(1, clock, session)
+                press("leftCommand", on: deck, for: 0.05, clock, session)
+                XCTAssertEqual(session.modifierStates[.command], nil)
+            }
+            XCTAssertEqual(tapped.count, 0, "\(id): nothing at all for a lone tap: \(line(tapped))")
+
+            let click = try await record("Command held around a tap on the trackpad", on: host) {
+                land("leftCommand", 2, on: deck)
+                pass(0.1, clock, session)
+                let finger = deck.convert(pad, to: nil)
+                deck.trackpad.touchesChanged(to: [9: finger], at: padTime)
+                deck.trackpad.touchesChanged(to: [:], at: padTime + 0.05)
+                pass(0.1, clock, session)
+                deck.input.lifted([2])
+                pass(0.5, clock, session)
+            }
+            XCTAssertEqual(line(click), "\(command)↓ B1↓ B1↑ \(command)↑", id)
+            for event in click where event.isButton {
+                XCTAssertEqual(event.state & commandBit, commandBit, "\(id) \(event.label) does not carry the modifier")
+            }
+
+            padTime += 10
+            let drag = try await record("Shift held around a tap and a drag", on: host) {
+                land("leftShift", 2, on: deck)
+                pass(0.1, clock, session)
+                let finger = deck.convert(pad, to: nil)
+                deck.trackpad.touchesChanged(to: [9: finger], at: padTime)
+                deck.trackpad.touchesChanged(to: [:], at: padTime + 0.05)
+                deck.trackpad.touchesChanged(to: [9: finger], at: padTime + 0.1)
+                deck.trackpad.touchesChanged(to: [9: CGPoint(x: finger.x + 30, y: finger.y)], at: padTime + 0.2)
+                deck.trackpad.touchesChanged(to: [:], at: padTime + 0.3)
+                pass(0.1, clock, session)
+                deck.input.lifted([2])
+                pass(0.5, clock, session)
+            }
+            XCTAssertEqual(line(drag), "Shift_L↓ B1↓ B1↑ B1↓ B1↑ Shift_L↑", id)
+            for event in drag where event.isButton {
+                XCTAssertEqual(event.state & shiftBit, shiftBit, "\(id) \(event.label) does not carry Shift")
+            }
+            padTime += 10
+            try await finish(id, host)
+        }
     }
 }
