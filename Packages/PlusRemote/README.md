@@ -31,6 +31,12 @@ xcodebuild -scheme PlusRemote-Package -destination 'platform=iOS Simulator,name=
 the allowed imports, this README's API list, no personal hosts, the recorded
 connections and their notes). Run it before every commit.
 
+Two kinds of test run only when asked. `LiveServerTests` connect to a VNC
+server on this machine's loopback address that `PLUSRFB_LIVE_SERVER` names,
+and are skipped without it. `DecoderBenchmarks` time the decoders when
+`PLUSRFB_BENCH=1` is set, in an optimised build; `docs/benchmarks.md` has the
+last figures. `CLAUDE.md` gives both commands.
+
 `scripts/rfbcap.swift` records a connection to a VNC server for the tests,
 and checks, scrubs and describes such recordings. Its first lines say how.
 
