@@ -6,6 +6,11 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: a host's text, a refusal's reason or the desktop's name, is
+  shown with its format characters (a right-to-left override, a zero-width
+  space, a byte-order mark) turned into spaces, as its control characters
+  already were, so that the sentence a person reads cannot show other words,
+  or another order, than the host sent (`docs/protocol/rfb.md` 2.2).
 - `PlusRFB` fuzz tests: the target that runs the whole client also checks
   what the client writes in answer (its two opening messages, then update
   requests only, and no more of them than two and one for each update

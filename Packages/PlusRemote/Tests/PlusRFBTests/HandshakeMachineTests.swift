@@ -473,6 +473,10 @@ final class HandshakeMachineTests: XCTestCase {
         // Control characters and line breaks become spaces.
         assertFails(version38 + [0] + hex("00 00 00 07 6e 6f 0a 1b 5b 00 21"),
                     with: .refused(reason: "no  [ !"), client: [version38])
+        // So does a right-to-left override, which would otherwise show the
+        // last word backwards: as "password" (rfb.md 2.2).
+        assertFails(version38 + [0] + hex("00 00 00 11 57 72 6f 6e 67 20 e2 80 ae 64 72 6f 77 73 73 61 70"),
+                    with: .refused(reason: "Wrong  drowssap"), client: [version38])
     }
 
     func testHostText() {
@@ -483,6 +487,10 @@ final class HandshakeMachineTests: XCTestCase {
         // there and become spaces.
         XCTAssertEqual(HostText.decode([0x41, 0xff, 0x42], cut: false), "AÿB (not UTF-8)")
         XCTAssertEqual(HostText.decode([0x41, 0x85, 0x42], cut: false), "A B (not UTF-8)")
+        // Format characters become spaces too: a zero-width space, an
+        // isolate and its end, a byte-order mark, a soft hyphen (rfb.md 2.2).
+        XCTAssertEqual(HostText.decode(hex("61 e2 80 8b 62 e2 81 a6 63 e2 81 a9 ef bb bf 64 c2 ad 65"), cut: false),
+                       "a b c  d e")
         // A cut inside a character of 2, 3 or 4 bytes leaves the character out.
         let text = Array("a日😀".utf8)
         XCTAssertEqual(text.count, 8)

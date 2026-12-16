@@ -34,7 +34,10 @@ enum HostText {
     /// Decodes `bytes` as UTF-8, or as Latin-1 when they are not valid
     /// UTF-8, in which case the mark is added. It cannot fail. Control
     /// characters and line breaks become spaces: the text is shown in one
-    /// line of a sentence.
+    /// line of a sentence. So do format characters (the bidirectional
+    /// overrides and isolates, zero-width spaces and joiners, the byte-order
+    /// mark): they are invisible, and could make the sentence show other
+    /// words, or in another order, than the host sent (rfb.md 2.2).
     ///
     /// `cut` says the bytes are only the beginning of what the host meant
     /// to send (its length was above the limit, or the connection ended
@@ -55,7 +58,7 @@ enum HostText {
         var cleaned = String.UnicodeScalarView()
         for scalar in text.unicodeScalars {
             switch scalar.properties.generalCategory {
-            case .control, .lineSeparator, .paragraphSeparator: cleaned.append(" ")
+            case .control, .format, .lineSeparator, .paragraphSeparator: cleaned.append(" ")
             default: cleaned.append(scalar)
             }
         }
