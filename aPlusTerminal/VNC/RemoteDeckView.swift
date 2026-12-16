@@ -203,7 +203,10 @@ final class RemoteDeckCapView: UIView {
         for label in [upper, lower] {
             label.textAlignment = .center
             label.adjustsFontSizeToFitWidth = true
-            label.minimumScaleFactor = 0.7
+            // A five-letter legend ("F1–12", "altF4") at the narrowest key
+            // unit the layout takes, 26 points, needs 0.58 of the 9-point
+            // floor. On the Duo nothing shrinks below 0.7.
+            label.minimumScaleFactor = 0.55
             label.baselineAdjustment = .alignCenters
         }
         symbol.contentMode = .center

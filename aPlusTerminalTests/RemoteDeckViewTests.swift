@@ -242,4 +242,54 @@ final class RemoteDeckViewTests: XCTestCase {
         XCTAssertTrue(DeckBench.downAfter(bench.all).buttons.isEmpty, "a click, not a held button: \(line)")
         XCTAssertTrue(bench.session.pointerMovedByTrackpad, "the session knows the trackpad clicked")
     }
+
+    /// V7 (review finding, 2026-12-16). Every legend fits its cap, measured
+    /// with the cap's own labels, fonts and frames: both pages, both kinds
+    /// of host, and what fn shows. On the Duo's pane, and at the narrowest
+    /// key unit the layout takes (`RemoteDeckLayout.minimumUnit`), which the
+    /// Debug seam reaches on CI's iPhones. A legend that does not fit is cut
+    /// ("F1–…"). On the Duo nothing needs to shrink below 70 percent.
+    func testV7EveryLegendFitsOnTheDuoAndAtTheNarrowestUnit() throws {
+        let insets = RemoteDeckInsets(bottom: 34)
+        let narrowest = try XCTUnwrap(RemoteDeckLayout(pane: CGSize(width: 389, height: 455.5), insets: insets))
+        XCTAssertEqual(narrowest.unit, RemoteDeckLayout.minimumUnit, accuracy: 0.01)
+        XCTAssertNil(RemoteDeckLayout(pane: CGSize(width: 388, height: 455.5), insets: insets), "the narrowest")
+        var measured = 0
+        var smallest: (scale: CGFloat, legend: String) = (1, "")
+        for (layout, pane) in [(DeckBench.duo, "the Duo"), (narrowest, "389 points")] {
+            for pc in [false, true] {
+                for page in [RemoteDeckTopRow.shortcuts, .function] {
+                    let input = RemoteDeckInput()
+                    input.model = RemoteDeckInput.Model(layout: layout, pc: pc, live: true, topRow: page)
+                    for (key, place) in zip(input.keys, input.places) {
+                        for face in [key.face, key.fnFace].compactMap({ $0 }) {
+                            let cap = RemoteDeckCapView(frame: place.cap)
+                            cap.unit = layout.unit
+                            cap.look = RemoteDeckInput.Look(face: face, label: key.label)
+                            cap.layoutIfNeeded()
+                            for label in cap.subviews.compactMap({ $0 as? UILabel }) {
+                                guard let text = label.text, !text.isEmpty, let font = label.font else { continue }
+                                let width = (text as NSString).size(withAttributes: [.font: font]).width
+                                let room = label.bounds.width
+                                let scale = min(1, room / width)
+                                measured += 1
+                                if scale < smallest.scale { smallest = (scale, "\(text) on \(pane)") }
+                                let what = "\(key.id) \"\(text)\" on \(pane), pc \(pc): needs \(width), has \(room)"
+                                XCTAssertLessThanOrEqual(width * label.minimumScaleFactor, room + 0.01, "cut: \(what)")
+                                if layout == DeckBench.duo {
+                                    XCTAssertLessThanOrEqual(width * 0.7, room + 0.01, "smaller than before: \(what)")
+                                }
+                            }
+                            for image in cap.subviews.compactMap({ $0 as? UIImageView }) {
+                                let size = image.image?.size ?? .zero
+                                XCTAssertLessThanOrEqual(size.width, image.bounds.width, "\(key.id) on \(pane)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(measured, 300, "the legends were measured")
+        print("V7: \(measured) legends; the smallest share of its size: \(smallest)")
+    }
 }
