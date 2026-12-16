@@ -20,6 +20,11 @@
 /// pipeline, and then the earlier one's `updateFinished` asks again, or that
 /// a wake-up was asked for, and then `timerFired` does.
 ///
+/// A change of size makes the next request one for everything (rfb.md 8.2).
+/// That request goes out under the same three limits as every other: a host
+/// that changes the size a thousand times gets one request for everything,
+/// not a thousand.
+///
 /// The second half is continuous updates (rfb.md 12.4): once a server has
 /// shown both a fence and its announcement, the client turns them on and
 /// stops asking; it turns them off again, for good, when the server is seen
@@ -57,6 +62,9 @@ struct FlowController {
     private(set) var inPipeline = 0
     /// A request is wanted and was held back.
     private(set) var owed = false
+    /// The size changed since the last request was sent: the next one asks
+    /// for everything (rfb.md 8.2, step 5).
+    private(set) var fullRequestOwed = false
 
     private var lastRequestAt: UInt64 = 0
     private var fenceSeen = false
@@ -135,25 +143,33 @@ struct FlowController {
         owed = false
         outstanding += 1
         lastRequestAt = now
-        return [.request(incremental: true)]
+        let incremental = !fullRequestOwed
+        fullRequestOwed = false
+        return [.request(incremental: incremental)]
     }
 
     /// The framebuffer changed size. `extended`: learned from an
     /// ExtendedDesktopSize, which must never be answered with a full
     /// request (rfb.md 13.2, item 4). After a plain DesktopSize everything
-    /// is asked for again (rfb.md 8.2).
+    /// is asked for again (rfb.md 8.2): the next request is not
+    /// incremental, and it leaves when the limits of row 32 let it, at once
+    /// or owed like any other. Until it has left, a further change asks for
+    /// nothing more. When two requests are outstanding by our count it
+    /// waits for the next header: the host that changed the size holds a
+    /// request already, and both specifications have it send everything in
+    /// answer to whatever request comes next.
     mutating func resized(extended: Bool, now: UInt64) -> [Action] {
-        var actions: [Action] = []
-        // The area of continuous updates is the new size.
-        if mode == .continuous { actions.append(.enableContinuous) }
-        if !extended {
-            actions.append(.request(incremental: false))
-            if mode == .requests {
-                outstanding = min(outstanding + 1, maxOutstanding)
-                lastRequestAt = now
-            }
+        switch mode {
+        case .continuous:
+            // The area of continuous updates is the new size. Unreachable
+            // until the client lists ContinuousUpdates (see above); the
+            // pull request that lists it puts this under a limit too.
+            return extended ? [.enableContinuous] : [.enableContinuous, .request(incremental: false)]
+        case .requests:
+            guard !extended else { return [] }
+            fullRequestOwed = true
+            return want(now)
         }
-        return actions
     }
 
     // MARK: Continuous updates

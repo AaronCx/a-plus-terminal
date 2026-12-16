@@ -216,10 +216,12 @@ final class RFBFramebuffer: RemoteFrameSurface {
     }
 
     /// For a resize (rfb.md 8.2): copies the top-left part that this
-    /// framebuffer and `old` share, row by row. The rest stays black.
-    func copySharedTopLeft(from old: RFBFramebuffer) throws(RFBFailure) {
-        let width = min(pixelWidth, old.pixelWidth)
-        let height = min(pixelHeight, old.pixelHeight)
+    /// framebuffer and `old` share, row by row, and no more of it than
+    /// `kept`, when given: after several changes of size in a row only what
+    /// every size between had is still a picture. The rest stays black.
+    func copySharedTopLeft(from old: RFBFramebuffer, within kept: RemotePixelSize? = nil) throws(RFBFailure) {
+        let width = min(pixelWidth, old.pixelWidth, max(0, kept?.width ?? pixelWidth))
+        let height = min(pixelHeight, old.pixelHeight, max(0, kept?.height ?? pixelHeight))
         let shared = try canvas(for: PixelRect(x: 0, y: 0, width: width, height: height))
         // Each side passed the limits when its framebuffer was made.
         let oldRow = old.pixelWidth * 4

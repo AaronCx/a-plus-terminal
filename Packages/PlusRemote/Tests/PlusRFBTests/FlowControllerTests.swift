@@ -83,9 +83,11 @@ final class FlowControllerTests: XCTestCase {
         XCTAssertEqual(flow.updateHeaderArrived(now: 20 * millisecond), [.request(incremental: true)])
         XCTAssertEqual(flow.outstanding, 2)
         _ = flow.updateFinished(now: 25 * millisecond)
-        // A resize adds a full request and the count stays at its limit.
-        XCTAssertEqual(flow.resized(extended: false, now: 30 * millisecond), [.request(incremental: false)])
+        // A resize adds no request beyond the limit: the full request waits
+        // for the next header (rfb.md 8.2, step 5; 19, row 32).
+        XCTAssertEqual(flow.resized(extended: false, now: 30 * millisecond), [])
         XCTAssertEqual(flow.outstanding, 2)
+        XCTAssertTrue(flow.fullRequestOwed)
         // More headers than requests (one update may answer several): the
         // count never goes below zero.
         for step in 1...5 {
@@ -149,13 +151,82 @@ final class FlowControllerTests: XCTestCase {
         var flow = FlowController()
         _ = flow.started(now: 0)
         _ = flow.updateHeaderArrived(now: 20 * millisecond)
-        // A plain DesktopSize changed the size: everything is asked for
-        // again (rfb.md 8.2).
-        XCTAssertEqual(flow.resized(extended: false, now: 21 * millisecond), [.request(incremental: false)])
+        XCTAssertEqual(flow.outstanding, 2)
+        // A plain DesktopSize changed the size: the next request asks for
+        // everything again (rfb.md 8.2). Two are outstanding, so it is the
+        // next header's.
+        XCTAssertEqual(flow.resized(extended: false, now: 21 * millisecond), [])
+        XCTAssertTrue(flow.fullRequestOwed)
+        _ = flow.updateFinished(now: 25 * millisecond)
+        XCTAssertEqual(flow.updateHeaderArrived(now: 40 * millisecond), [.request(incremental: false)])
+        XCTAssertFalse(flow.fullRequestOwed)
+        _ = flow.updateFinished(now: 45 * millisecond)
+        XCTAssertEqual(flow.updateHeaderArrived(now: 60 * millisecond), [.request(incremental: true)])
+        // Held back by the other two limits, it is the one that is owed.
+        _ = flow.updateHeaderArrived(now: 61 * millisecond)
+        XCTAssertEqual(flow.resized(extended: false, now: 62 * millisecond), [])
+        XCTAssertTrue(flow.owed)
+        XCTAssertEqual(flow.updateFinished(now: 63 * millisecond), [.wake(afterNanoseconds: interval - 3 * millisecond)])
+        XCTAssertEqual(flow.timerFired(now: 60 * millisecond + interval), [.request(incremental: false)])
+        // With room under the count it leaves at once.
+        var spare = FlowController(limits: limits { $0.requestsOutstanding = 3 })
+        _ = spare.started(now: 0)
+        XCTAssertEqual(spare.updateHeaderArrived(now: 20 * millisecond), [.request(incremental: true)])
+        XCTAssertEqual(spare.resized(extended: false, now: 30 * millisecond), [.request(incremental: false)])
+        XCTAssertFalse(spare.fullRequestOwed)
         // An ExtendedDesktopSize is never answered with a full request: that
         // would loop (rfb.md 13.2, item 4).
-        XCTAssertEqual(flow.resized(extended: true, now: 22 * millisecond), [])
+        XCTAssertEqual(flow.resized(extended: true, now: 140 * millisecond), [])
+        XCTAssertFalse(flow.fullRequestOwed)
         XCTAssertEqual(flow.mode, .requests)
+    }
+
+    func testAThousandChangesOfSizeAskOnceAndUnderTheLimits() {
+        // A host that changes the size again and again, inside one update
+        // or one in each: one request for everything for each request the
+        // limits allow, never one for each change (rfb.md 8.2; 19, row 32).
+        var flow = FlowController()
+        var sent = flow.started(now: 0).count
+        var full = 1
+        var now: UInt64 = 0
+        now += 20 * millisecond
+        for action in flow.updateHeaderArrived(now: now) {
+            if case .request = action { sent += 1 }
+        }
+        for _ in 0..<1_000 {
+            now += 1_000
+            XCTAssertEqual(flow.resized(extended: false, now: now), [])
+        }
+        XCTAssertEqual(sent, 3)
+        // Then one change in each of many updates that the host sends as
+        // fast as it likes, each shown at once.
+        var wake: UInt64?
+        let start = now
+        while now < start + 1_000_000_000 {
+            now += 50_000
+            var actions: [Action] = []
+            if let due = wake, now >= due {
+                wake = nil
+                actions += flow.timerFired(now: now)
+            }
+            actions += flow.updateHeaderArrived(now: now)
+            actions += flow.resized(extended: false, now: now)
+            actions += flow.resized(extended: false, now: now)
+            actions += flow.updateFinished(now: now)
+            for action in actions {
+                switch action {
+                case .request(let incremental):
+                    sent += 1
+                    if !incremental { full += 1 }
+                case .wake(let after): wake = now + after
+                case .enableContinuous, .disableContinuous: XCTFail("\(action)")
+                }
+            }
+            XCTAssertLessThanOrEqual(flow.outstanding, 2)
+        }
+        // At most 120 a second, and every one of them asked for everything.
+        XCTAssertLessThanOrEqual(sent - 3, 121)
+        XCTAssertEqual(full - 1, sent - 3)
     }
 
     func testTheLimitsComeFromTheTable() {
@@ -207,7 +278,7 @@ final class FlowControllerTests: XCTestCase {
             for _ in 0..<2_000 {
                 now += generator.next() % 12_000_000
                 var actions: [Action] = []
-                switch generator.below(4) {
+                switch generator.below(5) {
                 case 0 where serverHolds > 0:
                     serverHolds = 0
                     actions = flow.updateHeaderArrived(now: now)
@@ -216,6 +287,9 @@ final class FlowControllerTests: XCTestCase {
                 case 2 where timerArmed:
                     timerArmed = false
                     actions = flow.timerFired(now: now)
+                case 3 where flow.inPipeline > 0:
+                    // A change of size inside an update.
+                    actions = flow.resized(extended: false, now: now)
                 default:
                     continue
                 }
@@ -236,6 +310,10 @@ final class FlowControllerTests: XCTestCase {
                 // Owed means held back, and held back for one of the two
                 // reasons that end by themselves.
                 if flow.owed { XCTAssertTrue(timerArmed || flow.inPipeline >= 2, "seed \(seed)") }
+                // A request for everything that is owed leaves with the
+                // next request: one is held back, or the count is full and
+                // the next header sends it.
+                if flow.fullRequestOwed { XCTAssertTrue(flow.owed || flow.outstanding == 2, "seed \(seed)") }
                 XCTAssertLessThanOrEqual(flow.outstanding, 2, "seed \(seed)")
                 XCTAssertLessThanOrEqual(serverHolds, 2, "seed \(seed)")
                 XCTAssertEqual(flow.mode, .requests)

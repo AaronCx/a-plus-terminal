@@ -2,14 +2,17 @@ import RemoteCore
 import Synchronization
 
 /// What the connection's two lanes tell the main actor. Each is a few words;
-/// what can be large waits in a `LatestSlot`.
+/// what can be large, or can come faster than the main actor runs, waits in
+/// a `LatestSlot`.
 enum BackendEvent: Sendable, Equatable {
     case state(RemoteConnectionState)
     /// The host wants a credential. `ticket` names the request, so that an
     /// answer to one that is no longer open changes nothing.
     case credentialNeeded(RemoteCredentialRequest, ticket: Int)
-    /// A new framebuffer, at the handshake or on a resize.
+    /// The framebuffer's size at the handshake.
     case framebufferSize(RemotePixelSize)
+    /// A newer size of the framebuffer, after a resize, is in its slot.
+    case sizeWaiting
     /// The handshake is done: what the connection can do, and whether the
     /// host greeted as a Mac does (docs/protocol/rfb.md, section 15.5, row
     /// 11). Comes just before `.state(.connected)`.
@@ -54,6 +57,7 @@ struct Delivery: Sendable {
     /// Passed to the frame sink with every call.
     let source = FrameSource()
     let stop = StopFlag()
+    let size = LatestSlot<RemotePixelSize>()
     let cursor = LatestSlot<CursorShape>()
     let clipboard = LatestSlot<String>()
     /// Posts an event to the main actor, behind every event posted before

@@ -43,6 +43,12 @@ actor RFBDecoder {
     private var openEncoding: Int32 = 0
     /// Nil without a statistics sink: then no clock is read here.
     private var meter: UpdateMeter?
+    /// The size a change of size has asked for, and not yet made: a run of
+    /// changes with nothing drawn between them makes one surface, of the
+    /// last size (rfb.md 8.2). `kept` is the top-left part that the
+    /// framebuffer and every size of the run share: only that is still a
+    /// picture, whatever the order of the run.
+    private var pendingSize: (size: RemotePixelSize, kept: RemotePixelSize)?
 
     init(format: RFBPixelFormat, limits: RFBLimits, clock: @escaping @Sendable () -> UInt64, inbox: Inbox,
          ledger: ChunkLedger, delivery: Delivery, link: RFBLink) {
@@ -97,6 +103,7 @@ actor RFBDecoder {
             meter?.begin()
 
         case .rectBegin(let header, let plan):
+            try makePendingSurface()
             guard let framebuffer, decoders != nil else { throw .internalError }
             openEncoding = header.encoding
             try decoders?.begin(header, plan, on: framebuffer)
@@ -117,9 +124,16 @@ actor RFBDecoder {
             }
 
         case .resize(let size, let cause):
-            try replaceFramebuffer(size, cause)
+            if cause == .initial || framebuffer == nil {
+                try replaceFramebuffer(size, cause, keeping: nil)
+            } else {
+                let before = pendingSize?.kept ?? framebuffer?.size ?? size
+                pendingSize = (size, RemotePixelSize(width: min(before.width, size.width),
+                                                     height: min(before.height, size.height)))
+            }
 
         case .updateEnd(let byteCount):
+            try makePendingSurface()
             finishUpdate(byteCount)
 
         case .cutText(let slice, _):
@@ -150,15 +164,27 @@ actor RFBDecoder {
         if delivery.cursor.put(shape.map { .pixels($0) } ?? .empty) { delivery.post(.cursorWaiting) }
     }
 
-    /// A new surface (rfb.md 8.2): the top-left part that both sizes share
-    /// is kept, the rest is black. The sink hears of it before the old one
-    /// is let go, because it holds that one weakly.
-    private func replaceFramebuffer(_ size: RemotePixelSize, _ cause: ResizeCause) throws(RFBFailure) {
+    /// Makes the surface that changes of size have asked for, before
+    /// anything is drawn or shown. Nothing, when the run of changes ended
+    /// where it began and every size of it held the whole picture.
+    private func makePendingSurface() throws(RFBFailure) {
+        guard let pending = pendingSize else { return }
+        pendingSize = nil
+        if let current = framebuffer?.size, current == pending.size, pending.kept == pending.size { return }
+        try replaceFramebuffer(pending.size, .desktopSize, keeping: pending.kept)
+    }
+
+    /// A new surface (rfb.md 8.2): the top-left part that both sizes share,
+    /// and no more than `kept`, is kept; the rest is black. The sink hears
+    /// of it before the old one is let go, because it holds that one
+    /// weakly.
+    private func replaceFramebuffer(_ size: RemotePixelSize, _ cause: ResizeCause,
+                                    keeping kept: RemotePixelSize?) throws(RFBFailure) {
         if decoders == nil { decoders = try RectangleDecoder(format: format, limits: limits) }
         let old = framebuffer
         old?.endWriting()
         let new = try RFBFramebuffer.make(size: size, limits: limits)
-        if let old { try new.copySharedTopLeft(from: old) }
+        if let old { try new.copySharedTopLeft(from: old, within: kept) }
         framebuffer = new
         if let sink = delivery.frameSink, !delivery.stop.isSet {
             let source = delivery.source
@@ -166,7 +192,9 @@ actor RFBDecoder {
         }
         withExtendedLifetime(old) {}
         // The first size was reported by the link, with the handshake's end.
-        if cause != .initial { delivery.post(.framebufferSize(size)) }
+        // The owner hears the newest size: a host that changes it faster
+        // than the main actor runs piles up nothing there.
+        if cause != .initial, delivery.size.put(size) { delivery.post(.sizeWaiting) }
     }
 
     /// The framebuffer holds one whole update. The statistics go out before

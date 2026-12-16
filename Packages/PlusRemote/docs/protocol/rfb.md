@@ -462,6 +462,7 @@ decoded by the fallback is marked as such wherever it is shown.
 [RFC 6143, section 7.1.2; community RFB specification, "String Encodings";
 our choice for the fallback and the mark]
 
+
 ### 2.3 The three phases
 
 A connection goes through the handshake (version, then security), the
@@ -2485,8 +2486,10 @@ What our client does, which satisfies both:
    that still follows in the same update. [our choice; both sources silent]
 4. Tell the frame sink about the new surface and the delegate about the new
    size. [`Sources/RemoteCore/RemoteFrame.swift`, lines 20 to 23 and 60 to 61]
-5. Send a request for the whole new framebuffer that is not incremental.
-   [community RFB specification, "DesktopSize Pseudo-encoding"]
+5. Make the next request one for the whole new framebuffer, not
+   incremental. [community RFB specification, "DesktopSize
+   Pseudo-encoding": the client may make "its next request" not
+   incremental]
 
 The community specification warns that some clients' reaction to this
 rectangle can loop if a server sends it without a real change. Step 5 is
@@ -2494,6 +2497,37 @@ such a reaction; do it only when the size differs from the current one. When
 the size in the rectangle equals the current size, nothing at all happens:
 no new surface and no request.
 [community RFB specification, "DesktopSize Pseudo-encoding"]
+
+A server can send the rectangle many times over, also in one update, which
+both specifications advise against. What a change of size costs the client
+is therefore bounded as follows. [our choice]
+
+- The request of step 5 obeys the limits of section 19, row 32, like every
+  request: it leaves at once if they allow, and otherwise with the next
+  request they allow. Until it has left, a further change asks for nothing
+  more. When two requests are outstanding by our count it waits for the
+  next update header. The server that sent the change holds a request then,
+  and by both specifications sends everything again in answer to whatever
+  request comes next (the list above), so the picture does not wait on it.
+  The price is that such a server may send the whole framebuffer twice. A
+  thousand changes in one update cost one request, not a thousand.
+- Changes of size with nothing drawn between them make one surface, of the
+  last size, when the next rectangle is drawn or the update ends. Of the old
+  picture it keeps only the top-left part that every size of the run
+  shared, which is what one surface per change would have left; when the
+  run ends at the size it began with and every size of it held the whole
+  picture, no surface is made. The sink hears of the one surface (step 4).
+- The delegate hears the newest size. When the sizes come faster than the
+  delegate is told, the ones between are not told.
+
+Example, inside an update (the update's header and the rest of its
+rectangles left out): from 64 by 64, the rectangles
+`00 00 00 00 00 41 00 40 ff ff ff 21` and
+`00 00 00 00 00 40 00 40 ff ff ff 21` repeated 2,000 times, then the first
+once more, leave a framebuffer of 65 by 64 made once, the left 64 columns of
+the old picture in it, and one request for everything, which leaves with
+the next request row 32 allows: `03 00 00 00 00 00 00 41 00 40`.
+[section layout; scratch check, 2026-12-16: section 18.4]
 
 Not seen from a live server yet. The test container's server is started with
 resizing turned off. ExtendedDesktopSize (-308) and the client's own request
@@ -3873,8 +3907,10 @@ Consequences for the client:
   ceiling to the client.
   [inferred; RFC 6143, section 7.5.3]
 - Non-incremental requests are sent in two cases only: at the start, and
-  after a plain DesktopSize that changed the size. A decoding failure ends
-  the connection, so it never leaves stale pixels to ask for again.
+  as the next request after a plain DesktopSize that changed the size,
+  under the same two brakes and the same count as every other request. A
+  decoding failure ends the connection, so it never leaves stale pixels to
+  ask for again.
   [our choice; section 8.2]
 
 ## 14. The clipboard
@@ -4473,6 +4509,7 @@ DesktopSize or ExtendedDesktopSize caused by a real change of size.
 | What the system's `inflate` does with good data followed by damage: the 23 bytes of section 7.7 given at once, a byte at a time, and with 3 bytes of room (2026-12-13, zlib 1.2.12 of macOS 27.2) | the same 8 bytes come out each way, and the call that meets the damage can be the one that writes them: section 7.7 |
 | The longest valid form of a ZRLE tile, for every tile size and CPIXEL size, and the rectangle limit of section 7.7 against the most its tiles can decompress to, for every rectangle up to 400 by 400 (2026-12-13) | section 7.6: the larger of two figures; the limit is never below it, by at least 525 bytes |
 | Whether a slice of a received piece of bytes keeps the whole piece alive: 2,000 pieces of 256 KiB, one byte of each kept (2026-12-13) | it does: 503 MiB stayed in memory for 2,000 kept bytes. With each piece counted at its whole size and reading stopped at 8 MiB, the same input stayed within 8.25 MiB (section 19, row 24) |
+| The example of section 8.2, 4,001 changes of size in one update, played to our own client from a script, cut four ways (2026-12-16) | one surface of 65 by 64, the left 64 columns of the old picture in it, and one request for everything, at the next update header. Before section 8.2 bounded it, the same update cost 4,001 surfaces, 4,001 sizes for the owner and 4,001 requests in a quarter of a second |
 
 A check that does not read this file cannot vouch for it. Whoever changes a
 byte string here runs the third checker again, or one like it, on the file as
@@ -4639,7 +4676,7 @@ What the client itself never exceeds:
 |---|---|---|
 | 30 | ClientCutText | 1 MiB after conversion; a longer text is refused and nothing is sent |
 | 31 | wheel steps per call of `scroll` | 64 on each axis |
-| 32 | update requests | two outstanding by our own count; none while two updates are received and not yet on screen; at most 120 a second |
+| 32 | update requests, the non-incremental one after a change of size (section 8.2) included | two outstanding by our own count; none while two updates are received and not yet on screen; at most 120 a second |
 | 33 | time to connect | 15 seconds |
 | 34 | time from the transport being ready to ServerInit | 20 seconds, not counting the time the owner takes to supply a credential nor the login's arithmetic |
 | 35 | an idle connection | no limit of the protocol's: an incremental request may rightly go unanswered for ever (section 5.3). TCP keep-alive is on with three figures set, because the system's own would leave a dead path unnoticed for about ten minutes: the first probe after 30 seconds without traffic, then one every 5 seconds, and the connection fails after 3 unanswered probes, about 45 seconds after the path went silent |
@@ -4667,7 +4704,7 @@ None was taken from another project.
 | 7.6 | Seven ZRLE tiles, one per kind; the raw tile in three more formats; eight run lengths; eleven tiles to refuse |
 | 7.7 | Two ZRLE rectangles on one zlib stream, with hand-written stored blocks and as real deflate output; four inputs to refuse; two inputs with damage after a tile |
 | 8.1 | Cursor, 3 by 2 |
-| 8.2 | DesktopSize to 1024 by 768 |
+| 8.2 | DesktopSize to 1024 by 768; 4,001 changes of size in one update |
 | 8.3 | An update ended by LastRect |
 | 9.8 | Nine compact lengths, and one written longer than it needs to be |
 | 9.14 | Tight: fill F1 to F6, copy C1 to C3, palette P1 to P5, gradient G1 to G5, carried streams Z1 to Z5, refusals X1 to X4 |
