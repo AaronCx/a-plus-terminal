@@ -60,6 +60,52 @@ extension TestSeed {
             monitorDropNotification as CFString, nil, .deliverImmediately
         )
     }
+
+    /// `APLUSTERMINAL_TEST_DUO_FOLD_FLIPS_MS=650` or `650,650`: the Monitor
+    /// folds into the laptop pose or out of it, whichever it is not in, once
+    /// for each number, that long after a key went down on the recording
+    /// backend. XCUITest cannot fold a phone, and while it presses a key it
+    /// cannot do anything else; so the app folds itself, at a moment the
+    /// test's own press sets. The start is what `APLUSTERMINAL_TEST_DUO_FOLD`
+    /// says.
+    static let foldFlipDelays: [TimeInterval] = (ProcessInfo.processInfo
+        .environment["APLUSTERMINAL_TEST_DUO_FOLD_FLIPS_MS"] ?? "")
+        .split(separator: ",").compactMap { Double($0) }.map { $0 / 1000 }
+
+    @MainActor static let foldFlip = DebugFoldFlip()
+
+    /// The Monitor's fold reading with the flip applied. Everything after the
+    /// reading is the real path.
+    @MainActor static func seamFold(_ fold: DuoFold) -> DuoFold {
+        guard foldFlip.isFlipped else { return fold }
+        let posture: DuoPosture = fold.posture == .laptop ? .flat : .laptop
+        return DuoFold.reading(regions: fabricatedBand(for: posture, in: fold.window).map { [$0] } ?? [],
+                               localOrigin: .zero, window: fold.window, contentTop: fold.contentTop)
+    }
+}
+
+/// Folds and unfolds the Monitor under a UI test (`TestSeed.foldFlipDelays`).
+@MainActor
+@Observable
+final class DebugFoldFlip {
+    private(set) var isFlipped = false
+    @ObservationIgnored private var delays = TestSeed.foldFlipDelays
+    @ObservationIgnored private var isPending = false
+
+    /// A key went down on the recording backend. That is also what a repeat
+    /// of a held key looks like, and one can arrive after a flip and before
+    /// SwiftUI has acted on it. So there are as many flips as the test asked
+    /// for, however many downs arrive.
+    func keyWentDown() {
+        guard !isPending, !delays.isEmpty else { return }
+        let delay = delays.removeFirst()
+        isPending = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            isFlipped.toggle()
+            isPending = false
+        }
+    }
 }
 
 /// The input every `DebugRecordingBackend` of this launch was asked to send,
@@ -164,6 +210,7 @@ final class DebugRecordingBackend: RemoteDesktopBackend {
 
     func key(_ keysym: RemoteKeysym, down: Bool) {
         log.append("K\(down ? "+" : "-")\(String(keysym.rawValue, radix: 16))")
+        if down { TestSeed.foldFlip.keyWentDown() }
     }
 
     func pointer(x: Int, y: Int, buttons: RemotePointerButtons) {
@@ -185,6 +232,9 @@ struct MonitorInputProbe: View {
     /// Which key view has the keys: `none`, `hardwareKeys` or
     /// `systemKeyboard`.
     var focus: MonitorKeyFocus
+    /// The laptop pose's arrangement: `under` or `beside`; nil is `none`, the
+    /// Standard layout.
+    var arrangement: RemoteDeckLayout.Arrangement?
     /// How often the pill went from resting to fully visible. It rests again
     /// after three seconds, so a test that asks "did this wake it?" by the
     /// pill's state alone is a race.
@@ -198,16 +248,21 @@ struct MonitorInputProbe: View {
             .accessibilityElement()
             .accessibilityIdentifier("monitor.inputLog")
             .accessibilityLabel("Monitor input log")
-            .accessibilityValue(Self.value(pillResting: pillResting, wakes: wakes, focus: focus,
+            .accessibilityValue(Self.value(pillResting: pillResting, wakes: wakes, focus: focus, arrangement: arrangement,
                                            connections: log.connections, words: log.words))
             .onChange(of: pillResting) { _, resting in
                 if !resting { wakes += 1 }
             }
     }
 
-    static func value(pillResting: Bool, wakes: Int, focus: MonitorKeyFocus, connections: Int,
-                      words: [String]) -> String {
-        "pill=\(pillResting ? "resting" : "visible") wakes=\(wakes) focus=\(focus) connections=\(connections) | "
+    static func value(pillResting: Bool, wakes: Int, focus: MonitorKeyFocus,
+                      arrangement: RemoteDeckLayout.Arrangement? = nil, connections: Int, words: [String]) -> String {
+        let pose = switch arrangement {
+        case nil: "none"
+        case .trackpadUnder: "under"
+        case .trackpadBeside: "beside"
+        }
+        return "pill=\(pillResting ? "resting" : "visible") wakes=\(wakes) focus=\(focus) pose=\(pose) connections=\(connections) | "
             + words.joined(separator: " ")
     }
 }

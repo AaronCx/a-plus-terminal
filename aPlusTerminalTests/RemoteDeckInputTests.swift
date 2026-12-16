@@ -1045,17 +1045,19 @@ final class DeckBench {
 
     /// An unfold: the fold's handler lets go of what fingers hold and says
     /// whether anything still shows the sticky modifiers (the key bar does
-    /// when the keyboard comes back), and the deck leaves its window.
+    /// when the keyboard comes back), by the screen's own rule, and the deck
+    /// leaves its window.
     func unfold(keyboardComesBack: Bool = false) {
         session.releaseTouchInput()
-        session.modifiersAreShown = keyboardComesBack
+        session.modifiersAreShown = MonitorKeyFocus.showsModifiers(keyboardComesBack ? .systemKeyboard : .hardwareKeys,
+                                                                   laptopPose: false, monitorInFront: true)
         input.letGo()
     }
 
     /// Into the pose again: the deck shows the sticky modifiers.
     func fold() {
         session.releaseTouchInput()
-        session.modifiersAreShown = true
+        session.modifiersAreShown = MonitorKeyFocus.showsModifiers(.hardwareKeys, laptopPose: true, monitorInFront: true)
         sync()
     }
 

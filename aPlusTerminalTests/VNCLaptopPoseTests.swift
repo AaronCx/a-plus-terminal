@@ -4,8 +4,8 @@ import XCTest
 
 /// The Monitor's laptop pose (`VNCLaptopPose`): the remote screen above the
 /// fold, nothing on the band, the drawn keyboard and the trackpad below it,
-/// from the terminal's split, the setting and the window's insets. These take
-/// over from `VNCMonitorLaptopLayoutTests`, which go with the old deck.
+/// from the terminal's split, the setting and the window's insets. They took
+/// over the three tests of the layout that went with the trackpad-only deck.
 /// Group M.
 final class VNCLaptopPoseTests: XCTestCase {
     private let window = CGRect(x: 0, y: 0, width: 669, height: 951)
