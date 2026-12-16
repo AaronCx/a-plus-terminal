@@ -394,6 +394,49 @@ final class RemoteDeckInputTests: XCTestCase {
         XCTAssertEqual(mac.state(.command), .off)
         XCTAssertTrue(mac.session.lockModifier(.command))
         XCTAssertEqual(mac.take(), "Super_L↓")
+
+        // Locked already, and text on its way: there is nothing to do, and
+        // the answer is that it is locked.
+        mac.session.typeText(String(repeating: "x", count: 300))
+        _ = mac.take()
+        XCTAssertGreaterThan(mac.session.pendingTextCount, 0)
+        XCTAssertTrue(mac.session.lockModifier(.command), "it is locked")
+        XCTAssertEqual(mac.take(), "", "and nothing was sent for it")
+        mac.run(2)
+        XCTAssertEqual(mac.state(.command), .locked)
+    }
+
+    /// I15, typing while text is still being typed (review finding,
+    /// 2026-12-16). A tap that turns a locked modifier off then waits behind
+    /// the text, so until the text is typed the session still shows the
+    /// modifier on. A key pressed after that tap is typing all the same: it
+    /// reaches the host without the modifier, and a ⌘ or ⌥ brushed 0.1
+    /// seconds later is a miss. With fn going off, 5 is a 5 and not F5, and
+    /// what follows is q and not ⌘Q; with ⌘ going off, a is an a.
+    func testI15AKeyTypedBehindTextIsTypingWhateverTheModifiersSay() {
+        let cases = [(on: "fn", modifier: RemoteModifier.function, key: "5", brushed: "leftCommand"),
+                     (on: "leftCommand", modifier: .command, key: "a", brushed: "leftOption")]
+        for (on, modifier, key, brushed) in cases {
+            let deck = bench()
+            XCTAssertTrue(deck.session.lockModifier(modifier))
+            deck.run(1)
+            XCTAssertEqual(deck.session.typeText(String(repeating: "x", count: 400)), .typed)
+            deck.tap(on)
+            XCTAssertEqual(deck.state(modifier), .locked, "the tap waits behind the text")
+            _ = deck.take()
+            deck.wait(0.1)
+            deck.tap(key)
+            deck.wait(0.1)
+            deck.tap(brushed)
+            deck.wait(0.1)
+            deck.tap("q")
+            XCTAssertGreaterThan(deck.session.pendingTextCount, 0, "the text was still being typed")
+            deck.run(3)
+            XCTAssertEqual(deck.session.pendingTextCount, 0)
+            let line = deck.take()
+            XCTAssertTrue(line.hasSuffix("\(key)↓ \(key)↑ q↓ q↑"), "\(on) off, \(key), \(brushed) brushed, q: \(line.suffix(80))")
+            XCTAssertEqual(deck.session.modifierStates, [:], "nothing was armed")
+        }
     }
 
     /// I16. fn held: the layer, its legends and the top row at once; what
@@ -647,6 +690,13 @@ final class RemoteDeckInputTests: XCTestCase {
         XCTAssertTrue(deck.session.pointerMovedByTrackpad)
         deck.fold()
         XCTAssertFalse(deck.session.pointerMovedByTrackpad, "any change of the screen's shape ends it")
+
+        // "Back to Sessions" in the pose: the session goes on without a
+        // screen, and the next screen may open flat, with no fold to report.
+        deck.session.sendPointer(.move, at: CGPoint(x: 29, y: 29), from: .deckTrackpad)
+        XCTAssertTrue(deck.session.pointerMovedByTrackpad)
+        deck.session.releaseAllInput()
+        XCTAssertFalse(deck.session.pointerMovedByTrackpad, "leaving the screen ends it")
     }
 
     // MARK: Random hands
