@@ -6,8 +6,8 @@ it came from. If a fact is not here, the code may not rely on it.
 
 | File | Covers | State |
 |---|---|---|
-| `rfb.md` | RFB, the protocol VNC uses | Written for the first version of PlusRFB. Section 1: key events, with the value of every key and character `RemoteCore` sends, what the RFC asks of a client, and what one real server was seen to do. Sections 2 to 20: framing, the handshake and its logins, pixel formats, every message, the encodings and extensions the client lists, what is known about Apple hosts, our own observations, the client's limits and our own test vectors. What still needs our own observation of a Mac or of a Windows host is listed in it, and nothing there is described as known. |
-| `ard.md` | Apple Screen Sharing | Not written. Waits for a decision on sources (see `CLAUDE.md` at the root of the package). |
+| `rfb.md` | RFB, the protocol VNC uses | Written for the first version of PlusRFB. Section 1: key events, with the value of every key and character `RemoteCore` sends, what the RFC asks of a client, and what one real server was seen to do. Sections 2 to 20: framing, the handshake and its logins, pixel formats, every message, the encodings and extensions the client lists, the zlib picture that PlusARD lists, what is known about Apple hosts, our own observations, the client's limits and our own test vectors. What still needs our own observation of a Mac or of a Windows host is listed in it, and nothing there is described as known. |
+| `ard.md` | Apple Screen Sharing | Written before PlusARD, for all five of its stages, from the one write-up that `CLAUDE.md` names, the published SRP standards it allows, Apple's SDK headers and our own observations. Sections 3 to 9: the login and the encrypted session; section 5.12 sets the login beside the SRP standard. Sections 10 to 17: Standard mode, input, clipboard and displays. Section 18: a display of our own size. Sections 19 to 28: High Performance and sound. Sections 29 to 34: errors, limits, our own checks and test vectors. Section 33 has what we have seen on real Macs: the greeting and the list of logins on two, and on one of them whole logins of types 30 and 33, twenty encrypted sessions of our own, among them three that were sent a moving picture and nine that started as our client is to start, whose pictures were decoded in memory, and one whole Standard session of Apple's own viewer, read in the clear by a relay of ours. Every other fact says how sure its source is. Sections 35 to 37 list what is open: the questions with the experiments that settle them, the standards that still have to be read, and what the owner has to decide. None of the questions stops the first stage any more; section 35.2 has a table of what the second one still waits for. High Performance cannot be written yet. |
 
 ## How to write a fact
 
@@ -24,7 +24,14 @@ it came from. If a fact is not here, the code may not rely on it.
    - `[Apple developer documentation, <page title>]`
    - `[Apple SDK header, <name>]`: a header or an interface file of Apple's
      SDK. Give the lines and the SDK's version where a line matters.
-   - `[write-up, section <n>]` (only once that source is allowed)
+   - `[write-up, section <n>]`: the reverse-engineered write-up that
+     `CLAUDE.md` names. Only `ard.md` cites it. A part of it that has no
+     number is cited by its title. A word in round brackets in front of the
+     note says how the write-up's authors know: (seen), (read), (done),
+     (stated) or (gap). `ard.md`, section 1.2, has their meaning.
+   - `[RFC <number>, section <n>]`: a published standard that `CLAUDE.md`
+     allows, in the form of `[RFC 6143, section 7.5.4]` above. An appendix
+     is cited as `[RFC 5054, appendix A]`.
 
    What we saw or computed ourselves:
    - `[own capture, <date>, <kind of host and its version>]`: what a real
@@ -62,7 +69,9 @@ it came from. If a fact is not here, the code may not rely on it.
      every one of them in one place.
 
    A note may also point at another section of the same file
-   (`[section 4.1]`), or at a file of this package with its lines, where the
+   (`[section 4.1]`), at a section of the other notes file of this folder
+   (`[rfb.md, section 7.2]`, `[ard.md, section 7.1]`), which gives the fact's
+   own source there, or at a file of this package with its lines, where the
    fact is that our own interface says so.
 3. If a fact came from our own observation, say what was observed and how to
    observe it again. Never name a host, an address, an account or a password.
