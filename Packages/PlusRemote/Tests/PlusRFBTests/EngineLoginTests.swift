@@ -1,5 +1,6 @@
 import Foundation
 import RemoteCore
+import Synchronization
 import XCTest
 @testable import PlusRFB
 
@@ -29,6 +30,33 @@ final class EngineLoginTests: XCTestCase {
             run.backend?.disconnect()
             XCTAssertTrue(run.waitForEnd(), "\(chunking)")
         }
+    }
+
+    @MainActor
+    func testTheTimeOfTheArithmeticIsNotTheHosts() {
+        // A handshake limit of 1 second, and a login whose first draw takes
+        // 2: a slow phone at a large key. The arithmetic does not count
+        // against the limit (rfb.md 19, row 34), so the connection is made.
+        var options = ServerBytes.loginOptions()
+        options.limits.handshakeSeconds = 1
+        let inner = options.random
+        let first = FirstCall()
+        options.random = { buffer in
+            if first.isFirst() { Thread.sleep(forTimeInterval: 2) }
+            return inner(buffer)
+        }
+        let run = EngineRun([.send(macOpening + ServerBytes.loginFields),
+                             .expect(ServerBytes.version38 + [30] + ServerBytes.loginReply),
+                             .send(ServerBytes.accepted + ServerBytes.serverInit(width: 4, height: 4)
+                                 + ServerBytes.wholeUpdate(1, width: 4, height: 4))],
+                            options: options, answer: .give(ann)).connected()
+        XCTAssertTrue(run.wait { run.sink.endCount >= 1 || run.delegate.hasEnded })
+        XCTAssertNil(run.stream.mismatch)
+        XCTAssertEqual(run.delegate.events, [
+            .state(.connecting), .request(.usernameAndPassword), .size(width: 4, height: 4), .state(.connected),
+        ])
+        run.backend?.disconnect()
+        XCTAssertTrue(run.waitForEnd())
     }
 
     @MainActor
@@ -87,6 +115,18 @@ final class EngineLoginTests: XCTestCase {
             // public value of 16 bytes, and none of it the marks in clear.
             XCTAssertEqual(run.stream.written.count, 12 + 1 + 128 + 16, "\(chunking)")
             XCTAssertNil(String(bytes: run.stream.written, encoding: .isoLatin1)?.range(of: "marked"), "\(chunking)")
+        }
+    }
+}
+
+/// True the first time it is asked, from any thread, and never again.
+private final class FirstCall: Sendable {
+    private let asked = Mutex(false)
+
+    func isFirst() -> Bool {
+        asked.withLock { asked in
+            defer { asked = true }
+            return !asked
         }
     }
 }
