@@ -195,8 +195,14 @@ final class VNCMonitorSession: Identifiable, Hashable {
     private func applyBridgeSample(_ sample: VNCCursorBridge.Sample) {
         guard state == .connected, framebufferSize.width > 0,
               Date() >= inputPriorityUntil else { return }
+        bridgeIsPointerSource = true
         cursorPosition = VNCCursorBridge.framebufferPoint(for: sample, framebuffer: framebufferSize)
     }
+    /// The cursor bridge has placed the pointer on this connection: from
+    /// then on it is the pointer's source, and a backend's reports are not
+    /// used. A bridge that never reports (another computer, where its
+    /// script cannot run; SSH down) leaves the backend's reports in place.
+    @ObservationIgnored private var bridgeIsPointerSource = false
     /// Draws the remote screen: fed straight from the SDK's threads by every
     /// connection this session opens, presented by the Monitor's canvas with
     /// Metal. One for the session's whole life, so a reconnect keeps showing
@@ -816,6 +822,19 @@ final class VNCMonitorSession: Identifiable, Hashable {
         framebufferRenderer.releaseResources()
     }
 
+    private func forgetDisplays() {
+        displays = []
+        currentDisplay = nil
+        canChooseDisplay = false
+    }
+
+    /// Whether the pill offers the displays, from the report and the
+    /// backend's capabilities now: a backend may grant `.displayChoice`
+    /// after its report, so this is read again at `.connected` too.
+    private func updateDisplayChoice() {
+        canChooseDisplay = displays.count >= 2 && connection?.capabilities.contains(.displayChoice) == true
+    }
+
     /// The end card's "Try VNC without encryption": one connection to this
     /// Mac in plain VNC, which the person chose, and nothing saved. Only
     /// after a failure whose backend offered it.
@@ -876,9 +895,8 @@ final class VNCMonitorSession: Identifiable, Hashable {
         forgetInput()
         mode = nil
         modeNotice = nil
-        displays = []
-        currentDisplay = nil
-        canChooseDisplay = false
+        forgetDisplays()
+        bridgeIsPointerSource = false
         failureOffersUnencryptedRetry = false
         fresh.delegate = self
         state = newState
@@ -920,12 +938,23 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
         guard backend === self.connection else { return }
         switch wireState {
         case .connecting:
+            // A backend that starts another session inside the same
+            // connection (PlusARD's basic session after Standard) reports
+            // .connecting with no .disconnected first: the new session has
+            // nothing down on the host and its own displays, as a new
+            // connection would.
+            if state == .connected {
+                forgetInput()
+                forgetDisplays()
+                bridgeIsPointerSource = false
+            }
             if state != .authenticating && state != .reconnecting {
                 state = .connecting
             }
         case .connected:
             reconnectAttempted = false
             state = .connected
+            updateDisplayChoice()
         case .disconnecting:
             break
         case .disconnected(let error):
@@ -959,10 +988,11 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
         cursorHotspot = hotspot
     }
 
-    /// Without a cursor bridge only: the bridge measures the host's real
-    /// pointer, and a backend's report is a reading of what it was sent.
+    /// Until the cursor bridge reports on this connection: the bridge
+    /// measures the host's real pointer, and a backend's report is a reading
+    /// of what it was sent.
     func backend(_ backend: any RemoteDesktopBackend, didMovePointerTo position: CGPoint) {
-        guard backend === self.connection, cursorBridge == nil else { return }
+        guard backend === self.connection, !bridgeIsPointerSource else { return }
         cursorPosition = position
     }
 
@@ -982,7 +1012,7 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
         guard backend === self.connection else { return }
         self.displays = displays
         currentDisplay = current
-        canChooseDisplay = displays.count >= 2 && backend.capabilities.contains(.displayChoice)
+        updateDisplayChoice()
     }
 
     private func handleDisconnect(_ error: RemoteBackendError?) {

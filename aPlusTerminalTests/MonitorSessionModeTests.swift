@@ -98,8 +98,14 @@ final class MonitorSessionModeTests: XCTestCase {
         session.backend(backend, didUpdateDisplays: [main], current: nil)
         XCTAssertFalse(session.canChooseDisplay, "one display")
 
+        // As PlusARD does it: the displays first, the grant after, then
+        // .connected again.
+        backend.capabilities = []
         session.backend(backend, didUpdateDisplays: [main, side], current: 5)
-        XCTAssertTrue(session.canChooseDisplay)
+        XCTAssertFalse(session.canChooseDisplay)
+        backend.capabilities = [.displayChoice]
+        backend.delegate?.backend(backend, didChangeState: .connected)
+        XCTAssertTrue(session.canChooseDisplay, "read again at .connected")
         XCTAssertEqual(session.currentDisplay, 5)
         session.chooseDisplay(nil)
         session.chooseDisplay(9)
@@ -189,16 +195,53 @@ final class MonitorSessionModeTests: XCTestCase {
 
     // MARK: The pointer's place
 
-    func testTheCursorBridgeOutranksTheBackendsPointerReports() {
+    func testTheCursorBridgeOutranksTheBackendsPointerReportsOnceItReports() async throws {
         let session = session()
         let backend = latest
         backend.delegate?.backend(backend, didChangeState: .connected)
+        backend.delegate?.backend(backend, didChangeFramebufferSize: CGSize(width: 1000, height: 500))
         session.backend(backend, didMovePointerTo: CGPoint(x: 10, y: 20))
         XCTAssertEqual(session.cursorPosition, CGPoint(x: 10, y: 20), "without a bridge, the backend's")
 
-        session.cursorBridge = VNCCursorBridge { AsyncThrowingStream { $0.finish() } }
+        // A bridge that never reports (another computer) changes nothing.
+        session.cursorBridge = VNCCursorBridge { AsyncThrowingStream { _ in } }
         session.backend(backend, didMovePointerTo: CGPoint(x: 30, y: 40))
-        XCTAssertEqual(session.cursorPosition, CGPoint(x: 10, y: 20), "the bridge is the source")
+        XCTAssertEqual(session.cursorPosition, CGPoint(x: 30, y: 40))
+
+        // Once it reports, it is the source.
+        var feed: AsyncThrowingStream<String, Error>.Continuation!
+        let stream = AsyncThrowingStream<String, Error> { feed = $0 }
+        session.cursorBridge = VNCCursorBridge { stream }
+        feed.yield("250,125,500,250")
+        for _ in 0..<50 where session.cursorPosition != CGPoint(x: 500, y: 250) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(session.cursorPosition, CGPoint(x: 500, y: 250), "the bridge's sample")
+        session.backend(backend, didMovePointerTo: CGPoint(x: 60, y: 70))
+        XCTAssertEqual(session.cursorPosition, CGPoint(x: 500, y: 250), "the bridge is the source")
+        session.close()
+    }
+
+    func testASessionRestartedInsideTheConnectionForgetsWhatWasDownAndTheDisplays() {
+        let session = session()
+        let backend = latest
+        backend.capabilities = [.displayChoice]
+        backend.delegate?.backend(backend, didChangeState: .connected)
+        session.backend(backend, didUpdateDisplays: [
+            RemoteDisplay(id: 1, isMain: true, pixelSize: RemotePixelSize(width: 10, height: 10)),
+            RemoteDisplay(id: 2, isMain: false, pixelSize: RemotePixelSize(width: 10, height: 10)),
+        ], current: nil)
+        XCTAssertTrue(session.canChooseDisplay)
+        session.setControlEnabled(true)
+        XCTAssertTrue(session.lockModifier(.shift))
+        XCTAssertEqual(session.modifierStates[.shift], .locked)
+
+        // PlusARD's basic session after Standard: no .disconnected between.
+        backend.delegate?.backend(backend, didChangeState: .connecting)
+        XCTAssertEqual(session.state, .connecting)
+        XCTAssertFalse(session.canChooseDisplay)
+        XCTAssertTrue(session.displays.isEmpty)
+        XCTAssertNil(session.modifierStates[.shift], "nothing is down in the new session")
         session.close()
     }
 }
