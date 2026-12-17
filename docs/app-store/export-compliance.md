@@ -95,6 +95,36 @@ own VNC client, PlusRFB):
 is a standard, published algorithm that the operating system does not offer,
 so it belongs to the same row of Apple's table as what is there already.
 
+**What pull request 6c of step 6 adds** (stage A1 of our own Apple Screen
+Sharing client, PlusARD, `Packages/PlusRemote/Sources/PlusARD`): Apple's
+login of type 33 and Apple's encrypted session. Every cipher and digest is
+the operating system's; our own code is the big-number arithmetic.
+
+| Function | Algorithm | Whose code | Used for |
+|---|---|---|---|
+| sign-in without sending the password, and proof of both sides | SRP (RFC 5054's 4,096-bit group, generator 5) with SHA-512 | the modular arithmetic is ours (`BigUInt` and `MontgomeryModulus` in `Sources/PlusRFB/Handshake/`); the digests CommonCrypto | logging in to the user's own Mac with the account the user enters |
+| stretching the password | PBKDF2 with HMAC-SHA-512 | CommonCrypto (`CCKeyDerivationPBKDF`) | the same |
+| hiding the account name | RSA encryption with PKCS #1 version 1.5 padding | Security (`SecKeyCreateEncryptedData`) | the same |
+| unwrapping the session key | AES-128 in ECB mode | CommonCrypto (`CCCrypt`) | starting the encrypted session |
+| confidentiality of the session | AES-128 in CBC mode | CommonCrypto (`CCCryptorCreate`, `CCCryptorUpdate`) | the screen, keys and pointer between the phone and the user's Mac |
+| integrity of the session | SHA-1 over a counter and each record | CommonCrypto | the same |
+| random numbers | the system's generator | CommonCrypto (`CCRandomGenerateBytes`) | the secret of the key agreement, the filler of the records |
+
+- **What is new with it:** the app encrypts user data itself. Until now
+  every VNC session of the Monitor was in the clear and only SSH was
+  encrypted. The algorithms are standard and published; the protocol that
+  puts them together is Apple's own Screen Sharing protocol, which Apple
+  does not publish.
+- **Where it ships:** nowhere yet. No app target links PlusARD; the package
+  builds it and its tests run in CI. A later pull request (6e) links it into
+  the beta target, and that one waits for Aaron's answer on this document,
+  because the beta target shares the Info.plist that declares
+  `ITSAppUsesNonExemptEncryption` `NO`.
+
+**What this changes:** the answers above are left as they are; whether a
+session the app encrypts itself, in a protocol of Apple's, changes any of
+them is Aaron's to decide before PlusARD ships in any build.
+
 ## Note: open-source basis (optional, not required)
 
 a+Terminal's source is published under the MIT License at
