@@ -18,11 +18,11 @@ lists exactly the versions Apple has approved.
 `scripts/ship-testflight.sh <build>` runs from `develop`: version-bump PR →
 CI → merge → signed archive → metadata gate → upload → poll to VALID.
 
-## App Store candidates
-
 `--duo` cuts a test build with the iPhone Duo laptop mode compiled in and agent
 notifications compiled out, as a 1.0.5 candidate will have them. It is never a
 candidate: meshyy and the beta-only switches are in it.
+
+## App Store candidates
 
 App Store candidates are cut with `scripts/ship-testflight.sh <build> --app-store`.
 It archives the `aPlusTerminalAppStore` scheme, which is built without the
@@ -40,7 +40,8 @@ after his review means a new candidate. Archives are kept in
 The iPhone Duo build needs the iOS 27.1 SDK and laptop mode compiled in
 (`DUO_SDK_CONDITION=DUO_SDK`; see `CLAUDE.md`). This Mac has had Xcode 27.2
 since 2026-12-10, so local builds can compile the fold APIs, but
-`ship-testflight.sh` doesn't pass the condition and candidates still come
+`ship-testflight.sh` passes the condition only with `--duo`, for a test build,
+and candidates still come
 from CI: `.github/workflows/duo-archive.yml` archives the candidate unsigned
 on GitHub's `xcode-27` image, pinned to the Xcode 27.1 release (27A9275),
 with `DUO_SDK_CONDITION=DUO_SDK`. That runs when a
