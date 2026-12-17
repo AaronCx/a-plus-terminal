@@ -183,8 +183,8 @@ final class PlusRFBBackendTests: XCTestCase {
             XCTAssertTrue(run.waitForEnd(), "\(chunking)")
             XCTAssertEqual(run.delegate.end, .some(nil), "\(chunking)")
         }
-        // What is kept meanwhile is bounded: once a piece's worth waits, no
-        // more is asked for.
+        // What is kept meanwhile is bounded: only what is left of a piece's
+        // worth is asked for, and then nothing.
         var options = RFBOptions.standard
         options.limits.receiveChunk = 64
         let flood = EngineRun([.send(ServerBytes.passwordHandshake(width: 4, height: 4)),
@@ -196,10 +196,44 @@ final class PlusRFBBackendTests: XCTestCase {
         flood.turn(seconds: 0.02)
         flood.settleLink()
         XCTAssertFalse(flood.stream.hasOutstandingReceive)
-        XCTAssertLessThanOrEqual(flood.backend?.link?.bytesHeld.now ?? 0, 64 + 40 + 40)
+        XCTAssertLessThanOrEqual(flood.backend?.link?.bytesHeld.now ?? 0, 64)
         XCTAssertFalse(flood.delegate.hasEnded)
         flood.backend?.disconnect()
         XCTAssertTrue(flood.waitForEnd())
+    }
+
+    @MainActor
+    func testWhatWaitsForTheAnswerStaysInsideTheBoundOfItems() throws {
+        // A host that does not wait sends two whole pieces of the densest
+        // bytes there are, updates of no rectangle, while the owner is
+        // asked. All that was kept is framed at once when the answer comes,
+        // so no more than one piece may be kept: the inbox stays inside
+        // docs/protocol/rfb.md 19, row 25.
+        let piece = RFBLimits.standard.receiveChunk
+        let handshake = ServerBytes.passwordHandshake(width: 4, height: 4)
+        let updates = (12 + 2 + 2 * piece - handshake.count) / 4
+        let sink = RecordingSink(keepsPictures: false)
+        let gate = sink.holdEnd(1)
+        let run = EngineRun([.send(handshake + [UInt8](repeating: 0, count: 4 * updates)), .quiet],
+                            chunking: .pieces([12, 2, piece, piece]), answer: .later, sink: sink).connected()
+        XCTAssertTrue(run.wait { run.delegate.openRequest != nil })
+        let link = try XCTUnwrap(run.backend?.link)
+        XCTAssertTrue(run.wait { run.settleLink(); return !run.stream.hasOutstandingReceive && link.bytesHeld.now >= piece })
+        run.turn(seconds: 0.05)
+        run.settleLink()
+        XCTAssertFalse(run.stream.hasOutstandingReceive, "it asks for more than a piece")
+        // The challenge's 16 bytes are held with the piece they came in.
+        XCTAssertLessThanOrEqual(link.bytesHeld.now, piece + 16, "more than a piece is kept while the owner is asked")
+        run.delegate.complete(with: .password("plusrfb"))
+        XCTAssertTrue(gate.waitUntilHeld())
+        XCTAssertTrue(run.wait { run.ofLink { $0.hasStoppedReading } == true })
+        run.settleLink()
+        XCTAssertGreaterThan(link.mostItemsWaiting, 100_000, "the kept piece was framed at once")
+        XCTAssertLessThanOrEqual(link.mostItemsWaiting, 163_841)
+        gate.open()
+        XCTAssertTrue(run.wait(seconds: 60) { sink.endCount == updates })
+        run.backend?.disconnect()
+        XCTAssertTrue(run.waitForEnd(seconds: 60))
     }
 
     @MainActor

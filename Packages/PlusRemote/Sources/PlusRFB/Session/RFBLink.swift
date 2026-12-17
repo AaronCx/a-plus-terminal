@@ -269,13 +269,17 @@ actor RFBLink {
     /// for the decoder. This is the only place that asks.
     private func readOn() {
         guard !isAwaitingBytes else { return }
+        var room = max(1, limits.receiveChunk)
         switch phase {
         case .handshake:
-            // While the owner is asked a piece is always asked for, so that
-            // a host that closes meanwhile is noticed and ends the wait
-            // (rfb.md 3.12), unless a host that did not wait has sent so
-            // much that a piece's worth is kept unread already.
-            guard unread.reduce(0, { $0 + $1.count }) < max(1, limits.receiveChunk) else { return }
+            // While the owner is asked more is always asked for, so that a
+            // host that closes meanwhile is noticed and ends the wait
+            // (rfb.md 3.12). A host that does not wait can have a piece's
+            // worth kept unread and no more: all of it is framed at once
+            // when the answer is in, and the bound of rfb.md 19, row 25,
+            // counts on one piece at a time.
+            room -= unread.reduce(0) { $0 + $1.count }
+            guard room > 0 else { return }
         case .running:
             guard !isReadingStopped else { return }
             if ledger.retained >= limits.inboxHighWater || inbox.count >= limits.inboxItemHighWater {
@@ -291,7 +295,7 @@ actor RFBLink {
             return
         }
         isAwaitingBytes = true
-        stream?.receive(maximumLength: max(1, limits.receiveChunk))
+        stream?.receive(maximumLength: room)
     }
 
     /// The decoder has taken items, and bytes may have been let go.
