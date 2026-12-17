@@ -20,7 +20,9 @@ final class EngineLoginTests: XCTestCase {
                                  .send(ServerBytes.accepted + ServerBytes.serverInit(width: 4, height: 4)
                                      + ServerBytes.wholeUpdate(1, width: 4, height: 4))],
                                 chunking: chunking, options: ServerBytes.loginOptions(), answer: .give(ann)).connected()
-            XCTAssertTrue(run.wait { run.sink.endCount >= 1 }, "\(chunking)")
+            // The picture and the owner's events travel apart: on a slow
+            // machine the picture can be there first.
+            XCTAssertTrue(run.wait { run.sink.endCount >= 1 && run.delegate.states.contains(.connected) }, "\(chunking)")
             XCTAssertNil(run.stream.mismatch, "\(chunking)")
             XCTAssertEqual(run.delegate.events, [
                 .state(.connecting), .request(.usernameAndPassword), .size(width: 4, height: 4), .state(.connected),
@@ -50,7 +52,9 @@ final class EngineLoginTests: XCTestCase {
                              .send(ServerBytes.accepted + ServerBytes.serverInit(width: 4, height: 4)
                                  + ServerBytes.wholeUpdate(1, width: 4, height: 4))],
                             options: options, answer: .give(ann)).connected()
-        XCTAssertTrue(run.wait { run.sink.endCount >= 1 || run.delegate.hasEnded })
+        XCTAssertTrue(run.wait {
+            (run.sink.endCount >= 1 && run.delegate.states.contains(.connected)) || run.delegate.hasEnded
+        })
         XCTAssertNil(run.stream.mismatch)
         XCTAssertEqual(run.delegate.events, [
             .state(.connecting), .request(.usernameAndPassword), .size(width: 4, height: 4), .state(.connected),
