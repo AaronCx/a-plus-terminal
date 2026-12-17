@@ -60,6 +60,35 @@ final class EngineLoginTests: XCTestCase {
     }
 
     @MainActor
+    func testAHostThatClosesWhileTheLoginIsComputedHasNotRefusedIt() {
+        // The host closes while the client draws its private value, so its
+        // end waits on the link's queue before the login is sent. The host
+        // never saw the login: the connection closed while the password was
+        // under way (rfb.md 3.12), which is not a refused password, and
+        // nothing of the login is written.
+        for chunking in EngineRun.fourWays {
+            var options = ServerBytes.loginOptions()
+            let inner = options.random
+            let first = FirstCall()
+            let slot = StreamSlot()
+            options.random = { buffer in
+                if first.isFirst() { slot.stream?.release() }
+                return inner(buffer)
+            }
+            let run = EngineRun([.send(macOpening + ServerBytes.loginFields), .held, .end(.closedByPeer)],
+                                chunking: chunking, options: options, answer: .give(ann))
+            slot.fill(run.stream)
+            run.connected()
+            XCTAssertTrue(run.waitForEnd(), "\(chunking)")
+            XCTAssertTrue(run.stream.isPlayedOut, "\(chunking)")
+            XCTAssertEqual(run.delegate.end, .some(RemoteBackendError(
+                .connection, message: "The host closed the connection while waiting for the password.")), "\(chunking)")
+            XCTAssertEqual(run.stream.written, ServerBytes.version38 + [30], "\(chunking)")
+            XCTAssertEqual(run.stream.sendsAfterTheEnd, 0, "\(chunking)")
+        }
+    }
+
+    @MainActor
     func testADisconnectWhileTheLoginIsComputedEndsCleanly() {
         // The owner answers and closes the connection in the same turn. The
         // key is the largest the client takes, so that the arithmetic is
@@ -128,5 +157,16 @@ private final class FirstCall: Sendable {
             defer { asked = true }
             return !asked
         }
+    }
+}
+
+/// The run's stream, for a random source that is made before it.
+private final class StreamSlot: Sendable {
+    private let slot = Mutex<ScriptedStream?>(nil)
+
+    var stream: ScriptedStream? { slot.withLock { $0 } }
+
+    func fill(_ stream: ScriptedStream) {
+        slot.withLock { $0 = stream }
     }
 }

@@ -67,10 +67,11 @@ actor RFBLink {
     /// The request for a credential that is open.
     private var openTicket: Int?
     private var lastTicket = 0
-    /// What arrived while the owner is asked for a credential: the rest of
-    /// the piece the challenge came in, and what came after it. The
-    /// handshake reads it once the answer is in. A host has nothing to send
-    /// then, so this is empty unless the host does not wait.
+    /// What arrived while the owner is asked for a credential, or while the
+    /// account login made from the answer is computed: the rest of the
+    /// piece the challenge came in, and what came after it. The handshake
+    /// reads it once the answer, or the login, is sent. A host has nothing
+    /// to send then, so this is empty unless the host does not wait.
     private var unread: [ChunkSlice] = []
     /// What is left of the handshake's time, in nanoseconds, and since when
     /// it runs.
@@ -251,9 +252,10 @@ actor RFBLink {
     private func take(_ bytes: ChunkSlice) throws(RFBFailure) {
         switch phase {
         case .handshake:
-            if openTicket != nil {
-                // The answer to the host's question is not in yet, and the
-                // handshake reads nothing before it is.
+            if openTicket != nil || machine.isComputingLogin {
+                // The answer to the host's question is not in yet, or the
+                // login made from it has not been sent, and the handshake
+                // reads nothing before it is.
                 if !bytes.isEmpty { unread.append(bytes) }
             } else {
                 try continueHandshake(bytes)
@@ -345,24 +347,22 @@ actor RFBLink {
                 case .send(let message):
                     append(message)
                 case .computeLogin(let job):
-                    guard let sent = try computeLogin(job) else {
+                    guard let reply = try computeLogin(job) else {
                         // The owner closed the connection meanwhile; its
                         // stop is on its way, and this one is the same.
                         return stop()
                     }
-                    for message in sent { append(message) }
+                    // Sent in a turn of its own, behind whatever the stream
+                    // reported while the login was computed: a host that
+                    // closed meanwhile never saw the login and has not
+                    // refused it (rfb.md 3.12).
+                    post { $0.loginComputed(reply) }
+                    return
                 case .askCredential, .finished:
                     throw .internalError
                 }
             }
-            // The time of the arithmetic is not the host's either (rfb.md
-            // 19, row 34).
-            startHandshakeTimer()
-            // What arrived meanwhile, in order: the handshake may end inside
-            // it, and then the rest belongs to the session.
-            let kept = unread
-            unread = []
-            for bytes in kept { try take(bytes) }
+            try resumeHandshake()
         } catch {
             return fail(error)
         }
@@ -370,22 +370,44 @@ actor RFBLink {
         readOn()
     }
 
-    /// The account login, computed here on the link's queue: nothing else
-    /// can arrive on this connection meanwhile, and the owner's stop flag,
-    /// read once for every 4 bits of each power, ends it within
-    /// milliseconds. The messages to send, or nil when the owner closed the
-    /// connection.
-    private func computeLogin(_ job: AppleDHLogin.Job) throws(RFBFailure) -> [[UInt8]]? {
+    /// The account login, computed here on the link's queue. Whatever the
+    /// stream reports meanwhile waits on the queue, and the owner's stop
+    /// flag, read once for every 4 bits of each power, ends it within
+    /// milliseconds. Nil when the owner closed the connection.
+    private func computeLogin(_ job: AppleDHLogin.Job) throws(RFBFailure) -> AppleDHLogin.Reply? {
         let stop = delivery.stop
-        guard let reply = try AppleDHLogin.reply(job, random: options.random, shouldStop: { stop.isSet }) else {
-            return nil
+        return try AppleDHLogin.reply(job, random: options.random, shouldStop: { stop.isSet })
+    }
+
+    /// The computed login, sent unless the connection ended while it was
+    /// computed. It holds nothing secret: the cipher text and our public
+    /// value.
+    private func loginComputed(_ reply: AppleDHLogin.Reply) {
+        guard phase == .handshake, machine.isComputingLogin else { return }
+        do throws(RFBFailure) {
+            for action in try machine.loginComputed(reply) {
+                guard case .send(let message) = action else { throw .internalError }
+                append(message)
+            }
+            try resumeHandshake()
+        } catch {
+            return fail(error)
         }
-        var messages: [[UInt8]] = []
-        for action in try machine.loginComputed(reply) {
-            guard case .send(let message) = action else { throw .internalError }
-            messages.append(message)
-        }
-        return messages
+        write()
+        readOn()
+    }
+
+    /// The handshake goes on after the owner's answer, and after the login
+    /// computed from it.
+    private func resumeHandshake() throws(RFBFailure) {
+        // Neither the time the owner took nor the time of the arithmetic is
+        // the host's (rfb.md 19, row 34).
+        startHandshakeTimer()
+        // What arrived meanwhile, in order: the handshake may end inside it,
+        // and then the rest belongs to the session.
+        let kept = unread
+        unread = []
+        for bytes in kept { try take(bytes) }
     }
 
     private func startHandshakeTimer() {

@@ -936,6 +936,15 @@ observation, 2026-12-12 and 2026-12-13, TigerVNC 1.13.1]
   what is left of it is asked for, and then nothing. All of it is framed at
   once when the answer comes, and row 25 counts on one piece at a time.
   [our choice]
+- It holds while the account login of section 15 is computed as well. The
+  login is sent only after everything the transport reported during the
+  computation has been read, so a server that closed then never received
+  the login and is reported as closed while waiting for the password, not
+  as having refused it. A close reported after the login was sent is
+  reported as a refused password, as after any credential, because a server
+  may close in place of sending its result and the likeliest cause is then
+  the password; a close just before the login arrived cannot be told apart
+  from one just after. [our choice]
 - A reason string longer than 4096 bytes is cut off at 4096 for display; if
   its length field is above 65,536 we stop reading and close. [our choice]
 - The whole handshake has a time limit of our own, because neither

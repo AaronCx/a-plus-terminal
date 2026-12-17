@@ -17,7 +17,10 @@ can change in any commit, and each change is listed here.
   connection as an authentication failure before anything is sent. The
   arithmetic is `BigUInt`'s and runs on the connection's reading queue, where
   `disconnect()` stops it within one window of the exponent; its time does
-  not count against the handshake's 20 seconds. MD5 is CryptoKit's, AES and
+  not count against the handshake's 20 seconds. The login is sent in a turn
+  of its own after the computation, so that a host that closed meanwhile is
+  reported as closed while waiting for the password, not as having refused
+  it, and is sent nothing more. MD5 is CryptoKit's, AES and
   the random bytes are CommonCrypto's. Wiped after use: the name, the
   password, the private value, the secret, the key and the plain block. The
   private value is drawn again while a value it gives begins with a zero
