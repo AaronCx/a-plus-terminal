@@ -154,6 +154,41 @@ tile, and the text of these pictures is made of short runs. None of this has
 been changed or timed apart. A whole frame of such tiles takes 6 to 11 ms at
 5120 by 2880, where a frame of raw tiles takes 73 to 114 ms.
 
+## The account login's arithmetic
+
+The account login of a Mac (`docs/protocol/rfb.md`, section 15) raises two
+numbers to a power modulo the host's prime, and now and then a few more
+(section 15.3, row 7). `Tests/PlusRFBTests/BigUIntTests.swift` times one
+`BigUInt.modPow` with an exponent as long as the modulus, which is what a
+login's private value is, at three sizes: 15 runs each, the median. The
+limits are absolute and are held in an optimised build only: 10 and 40 ms
+at 1,024 and 2,048 bits are the design's, 200 ms at 4,096 bits is ours. A
+debug build prints the figures and holds none of them. An ordinary run
+times one power at 2,048 bits, unoptimised in a debug build, prints it, and
+fails above a second: the package cannot turn the optimiser on for this code
+without an unsafe flag, so this is what a debug build of an app costs.
+
+```sh
+PLUSRFB_BENCH=1 swift test -c release -Xswiftc -enable-testing --filter BigUIntTests
+```
+
+It prints one line beginning `login-row:` for each size. Measured on
+2026-12-16, at the commit that added `BigUInt`, on an Apple M4 Mac mini with
+macOS 27.2.1 and Swift 6.4.2, with another workflow building on the same
+machine (load average 7 to 9):
+
+| Modulus and exponent | Optimised | Not optimised | Limit, optimised |
+|---|---|---|---|
+| 1,024 bits | 0.33 ms | 6.5 ms | 10 ms |
+| 2,048 bits | 2.3 ms | 50 ms | 40 ms |
+| 4,096 bits | 18.9 ms | 385 ms | 200 ms |
+
+So in an optimised build, as every TestFlight and App Store build is, a
+login's arithmetic costs a few milliseconds at the key sizes these figures
+cover; in a debug build about a tenth of a second at 2,048 bits and most of a
+second at the largest key size the client accepts. The time of a whole login
+is in the pull request that added it; neither figure is a phone's.
+
 ## What these figures are not
 
 - Not a device's. An iPhone has other cores, other memory and another
