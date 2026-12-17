@@ -415,7 +415,10 @@ final class PlusRFBBackendTests: XCTestCase {
         let ann = RemoteCredential.usernamePassword(username: "ann", password: "xyz")
         assertEnds([.send(version + [1, 30, 0, 2, 0x02, 0x01])], .connection,
                    "The host sent sign-in values this app refuses (key size 513 bytes).", answer: ann)
-        assertEnds([.send(account)], .authentication, "No password is saved for this host.", answer: nil)
+        // No answer: an owner answers none when it lacks the name or the
+        // password, so the sentence must not say that no password is saved.
+        assertEnds([.send(account)], .authentication,
+                   "This host asks for an account name and a password, and they are not both saved for it.", answer: nil)
         assertEnds([.send(account)], .authentication, "This host asks for an account name as well as a password.",
                    answer: .password("xyz"))
         assertEnds([.send(account)], .authentication,

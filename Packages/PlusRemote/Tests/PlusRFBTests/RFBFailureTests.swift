@@ -64,7 +64,10 @@ final class RFBFailureTests: XCTestCase {
     }
 
     func testCredentialsThatCannotBeUsedAreAuthenticationFailures() {
-        assertFailure(.credentialMissing, .authentication, "No password is saved for this host.")
+        assertFailure(.credentialMissing(.password), .authentication, "No password is saved for this host.")
+        // An owner of an account login may hold a password and no name.
+        assertFailure(.credentialMissing(.usernameAndPassword), .authentication,
+                      "This host asks for an account name and a password, and they are not both saved for it.")
         assertFailure(.credentialWrongKind, .authentication,
                       "This host asks for an account name as well as a password.")
         assertFailure(.credentialUnusable, .authentication,
@@ -135,14 +138,15 @@ final class RFBFailureTests: XCTestCase {
         let all: [RFBFailure] = [
             .transport(.refused), .transport(.unreachable("x")), .transport(.failed("x")), .badPort(0), .notRFB,
             .unsupportedVersion(major: 3, minor: 0), .refused(reason: nil), .noUsableSecurity(offered: []),
-            .credentialMissing, .credentialWrongKind, .credentialUnusable,
-            .loginRejected(reason: nil, tooMany: false), .securityFailed(reason: nil), .loginParameters(keySize: 0),
+            .credentialMissing(.password), .credentialMissing(.usernameAndPassword), .credentialWrongKind,
+            .credentialUnusable, .loginRejected(reason: nil, tooMany: false), .securityFailed(reason: nil), .loginParameters(keySize: 0),
             .closedDuringHandshake(.version), .handshakeTimeout(.serverInit), .framebufferSize(width: 0, height: 0),
             .outOfMemory(width: 1, height: 1), .protocolError(""), .closedMidMessage, .notReading, .internalError,
         ]
         let authentication = all.filter { $0.category == .authentication }
         XCTAssertEqual(authentication, [
-            .credentialMissing, .credentialWrongKind, .credentialUnusable, .loginRejected(reason: nil, tooMany: false),
+            .credentialMissing(.password), .credentialMissing(.usernameAndPassword), .credentialWrongKind,
+            .credentialUnusable, .loginRejected(reason: nil, tooMany: false),
         ])
         for failure in all {
             let message = failure.message(host: host, port: port)

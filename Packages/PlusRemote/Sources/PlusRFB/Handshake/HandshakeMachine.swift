@@ -304,7 +304,7 @@ struct HandshakeMachine {
         if case .failed(let failure) = state { throw failure }
         switch state {
         case .awaitPassword(let challenge):
-            guard let credential else { throw fail(.credentialMissing) }
+            guard let credential else { throw fail(.credentialMissing(.password)) }
             // A name that came with the password is not used: type 2 has
             // none.
             guard let response = VNCPasswordResponse.make(password: credential.password, challenge: challenge) else {
@@ -317,7 +317,7 @@ struct HandshakeMachine {
             // Checked before anything is sent: no answer, a password with
             // no name, or a name or a password the block cannot carry
             // (rfb.md 15.3, row 8).
-            guard let credential else { throw fail(.credentialMissing) }
+            guard let credential else { throw fail(.credentialMissing(.usernameAndPassword)) }
             guard case .namePassword(let name, let password) = credential else { throw fail(.credentialWrongKind) }
             do {
                 try AppleDHLogin.checkCredential(name: name, password: password, limit: limits.loginCredentialBytes)

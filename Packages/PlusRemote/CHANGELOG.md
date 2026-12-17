@@ -14,7 +14,11 @@ can change in any commit, and each change is listed here.
   host's value, and only then asks the delegate for a name and a password
   (`usernameAndPassword`); a password alone, no answer, or a name or a
   password of more than 63 UTF-8 bytes or with a zero byte in it ends the
-  connection as an authentication failure before anything is sent. The
+  connection as an authentication failure before anything is sent. With no
+  answer the sentence is "This host asks for an account name and a
+  password, and they are not both saved for it.", which holds also for an
+  owner that has a password and no name; for the VNC password it stays "No
+  password is saved for this host." The
   arithmetic is `BigUInt`'s and runs on the connection's reading queue, where
   `disconnect()` stops it within one window of the exponent; its time does
   not count against the handshake's 20 seconds. The login is sent in a turn
