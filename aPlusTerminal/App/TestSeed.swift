@@ -50,8 +50,15 @@ enum TestSeed {
     static func applyVNCIfRequested(servers: ServerStore, passwords: PasswordStore, vncManager: VNCMonitorManager,
                                     settings: AppSettings) {
         let env = ProcessInfo.processInfo.environment
-        guard let json = env["APLUSTERMINAL_TEST_VNC_SERVER"],
-              let seed = try? JSONDecoder().decode(SeedServer.self, from: Data(json.utf8)) else { return }
+        guard let json = env["APLUSTERMINAL_TEST_VNC_SERVER"] else { return }
+        let seed: SeedServer
+        switch decodeVNCSeed(json) {
+        case .success(let decoded):
+            seed = decoded
+        case .failure(let error):
+            print("TESTSEED: vnc seed not used, it does not decode: \(error)")
+            return
+        }
         var server = servers.servers.first(where: { $0.name == seed.name && $0.kind == .vncMonitor })
             ?? Server(name: seed.name, host: seed.host, port: seed.port, username: seed.username,
                       kind: .vncMonitor)
@@ -85,11 +92,7 @@ enum TestSeed {
         }
         print("TESTSEED: vnc monitor seeded, quality \(server.effectiveVNCQuality.rawValue)")
         #if MESHYY
-        // Both ways, as the quality above: a seed that names no backend gets
-        // RoyalVNC, whatever an earlier run left in this simulator's settings.
-        // Through the setting, so Settings shows what the monitor uses.
-        settings.vncBackend = seed.backend ?? .royalVNC
-        print("TESTSEED: vnc backend \(settings.vncBackend.rawValue)")
+        applyVNCBackend(of: seed, to: settings)
         let readsFrameMarker = seed.frameMarker == true
         #endif
         guard let openMS = env["APLUSTERMINAL_TEST_VNC_AUTOOPEN_MS"].flatMap(UInt64.init) else { return }
@@ -113,6 +116,26 @@ enum TestSeed {
             }
         }
     }
+
+    /// The VNC seed from its launch variable's JSON. One that does not decode
+    /// (a field of the wrong type, a backend written "PlusRFB") fails with
+    /// the decoder's reason, which names the field; the caller prints it, so
+    /// a run that then finds no monitor has the cause in its log.
+    static func decodeVNCSeed(_ json: String) -> Result<SeedServer, any Error> {
+        Result { try JSONDecoder().decode(SeedServer.self, from: Data(json.utf8)) }
+    }
+
+    #if MESHYY
+    /// Beta builds: the seed's backend, written both ways, as its quality: a
+    /// seed that names no backend gets RoyalVNC, whatever an earlier run left
+    /// in this simulator's settings. Through the setting, so Settings shows
+    /// what the monitor uses.
+    @MainActor
+    static func applyVNCBackend(of seed: SeedServer, to settings: AppSettings) {
+        settings.vncBackend = seed.backend ?? .royalVNC
+        print("TESTSEED: vnc backend \(settings.vncBackend.rawValue)")
+    }
+    #endif
 
     /// Reads the seeded VNC password out of a file in the app's Documents
     /// directory. Returns nil when the harness did not ask for one, which is
