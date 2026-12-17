@@ -107,16 +107,15 @@ final class DecoderBenchmarks: XCTestCase {
         /// in an optimised build. Each is the largest figure first measured
         /// (docs/benchmarks.md) times about two; where the design the
         /// decoders were written to has a target of its own below that, the
-        /// target.
+        /// target. One kind is looser than the design, which holds every
+        /// ZRLE tile to 2.0: palette and run tiles (docs/benchmarks.md).
         var limit: Double {
             switch self {
             case .raw(.bits32): return 2.0
             case .raw: return 5
             case .copyRect: return 1.5
             case .hextile(let solid): return solid ? 3 : 7
-            case .zrle(_, .raw): return 2.0
-            case .zrle(_, .solid): return 3
-            case .zrle(_, .mixed): return 3.5
+            case .zrle(_, .raw), .zrle(_, .solid), .zrle(_, .mixed): return 2.0
             case .zrle: return 9
             }
         }

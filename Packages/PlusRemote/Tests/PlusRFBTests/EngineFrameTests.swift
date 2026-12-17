@@ -442,8 +442,8 @@ final class EngineFrameTests: XCTestCase {
         XCTAssertLessThanOrEqual(link.bytesHeld.most, mark + (256 << 10))
         assertGrowthIsSmall(since: before, "after 500 MiB")
 
-        // A stream of 10 MiB in the seeded cut: pieces of a few bytes, now
-        // and then of a few kilobytes. The same bound.
+        // A stream of 10 MiB behind a handshake in the seeded cut. The
+        // script hands out each of its 40 pieces whole. The same bound.
         let seeded = RecordingSink(keepsPictures: false)
         let held = seeded.holdEnd(1)
         let again = EngineRun([.send(ServerBytes.handshake(width: 4, height: 4)), .sendRepeated(piece, times: 40),
