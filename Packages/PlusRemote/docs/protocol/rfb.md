@@ -2472,8 +2472,15 @@ and 33.8]
 about a flush. A client that reads the n bytes and nothing more needs all of
 the rectangle's pixels to come out of them, so it relies on the server
 flushing its compressor at the end of each rectangle, as the RFC asks for
-ZRLE; the Mac above did. [community RFB specification, "zlib Encoding", for
-its silence; RFC 6143, section 7.7.6; ard.md, section 12.4; inferred]
+ZRLE. [community RFB specification, "zlib Encoding", for its silence; RFC
+6143, section 7.7.6; inferred] Whether a Mac does so for the zlib picture was
+not checked. Its zlib pictures above decompressed without an error, but what
+came out of each was not compared with its rectangle's size, and a Mac that
+flushed only now and then would have given the same result. Should a Mac not
+flush, the decoder of this section ends its session where the n bytes run
+out before the last pixel (the limits below). A session that decodes the
+Mac's zlib pictures settles it (ard.md, section 35.2, E11). [ard.md, sections
+12.3 and 33.7; inferred; needs our own observation]
 
 **Decoding.** With the system's zlib, called as section 7.7 says, and the
 connection's own decompressor for this encoding. The steps for one
