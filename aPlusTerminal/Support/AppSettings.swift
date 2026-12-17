@@ -139,6 +139,14 @@ final class AppSettings {
     var vncTelemetryOverlay: Bool {
         didSet { defaults.set(vncTelemetryOverlay, forKey: Keys.vncTelemetryOverlay) }
     }
+
+    /// Which client a Monitor connects with (Settings → Diagnostics →
+    /// Monitor VNC backend): RoyalVNC unless a tester picks PlusRFB, our own.
+    /// Written under the key the Monitor's factory reads at every connect
+    /// (`VNCBackendChoice.current`), so a change applies at the next connect.
+    var vncBackend: VNCBackendChoice {
+        didSet { defaults.set(vncBackend.rawValue, forKey: VNCBackendChoice.defaultsKey) }
+    }
     #endif
 
     /// The corner the Monitor's floating pill is parked in: one value for
@@ -196,6 +204,7 @@ final class AppSettings {
             ?? false
         #endif
         self.vncTelemetryOverlay = defaults.bool(forKey: Keys.vncTelemetryOverlay)
+        self.vncBackend = VNCBackendChoice.stored(in: defaults)
         #endif
         self.laptopLayoutWhenHalfFolded = defaults.object(forKey: Keys.laptopLayoutWhenHalfFolded) as? Bool ?? true
         // A missing value, or one this build does not know: the default corner.
