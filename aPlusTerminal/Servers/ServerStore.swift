@@ -61,10 +61,30 @@ final class ServerStore: @unchecked Sendable {
         persist()
     }
 
+    /// Stores an edited entry. Its Mac host record is the store's own and
+    /// not the edit's: the saved one is kept while the kind, host and port
+    /// stay, so an edit made from a copy taken before the record was learnt
+    /// cannot lose it, and it is cleared when any of them changes.
     func update(_ server: Server) {
         guard let index = servers.firstIndex(where: { $0.id == server.id }) else { return }
-        servers[index] = server
+        var entry = server
+        entry.macHostRecord = servers[index].sharesMacAddress(with: server) ? servers[index].macHostRecord : nil
+        servers[index] = entry
         persist()
+    }
+
+    /// Keeps what a Mac proved about itself with the monitor that connected
+    /// to it, at once. `server` is the entry as the connection used it: when
+    /// the saved one has since moved to another kind, host or port, the
+    /// record is not for it and nothing is saved. Returns whether it was.
+    @discardableResult
+    func saveMacHostRecord(_ record: MacHostRecord, learntWith server: Server) -> Bool {
+        guard let index = servers.firstIndex(where: { $0.id == server.id }),
+              servers[index].sharesMacAddress(with: server) else { return false }
+        guard servers[index].macHostRecord != record else { return true }
+        servers[index].macHostRecord = record
+        persist()
+        return true
     }
 
     func remove(id: UUID) {
