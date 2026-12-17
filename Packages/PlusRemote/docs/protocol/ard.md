@@ -1105,7 +1105,7 @@ sentence]
 | 3 | long | g, the generator | 5, in a block of one byte | 1 to 512 bytes whose value is 5 | (seen) [write-up, section 4.2.4.4; own capture, 2026-12-13, Apple's viewer and a Mac, also for the size of the block; our choice] |
 | 4 | short | salt | 32 bytes | 16 bytes or more | (seen) [write-up, section 4.2.4.4; own capture, 2026-12-13, Apple's viewer and a Mac; our choice] |
 | 5 | long | B, the Mac's public value | 512 bytes, and inside the bounds beside this | at most 512 bytes, above 1 and below N less 1 | (seen) [write-up, section 4.2.4.4; own capture, 2026-12-13, Apple's viewer and a Mac; our choice] |
-| 6 | 8 bytes | how many rounds the password is stretched. It belongs to the account and differs between accounts | 19,417, for an account that does not exist; 133,333, for a real one | 1 to 5,000,000 | (seen) [write-up, section 4.2.4.4; own capture, 2026-12-13, Apple's viewer and a Mac and own capture, 2026-12-13, Apple's viewer logged in, for the values; our choice] |
+| 6 | 8 bytes | how many rounds the password is stretched. It belongs to the account and differs between accounts | 19,417, for an account that does not exist; about 130,000, for a real one | 1 to 5,000,000 | (seen) [write-up, section 4.2.4.4; own capture, 2026-12-13, Apple's viewer and a Mac and own capture, 2026-12-13, Apple's viewer logged in, for the values; our choice] |
 | 7 | long | options, an ASCII text | 80 bytes, below | at most 1,024 bytes, with both items named below | (seen) [write-up, section 4.2.4.4; own capture, 2026-12-13, Apple's viewer and a Mac; our choice] |
 
 The option text is this, on one line and without a break:
@@ -1338,7 +1338,7 @@ as rfb.md, section 15.3, row 10]
 number and cannot be interrupted, and the wire has 64 bits for it: the bound
 of section 32, row 12, has to come first. [Apple SDK header,
 CommonCrypto/CommonKeyDerivation.h, lines 39, 51 and 96 to 99, iOS 27.2 SDK] A
-million rounds took 0.82 seconds on an M4 Mac, so the 133,333 of the one real
+million rounds took 0.82 seconds on an M4 Mac, so the 130,000 or so of the one real
 account we have seen would take about a ninth of a second there. A phone was
 not measured. [scratch check, 2026-12-13; own capture, 2026-12-13, Apple's
 viewer logged in, for the round count] The three exponentiations have
@@ -1448,7 +1448,7 @@ its own when it is wrong, and to limit how often guesses can be made. [RFC
 2945, section 3; RFC 5054, section 3.3]
 
 The one thing that did differ is the number of rounds: 19,417 for the name
-that does not exist, 133,333 for the one real account. So a real login can
+that does not exist, about 130,000 for the one real account. So a real login can
 keep the client stretching the password seven times as long as a made-up name
 does. Whether the Mac makes up a number for a name it does not know, or every
 account has one of its own, cannot be said from two names. Our client draws
@@ -5517,7 +5517,7 @@ notes. [own capture, 2026-12-13, Apple's viewer logged in; own observation,
 section 33.5 (its version is 7.1), through the same relay, for about 16
 seconds. What was kept of the recording ends with the last message in the
 clear. Up to our proof the messages are those of section 33.5, with the same
-sizes, the same prime and other times; this account has 133,333 rounds. Then:
+sizes, the same prime and other times; this account has about 130,000 rounds. Then:
 
 | Seconds | Sender | Bytes | What it is |
 |---|---|---|---|
