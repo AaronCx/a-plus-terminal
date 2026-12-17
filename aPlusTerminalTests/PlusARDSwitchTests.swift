@@ -121,7 +121,12 @@ final class PlusARDSwitchTests: XCTestCase {
         for quality in VNCQuality.allCases {
             XCTAssertEqual(quality.plusARDQuality.rawValue, quality.rawValue)
         }
-        // Every pinned mode the edit form offers is one PlusARD knows.
+        // The edit form offers every mode PlusARD has, under its own name,
+        // in PlusARD's order, saved as PlusARD's raw value.
+        XCTAssertEqual(VNCMacSessionMode.allCases.map(\.plusARDMode), PlusARDConfiguration.Mode.allCases)
+        XCTAssertEqual(VNCMacSessionMode.allCases.map(\.rawValue), PlusARDConfiguration.Mode.allCases.map(\.rawValue))
+        XCTAssertEqual(VNCMacSessionMode.allCases.map(\.label),
+                       ["Automatic", "Standard", "Standard (basic)", "VNC, not encrypted"])
         for mode in PlusARDConfiguration.Mode.allCases {
             server.macSessionMode = mode.rawValue
             XCTAssertEqual(VNCMacBackendChoice.configuration(for: server).mode, mode)
