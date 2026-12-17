@@ -47,6 +47,10 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         var updateMeanMs = 0.0
         /// Frames put on screen per second.
         var presentedPerSecond = 0.0
+        /// Distinct frames of the test server's animation put on screen per
+        /// second, read from its frame marker (`VNCFrameMarker`). Zero unless
+        /// a perf run switched the probe on (`readsFrameMarker`).
+        var serverFramesPerSecond = 0.0
         var bytesPerSecond = 0.0
         /// How long presenting waited for the framebuffer (zero until the
         /// renderer reports it).
@@ -73,6 +77,11 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         var updateSeconds = 0.0
         var elapsedSeconds = 0.0
         var encodings: [Int32: Int] = [:]
+        /// Distinct frames of the test server's animation put on screen, and
+        /// frame markers that were not whole at the end of an update. Zero
+        /// unless the probe is on.
+        var serverFrames = 0
+        var tornMarkers = 0
     }
 
     /// The lock-free arithmetic. Timestamps are seconds on any monotonic
@@ -99,6 +108,11 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         private var updates: [Update] = []
         private var presentedFrames: [TimeInterval] = []
         private var presentWaits: [PresentWait] = []
+        private var serverFrames: [TimeInterval] = []
+        /// The frame index the marker showed at the last end of an update,
+        /// and the last index a present counted.
+        private var markerIndex: Int?
+        private var countedIndex: Int?
         private var sums = Totals()
         private var startedAt: TimeInterval
 
@@ -110,7 +124,7 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         /// expired events itself, because with the overlay off nothing ever
         /// takes a snapshot, and that is not visible through `snapshot`.
         var retainedEventCount: Int {
-            updates.count + presentedFrames.count + presentWaits.count
+            updates.count + presentedFrames.count + presentWaits.count + serverFrames.count
         }
 
         /// `duration` is the message's total time; `readWait` and
@@ -141,6 +155,26 @@ final class VNCFrameTelemetry: @unchecked Sendable {
             dropExpired(at: now)
             presentedFrames.append(now)
             sums.framesPresented += 1
+            // A present shows the picture of the last end of an update. It
+            // is a new frame of the server's animation when its index differs
+            // from the one counted last: a present of a refresh update that
+            // carries the same frame again is not.
+            if let index = markerIndex, index != countedIndex {
+                countedIndex = index
+                serverFrames.append(now)
+                sums.serverFrames += 1
+            }
+        }
+
+        /// The frame marker as it was read at the end of an update, before
+        /// that update can be presented. A marker that is not whole is
+        /// counted and leaves the index as it was.
+        mutating func recordFrameMarker(_ reading: VNCFrameMarker.Reading) {
+            if reading.torn {
+                sums.tornMarkers += 1
+            } else {
+                markerIndex = reading.index
+            }
         }
 
         mutating func recordPresentWait(seconds: TimeInterval, at now: TimeInterval) {
@@ -174,6 +208,7 @@ final class VNCFrameTelemetry: @unchecked Sendable {
             result.rectanglesPerSecond = Double(rectangles) / Self.window
             result.bytesPerSecond = Double(bytes) / Self.window
             result.presentedPerSecond = Double(presentedFrames.count) / Self.window
+            result.serverFramesPerSecond = Double(serverFrames.count) / Self.window
             if !updates.isEmpty {
                 let count = Double(updates.count)
                 result.decodeMeanMs = decodeSum / count * 1000
@@ -206,6 +241,7 @@ final class VNCFrameTelemetry: @unchecked Sendable {
             updates.removeFirst(updates.prefix { $0.time <= cutoff }.count)
             presentedFrames.removeFirst(presentedFrames.prefix { $0 <= cutoff }.count)
             presentWaits.removeFirst(presentWaits.prefix { $0.time <= cutoff }.count)
+            serverFrames.removeFirst(serverFrames.prefix { $0 <= cutoff }.count)
         }
     }
 
@@ -218,6 +254,11 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         var framebufferHeight = 0
         /// The Quality preset the session's current connection was built with.
         var quality = VNCQuality.balanced
+        /// The backend of the current connection, as the session named the
+        /// object it built (`VNCBackendChoice.shortName`). Empty until then.
+        var backend = ""
+        /// The frame-marker probe is on (`readsFrameMarker`).
+        var readsFrameMarker = false
     }
 
     private let lock = NSLock()
@@ -226,6 +267,8 @@ final class VNCFrameTelemetry: @unchecked Sendable {
     private var framebufferWidth = 0
     private var framebufferHeight = 0
     private var quality = VNCQuality.balanced
+    private var backend = ""
+    private var probesFrameMarker = false
 
     /// `clock` is read under the collector's lock, so it must not call back
     /// into the collector. The default is system uptime (monotonic).
@@ -276,6 +319,43 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         self.quality = quality
     }
 
+    /// The backend of the connection being measured. Not cleared by
+    /// `reset()`: the session records it after each reset, as the quality.
+    func recordBackend(_ name: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        backend = name
+    }
+
+    /// Perf runs against our own test server only (the seed's `frameMarker`):
+    /// read the server's frame marker at the end of every update and count
+    /// the distinct frames that reach the screen. Off by default; not
+    /// changed by `reset()`. The marker exists on that server and nowhere
+    /// else.
+    var readsFrameMarker: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return probesFrameMarker
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            probesFrameMarker = newValue
+        }
+    }
+
+    /// Called by the renderer at the end of an update, where the surface is
+    /// whole, and before the update can be presented, so the present that
+    /// shows it counts its index. One code path for every backend. Reads
+    /// nothing while the probe is off.
+    func recordFrameMarker(from surface: any RemoteFrameSurface) {
+        guard readsFrameMarker, let reading = VNCFrameMarker.read(surface) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        core.recordFrameMarker(reading)
+    }
+
     func snapshot() -> Snapshot {
         lock.lock()
         defer { lock.unlock() }
@@ -294,7 +374,7 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         let now = clock()
         return Report(snapshot: core.snapshot(at: now), totals: core.totals(at: now),
                       framebufferWidth: framebufferWidth, framebufferHeight: framebufferHeight,
-                      quality: quality)
+                      quality: quality, backend: backend, readsFrameMarker: probesFrameMarker)
     }
 
     /// Empties the window and zeroes the totals; elapsed time restarts.
@@ -398,12 +478,22 @@ extension VNCFrameTelemetry.Report {
             // callbacks (the frame render).
             String(format: "wait %.1f ms  app %.1f ms", snapshot.readWaitMeanMs, snapshot.callbackMeanMs),
             String(format: "presented %.1f fps", snapshot.presentedPerSecond),
-            "\(Self.formatRate(bytesPerSecond: snapshot.bytesPerSecond))  \(snapshot.dominantEncoding)",
         ]
+        // Only while a perf run reads the test server's frame marker.
+        if readsFrameMarker {
+            lines.append(String(format: "server frames %.1f/s", snapshot.serverFramesPerSecond)
+                + "  torn \(totals.tornMarkers)")
+        }
+        lines.append("\(Self.formatRate(bytesPerSecond: snapshot.bytesPerSecond))  \(snapshot.dominantEncoding)")
         if snapshot.presentWaitMaxMs > 0 {
             lines.append(String(format: "present wait %.2f ms (max %.2f)", snapshot.presentWaitMeanMs, snapshot.presentWaitMaxMs))
         }
-        lines.append("\(framebufferWidth)x\(framebufferHeight)  \(quality.rawValue)")
+        // The last line says what is being measured: size, preset, backend.
+        var last = "\(framebufferWidth)x\(framebufferHeight)  \(quality.rawValue)"
+        if !backend.isEmpty {
+            last += "  \(backend)"
+        }
+        lines.append(last)
         return lines
     }
 
@@ -433,6 +523,7 @@ extension VNCFrameTelemetry.Report {
         let callbackMeanMs: Double
         let updateMeanMs: Double
         let presentedPerSec: Double
+        let serverFramesPerSec: Double
         let bytesPerSec: Int
         let presentWaitMeanMs: Double
         let presentWaitMaxMs: Double
@@ -441,6 +532,7 @@ extension VNCFrameTelemetry.Report {
         let fbWidth: Int
         let fbHeight: Int
         let quality: String
+        let backend: String
         let totalUpdates: Int
         let totalRects: Int
         let totalFrames: Int
@@ -451,6 +543,8 @@ extension VNCFrameTelemetry.Report {
         let totalUpdateSec: Double
         let totalElapsedSec: Double
         let totalEncodings: [String: Int]
+        let totalServerFrames: Int
+        let tornMarkers: Int
 
         init(_ report: VNCFrameTelemetry.Report) {
             func rounded(_ value: Double, places: Double) -> Double {
@@ -466,6 +560,7 @@ extension VNCFrameTelemetry.Report {
             callbackMeanMs = rounded(snapshot.callbackMeanMs, places: 100)
             updateMeanMs = rounded(snapshot.updateMeanMs, places: 100)
             presentedPerSec = rounded(snapshot.presentedPerSecond, places: 10)
+            serverFramesPerSec = rounded(snapshot.serverFramesPerSecond, places: 10)
             bytesPerSec = Int(snapshot.bytesPerSecond.rounded())
             presentWaitMeanMs = rounded(snapshot.presentWaitMeanMs, places: 100)
             presentWaitMaxMs = rounded(snapshot.presentWaitMaxMs, places: 100)
@@ -474,6 +569,7 @@ extension VNCFrameTelemetry.Report {
             fbWidth = report.framebufferWidth
             fbHeight = report.framebufferHeight
             quality = report.quality.rawValue
+            backend = report.backend
             totalUpdates = totals.updates
             totalRects = totals.rectangles
             totalFrames = totals.framesPresented
@@ -484,6 +580,66 @@ extension VNCFrameTelemetry.Report {
             totalUpdateSec = rounded(totals.updateSeconds, places: 10_000)
             totalElapsedSec = rounded(totals.elapsedSeconds, places: 1_000)
             totalEncodings = VNCFrameTelemetry.namedHistogram(totals.encodings)
+            totalServerFrames = totals.serverFrames
+            tornMarkers = totals.tornMarkers
+        }
+    }
+}
+
+// MARK: - The test server's frame marker
+
+/// The frame marker our test server draws into every frame
+/// (`scripts/vnc-perf/workload.py`): four cells at the top left whose colours
+/// spell the frame's index in octal, most significant digit first, and a
+/// stripe down the left edge in the colour of the last digit. A colour is a
+/// digit by its red, green and blue channels (4, 2 and 1), each read as set
+/// from 128 up, so a lossy encoding does not change it. Everything is drawn
+/// larger by the screen's height over 1,080, and at least 1. The index runs
+/// from 0 to 1,199.
+///
+/// On the server every frame is whole. A stripe that disagrees with itself or
+/// with the last cell, or cells that spell no index the server draws, is a
+/// picture that is not one frame: a torn marker.
+enum VNCFrameMarker {
+    struct Reading: Equatable {
+        var index: Int
+        var torn: Bool
+    }
+
+    static let highestIndex = 1_199
+
+    /// Reads the marker from a surface whose pixels are whole (the end of an
+    /// update). Nil for a screen too small to hold it.
+    static func read(_ surface: any RemoteFrameSurface) -> Reading? {
+        let width = surface.pixelWidth
+        let height = surface.pixelHeight
+        let scale = max(1, height / 1_080)
+        guard width >= 128 * scale, height >= 36 * scale else { return nil }
+        return surface.withReadAccess { base in
+            // 32-bit BGRA: blue is the lowest byte of a pixel's word.
+            let words = base.assumingMemoryBound(to: UInt32.self)
+            func digit(x: Int, y: Int) -> Int {
+                let word = words[y * width + x]
+                let red = (word >> 16) & 0xff
+                let green = (word >> 8) & 0xff
+                let blue = word & 0xff
+                var value = 0
+                if red >= 128 { value += 4 }
+                if green >= 128 { value += 2 }
+                if blue >= 128 { value += 1 }
+                return value
+            }
+            var index = 0
+            var last = 0
+            for left in [14, 44, 74, 104] {
+                last = digit(x: (left + 12) * scale, y: 18 * scale)
+                index = index * 8 + last
+            }
+            var torn = index > highestIndex
+            for y in [height / 4, height / 2, height * 3 / 4] where digit(x: 4 * scale, y: y) != last {
+                torn = true
+            }
+            return Reading(index: index, torn: torn)
         }
     }
 }
