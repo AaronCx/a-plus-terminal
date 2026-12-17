@@ -65,6 +65,22 @@ enum StreamChunking: Sendable {
 /// call, no bytes. It records everything the client wrote. Every event is
 /// delivered on the queue given to `start`, in order.
 final class ScriptedStream: RemoteByteStream {
+    /// What a host does with the update requests it holds.
+    enum Memory: Sendable {
+        /// One update answers every request the host holds, and it holds a
+        /// request for everything when one of them was: the test container.
+        case merges
+        /// Only the latest request counts: one that arrives before the host
+        /// has begun to answer the request before it takes that request's
+        /// place. A Mac was seen to do so.
+        case keepsTheLatest
+    }
+
+    /// The bytes of the update numbered so (the first is 1), in answer to a
+    /// request for everything or to an incremental one. Nil: the host says
+    /// nothing more and the script goes on.
+    typealias Answer = @Sendable (_ number: Int, _ everything: Bool) -> [UInt8]?
+
     enum Step: Sendable {
         /// The server sends these bytes.
         case send([UInt8])
@@ -83,6 +99,12 @@ final class ScriptedStream: RemoteByteStream {
         /// The server says nothing more and does not close: a `receive` is
         /// never answered.
         case quiet
+        /// The server answers the update requests the client writes after
+        /// the first `skipping` bytes, as a host with this memory does. It
+        /// begins an update when it holds a request and the update before
+        /// has been delivered whole, and it takes what it holds at that
+        /// moment. Each update is cut as the chunking says.
+        case answer(Memory, skipping: Int, Answer)
     }
 
     private struct State {
@@ -114,6 +136,14 @@ final class ScriptedStream: RemoteByteStream {
         var cancelCalls = 0
         var piecesDelivered = 0
         var mismatch: String?
+        /// For `.answer`: the update being delivered, the requests already
+        /// read, what the host holds (nil: nothing; true: a request for
+        /// everything), and for each update begun whether it answered a
+        /// request for everything.
+        var answering: [UInt8] = []
+        var requestsRead = 0
+        var holds: Bool?
+        var answered: [Bool] = []
     }
 
     private let state: Mutex<State>
@@ -166,6 +196,9 @@ final class ScriptedStream: RemoteByteStream {
     var isPlayedOut: Bool { state.withLock { $0.stepIndex >= $0.steps.count } }
     /// What the client wrote where an `.expect` step wanted something else.
     var mismatch: String? { state.withLock { $0.mismatch } }
+    /// For each update an `.answer` step began, whether it answered a
+    /// request for everything.
+    var answered: [Bool] { state.withLock { $0.answered } }
 
     // MARK: RemoteByteStream
 
@@ -306,6 +339,40 @@ final class ScriptedStream: RemoteByteStream {
                 events.append(.ended(end))
             case .quiet:
                 return events
+            case .answer(let memory, let skip, let answer):
+                let requests = ClientWrites(state.written, after: skip).requests
+                for request in requests.dropFirst(state.requestsRead) {
+                    switch memory {
+                    case .merges: state.holds = (state.holds ?? false) || !request.incremental
+                    case .keepsTheLatest: state.holds = !request.incremental
+                    }
+                }
+                state.requestsRead = max(state.requestsRead, requests.count)
+                if state.delivered >= state.answering.count {
+                    // The update before has left whole: the next one takes
+                    // what the host holds now.
+                    guard let everything = state.holds else { return events }
+                    state.holds = nil
+                    guard let bytes = answer(state.answered.count + 1, everything), !bytes.isEmpty else {
+                        state.answering = []
+                        advance(&state)
+                        continue
+                    }
+                    state.answered.append(everything)
+                    state.answering = bytes
+                    state.delivered = 0
+                    state.sizes = state.chunking.sizes(for: bytes.count)
+                }
+                guard let demand = state.demand else { return events }
+                let left = state.answering.count - state.delivered
+                let size = max(1, min(state.sizes.first ?? left, left, demand))
+                if let planned = state.sizes.first {
+                    if planned > size { state.sizes[0] = planned - size } else { state.sizes.removeFirst() }
+                }
+                events.append(.bytes(Data(state.answering[state.delivered..<state.delivered + size])))
+                state.delivered += size
+                state.demand = nil
+                state.piecesDelivered += 1
             }
         }
         return events

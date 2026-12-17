@@ -214,6 +214,48 @@ final class ScriptedStreamTests: XCTestCase {
         XCTAssertNil(stream.mismatch)
     }
 
+    func testAnAnsweringHostTakesWhatItsMemoryKeeps() {
+        // Two requests reach the host before it begins an update: the host
+        // that merges answers them as a request for everything, the one that
+        // keeps the latest answers the incremental one alone. A request that
+        // comes while an update is on its way waits until all of it has
+        // been delivered.
+        let everything = hex("03 00 00 00 00 00 00 04 00 04"), changes = hex("03 01 00 00 00 00 00 04 00 04")
+        for (memory, merged) in [(ScriptedStream.Memory.merges, true), (.keepsTheLatest, false)] {
+            let stream = ScriptedStream([.answer(memory, skipping: 2) { number, all in
+                number <= 2 ? [UInt8(number), all ? 1 : 0, 9] : nil
+            }, .end(.closedByPeer)], chunking: .byteByByte)
+            let recorder = StreamRecorder()
+            recorder.start(stream)
+            stream.send(Data([0xaa, 0xbb] + everything + changes))
+            stream.receive(maximumLength: 10)
+            recorder.settle()
+            XCTAssertEqual(recorder.bytes, [1], "\(memory)")
+            stream.send(Data(everything))
+            recorder.settle()
+            XCTAssertEqual(stream.answered, [merged], "\(memory)")
+            // The last byte of the first update is out: the second begins.
+            for _ in 0..<2 {
+                stream.receive(maximumLength: 10)
+                recorder.settle()
+            }
+            XCTAssertEqual(recorder.bytes, [1, merged ? 1 : 0, 9], "\(memory)")
+            XCTAssertEqual(stream.answered, [merged, true], "\(memory)")
+            for _ in 0..<3 {
+                stream.receive(maximumLength: 10)
+                recorder.settle()
+            }
+            XCTAssertEqual(recorder.bytes, [1, merged ? 1 : 0, 9, 2, 1, 9], "\(memory)")
+            XCTAssertEqual(stream.answered, [merged, true], "\(memory)")
+            // An answer of nil ends the step, and the script goes on.
+            stream.send(Data(changes))
+            stream.receive(maximumLength: 10)
+            XCTAssertTrue(recorder.waitForEnd(), "\(memory)")
+            XCTAssertEqual(stream.answered, [merged, true], "\(memory)")
+            XCTAssertEqual(recorder.eventsOffQueue, 0, "\(memory)")
+        }
+    }
+
     func testAHostThatNeverTakesWhatIsWritten() {
         let stream = ScriptedStream([.quiet], acknowledgesSends: false)
         let recorder = StreamRecorder()

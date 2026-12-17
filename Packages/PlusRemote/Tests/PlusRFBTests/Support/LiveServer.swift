@@ -155,6 +155,15 @@ final class LiveSink: RemoteFrameSink, @unchecked Sendable {
         var seeThrough = 0
         var firstEnd: UInt64?
         var lastEnd: UInt64?
+        /// When the first surface came, which is when the client sent its
+        /// request for everything, give or take the decoder's hand-over.
+        var firstSurface: UInt64?
+        /// The first end call by which every pixel of the screen had come,
+        /// when the sink times the whole picture.
+        var wholeAt: UInt64?
+        /// The first update held no pixel: the pointer's shape alone, or
+        /// nothing (docs/protocol/rfb.md 5.3).
+        var firstUpdateHadNoPixel = false
 
         /// Seconds from the first end call to the last.
         var span: Double {
@@ -173,17 +182,25 @@ final class LiveSink: RemoteFrameSink, @unchecked Sendable {
     private let region: PixelRect?
     private var covered: [Bool]
     private var picture: [UInt32]?
+    private let timesWholePicture: Bool
+    /// For each pixel of the screen, whether a rectangle has covered it, and
+    /// how many are left.
+    private var screenCovered: [Bool] = []
+    private var screenLeft = 0
 
     /// - Parameters:
     ///   - readsMarker: read the frame marker at every end call.
     ///   - endMilliseconds: sleep this long in every end call.
     ///   - region: take a picture of this region at the first end call by
     ///     which every one of its pixels has arrived.
-    init(readsMarker: Bool = true, endMilliseconds: Int = 0, region: PixelRect? = nil) {
+    ///   - timesWholePicture: note the first end call by which every pixel
+    ///     of the screen has arrived.
+    init(readsMarker: Bool = true, endMilliseconds: Int = 0, region: PixelRect? = nil, timesWholePicture: Bool = false) {
         self.readsMarker = readsMarker
         sleepsInEnd = useconds_t(max(0, endMilliseconds) * 1_000)
         self.region = region
         covered = [Bool](repeating: false, count: (region?.width ?? 0) * (region?.height ?? 0))
+        self.timesWholePicture = timesWholePicture
     }
 
     private func locked<R>(_ body: () -> R) -> R {
@@ -203,10 +220,16 @@ final class LiveSink: RemoteFrameSink, @unchecked Sendable {
     }
 
     func framebufferDidChange(_ surface: any RemoteFrameSurface, source: AnyObject) {
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         locked {
             self.surface = surface
             figures.surfaces += 1
             figures.size = RemotePixelSize(width: surface.pixelWidth, height: surface.pixelHeight)
+            if figures.firstSurface == nil { figures.firstSurface = now }
+            if timesWholePicture, figures.wholeAt == nil {
+                screenLeft = surface.pixelWidth * surface.pixelHeight
+                screenCovered = [Bool](repeating: false, count: screenLeft)
+            }
         }
     }
 
@@ -215,6 +238,15 @@ final class LiveSink: RemoteFrameSink, @unchecked Sendable {
         guard width > 0, height > 0 else { return }
         locked {
             figures.rectangles += 1
+            if timesWholePicture, figures.wholeAt == nil, screenCovered.count == surface.pixelWidth * surface.pixelHeight {
+                let screenWidth = surface.pixelWidth
+                for row in y..<min(y + height, surface.pixelHeight) {
+                    for column in x..<min(x + width, screenWidth) where !screenCovered[row * screenWidth + column] {
+                        screenCovered[row * screenWidth + column] = true
+                        screenLeft -= 1
+                    }
+                }
+            }
             guard let region, picture == nil else { return }
             let left = max(x, region.x)
             let right = min(x + width, region.x + region.width)
@@ -233,6 +265,11 @@ final class LiveSink: RemoteFrameSink, @unchecked Sendable {
             figures.ends += 1
             if figures.firstEnd == nil { figures.firstEnd = now }
             figures.lastEnd = now
+            if figures.ends == 1 { figures.firstUpdateHadNoPixel = figures.rectangles == 0 }
+            if timesWholePicture, figures.wholeAt == nil, !screenCovered.isEmpty, screenLeft == 0 {
+                figures.wholeAt = now
+                screenCovered = []
+            }
             guard let surface else { return }
             let width = surface.pixelWidth
             let height = surface.pixelHeight

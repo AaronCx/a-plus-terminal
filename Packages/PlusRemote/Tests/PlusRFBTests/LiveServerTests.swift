@@ -266,7 +266,50 @@ final class LiveServerTests: XCTestCase {
             + "at most \(held) bytes and \(items) items waiting for the decoder")
     }
 
-    // MARK: 6. Ends
+    // MARK: 6. The first whole picture
+
+    /// 120 connections at the balanced list, each held until every pixel of
+    /// the screen has come: how long that takes from the first surface,
+    /// which is made when the request for everything goes out, and the same
+    /// for the connections whose first update held the pointer's shape and
+    /// no pixel (docs/protocol/rfb.md 5.3). Every one has to bring the whole
+    /// picture within 5 seconds.
+    @MainActor
+    func testHowSoonTheWholePictureComes() throws {
+        let server = try liveServer()
+        let count = 120
+        var all: [Double] = []
+        var pointerFirst: [Double] = []
+        for index in 0..<count {
+            let sink = LiveSink(readsMarker: false, timesWholePicture: true)
+            let connection = LiveConnection(server, options: .live(), sink: sink)
+            connection.connect()
+            let came = connection.wait(seconds: 5) { sink.seen.wholeAt != nil || connection.delegate.hasEnded }
+            let seen = sink.seen
+            XCTAssertTrue(connection.close(), "connection \(index)")
+            XCTAssertEqual(connection.delegate.end, .some(nil), "connection \(index)")
+            guard came, let whole = seen.wholeAt, let start = seen.firstSurface, whole >= start else {
+                XCTFail("connection \(index): no whole picture in 5 s; first update without pixels: "
+                    + "\(seen.firstUpdateHadNoPixel), \(seen.ends) updates, \(seen.rectangles) rectangles")
+                continue
+            }
+            let milliseconds = Double(whole - start) / 1e6
+            all.append(milliseconds)
+            if seen.firstUpdateHadNoPixel { pointerFirst.append(milliseconds) }
+        }
+        func figures(_ times: [Double]) -> String {
+            let sorted = times.sorted()
+            guard let last = sorted.last else { return "none" }
+            func at(_ share: Double) -> Double { sorted[min(sorted.count - 1, Int(Double(sorted.count) * share))] }
+            return String(format: "%d, median %.1f ms, 90th percentile %.1f ms, longest %.1f ms",
+                          sorted.count, at(0.5), at(0.9), last)
+        }
+        Self.say("the whole picture after the request for everything, \(count) connections: \(figures(all)); "
+            + "of them with the pointer alone first: \(figures(pointerFirst))")
+        XCTAssertEqual(all.count, count)
+    }
+
+    // MARK: 7. Ends
 
     /// A loopback port where nothing listens ends at once, in words.
     @MainActor

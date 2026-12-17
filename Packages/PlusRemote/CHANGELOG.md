@@ -6,6 +6,12 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB` live tests: one more, which connects to the test container 120
+  times and times the first whole picture, from the first surface to the end
+  call by which every pixel has come, also for the connections whose first
+  update holds the pointer's shape and no pixel. `ScriptedStream`, the
+  tests' scripted host, can answer the client's update requests as they
+  come, as a host that merges them or as one that keeps only the latest.
 - `scripts/check-package.sh` requires `docs/protocol/ard.md`, the notes on
   Apple Screen Sharing that PlusARD is to be written from, as it requires
   `rfb.md`. `CLAUDE.md` says that the one write-up it names has been read
