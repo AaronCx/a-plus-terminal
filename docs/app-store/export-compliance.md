@@ -62,11 +62,11 @@ own VNC client, PlusRFB):
   encrypted, and no user data is.
 - PlusRFB already had, from pull request 4b, the VNC password response,
   with DES from CommonCrypto.
-- **Where it ships.** On this branch no app target links PlusRFB:
-  `project.yml` lists only `RemoteCore` of the package, so neither app binary
-  contains this code yet. Pull request 4c of the plan links PlusRFB into the
-  beta target (TestFlight) behind a beta-only switch; the App Store target
-  gets it only with step 5, when PlusRFB replaces RoyalVNCKit. At that point
+- **Where it ships.** The beta target (TestFlight) links PlusRFB, behind a
+  beta-only switch in Settings, Diagnostics (pull request 4c). The App Store
+  target does not: `scripts/check-no-meshyy.sh` refuses its name in that
+  binary. It gets PlusRFB only with step 5, when PlusRFB replaces
+  RoyalVNCKit. At that point
   RoyalVNCKit's own DES and 64-bit exponentiation, and CryptoSwift's MD5,
   AES and big-integer code, leave the app, and the system's DES, MD5 and AES
   plus our own exponentiation take their place.

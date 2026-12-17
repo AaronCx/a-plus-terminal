@@ -167,7 +167,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text("Diagnostics")
                 } footer: {
-                    Text("The overlay shows frame statistics on the Monitor screen: update rate, decode time, frames presented, data rate and encoding. They are measured on this phone and nothing leaves it. The backend applies the next time a Monitor connects. PlusRFB is our own VNC client, under test. PlusRFB cannot sign in to a Mac yet: choose RoyalVNC for a Mac.")
+                    Text("The overlay shows frame statistics on the Monitor screen: update rate, decode time, frames presented, data rate and encoding. They are measured on this phone and nothing leaves it. The backend applies the next time a Monitor connects. PlusRFB is our own VNC client, under test.")
                 }
                 #endif
 
