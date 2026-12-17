@@ -650,9 +650,27 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
             if !gpu, metal != nil {
                 return Self.cpuDownscale(bytes: base, width: width, height: height, bytesPerRow: width * 4)
             }
+            #if MESHYY
+            // Beta only until step 5. A surface that brings a picture of its
+            // own (RoyalVNC's) is used as before, nil until its first write.
+            // One that brings none (PlusRFB's) gets a picture built from its
+            // IOSurface, in device RGB as RoyalVNC's own is. PlusRFB stores
+            // 255 in every pixel's fourth byte, which Core Image reads as
+            // alpha.
+            let ciImage: CIImage
+            if let own = framebuffer as? any VNCCoreImageSurface {
+                guard let picture = own.ciImage else { return nil }
+                ciImage = picture
+            } else if let surface = framebuffer.ioSurface {
+                ciImage = CIImage(ioSurface: surface, options: [.colorSpace: CGColorSpaceCreateDeviceRGB()])
+            } else {
+                return nil
+            }
+            #else
             // The picture is the surface's own when it brings one, as
             // RoyalVNC's framebuffer does (VNCCoreImageSurface).
             guard let ciImage = (framebuffer as? any VNCCoreImageSurface)?.ciImage else { return nil }
+            #endif
             return render(ciImage, size: CGSize(width: width, height: height))
         }
     }
