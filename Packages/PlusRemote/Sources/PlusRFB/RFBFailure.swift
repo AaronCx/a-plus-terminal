@@ -48,8 +48,9 @@ enum RFBFailure: Error, Sendable, Equatable {
     /// Nothing the host offers is a type this build takes. Holds the numbers
     /// offered (rfb.md 3.4, 15.3 row 1).
     case noUsableSecurity(offered: [UInt8])
-    /// The host wants a credential and the owner supplied none.
-    case credentialMissing
+    /// The host wants a credential of this form and the owner supplied
+    /// none.
+    case credentialMissing(RemoteCredentialRequest.Form)
     /// The host wants a name and a password, and only a password came.
     case credentialWrongKind
     /// A name or a password that type 30 cannot carry (rfb.md 15.3 row 8).
@@ -112,8 +113,12 @@ enum RFBFailure: Error, Sendable, Equatable {
         case .noUsableSecurity(let offered):
             let numbers = offered.map { String($0) }.joined(separator: ", ")
             return "The host offers only sign-in methods this app does not support (numbers \(numbers))."
-        case .credentialMissing:
+        case .credentialMissing(.password):
             return "No password is saved for this host."
+        case .credentialMissing(.usernameAndPassword):
+            // An owner may hold a password and no name: the sentence must
+            // be true then too.
+            return "This host asks for an account name and a password, and they are not both saved for it."
         case .credentialWrongKind:
             return "This host asks for an account name as well as a password."
         case .credentialUnusable:

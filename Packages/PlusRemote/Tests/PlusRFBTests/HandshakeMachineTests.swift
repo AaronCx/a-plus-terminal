@@ -380,7 +380,7 @@ final class HandshakeMachineTests: XCTestCase {
         // No answer; a password alone; a name the block cannot carry; a
         // zero byte inside a password. Nothing is sent after the type.
         let server = path + loginFields
-        assertFails(server, with: .credentialMissing, client: [version38, [30]], credential: nil)
+        assertFails(server, with: .credentialMissing(.usernameAndPassword), client: [version38, [30]], credential: nil)
         assertFails(server, with: .credentialWrongKind, client: [version38, [30]], credential: .password("xyz"))
         assertFails(server, with: .credentialUnusable, client: [version38, [30]],
                     credential: .usernamePassword(username: String(repeating: "n", count: 64), password: "xyz"))
@@ -531,12 +531,13 @@ final class HandshakeMachineTests: XCTestCase {
 
         // No answer: an authentication failure, and nothing is written.
         machine = waiting()
-        XCTAssertEqual(thrownFailure { _ = try machine.credentialArrived(nil) }, .credentialMissing)
-        XCTAssertEqual(RFBFailure.credentialMissing.category, .authentication)
-        XCTAssertEqual(RFBFailure.credentialMissing.message(host: host, port: 5900), "No password is saved for this host.")
+        XCTAssertEqual(thrownFailure { _ = try machine.credentialArrived(nil) }, .credentialMissing(.password))
+        XCTAssertEqual(RFBFailure.credentialMissing(.password).category, .authentication)
+        XCTAssertEqual(RFBFailure.credentialMissing(.password).message(host: host, port: 5900),
+                       "No password is saved for this host.")
         // The machine has failed for good.
-        XCTAssertEqual(thrownFailure { _ = try machine.consume(Data([0])) }, .credentialMissing)
-        XCTAssertEqual(machine.streamEnded(), .credentialMissing)
+        XCTAssertEqual(thrownFailure { _ = try machine.consume(Data([0])) }, .credentialMissing(.password))
+        XCTAssertEqual(machine.streamEnded(), .credentialMissing(.password))
 
         // An answer nobody asked for is wiped all the same.
         var fresh = HandshakeMachine()
@@ -556,7 +557,7 @@ final class HandshakeMachineTests: XCTestCase {
         XCTAssertEqual(HandshakeRun.play(server, chunking: .whole).usedAtRequest, [30])
         XCTAssertEqual(HandshakeRun.play(server, chunking: .byteByByte).usedAtRequest, [1])
         // No saved password ends every chunking the same way.
-        assertFails(server, with: .credentialMissing, client: [version38, [2]], credential: nil)
+        assertFails(server, with: .credentialMissing(.password), client: [version38, [2]], credential: nil)
     }
 
     // MARK: Refusals (rfb.md 3.8)
