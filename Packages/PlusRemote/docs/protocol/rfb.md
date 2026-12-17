@@ -891,9 +891,11 @@ with the picture. Section 13.3 has the rule the two requests start.
 - That holds while the owner is asked for a password too. The client keeps
   asking the transport for bytes then, so a close is noticed at once and
   ends the wait. A server has nothing to send before it has the response;
-  whatever one sends all the same is kept unread until the answer is in,
-  and once a piece's worth (section 19, row 24) is kept no more is asked
-  for. [our choice]
+  whatever one sends all the same is kept unread until the answer is in. No
+  more than one piece's worth (section 19, row 24) is kept: each time only
+  what is left of it is asked for, and then nothing. All of it is framed at
+  once when the answer comes, and row 25 counts on one piece at a time.
+  [our choice]
 - A reason string longer than 4096 bytes is cut off at 4096 for display; if
   its length field is above 65,536 we stop reading and close. [our choice]
 - The whole handshake has a time limit of our own, because neither
