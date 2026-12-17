@@ -212,8 +212,21 @@ struct ReferenceHandshake {
     private struct Refused: Error {}
     private struct Waiting: Error {}
 
-    /// Each write. The answer to a challenge is given as 16 zero bytes:
-    /// what is in it is another test's subject.
+    /// What the owner answers with.
+    enum Answer {
+        /// Nothing saved.
+        case none
+        /// A password alone.
+        case password
+        /// A name and a password that the account login can carry.
+        case account
+        /// A name and a password, the name too long for the account login.
+        case longAccount
+    }
+
+    /// Each write. The answer to a challenge is given as 16 zero bytes, and
+    /// the account login's as 128 + key-size zero bytes: what is in them is
+    /// other tests' subject.
     private(set) var sends: [[UInt8]] = []
     private(set) var asked = 0
     private(set) var end = End.waiting
@@ -223,10 +236,20 @@ struct ReferenceHandshake {
 
     static let response = [UInt8](repeating: 0, count: 16)
 
+    /// Whether a write stands for bytes whose content is not this
+    /// reference's to say: a response or a login, given as zero bytes.
+    static func isPlaceholder(_ bytes: [UInt8]) -> Bool {
+        bytes.count >= 16 && bytes.allSatisfy { $0 == 0 }
+    }
+
     init(_ bytes: [UInt8], order: [UInt8], highest: Int, hasCredential: Bool, limits: RFBLimits) {
+        self.init(bytes, order: order, highest: highest, answer: hasCredential ? .password : .none, limits: limits)
+    }
+
+    init(_ bytes: [UInt8], order: [UInt8], highest: Int, answer: Answer, limits: RFBLimits) {
         self.bytes = bytes
         do {
-            try run(order, highest, hasCredential, limits)
+            try run(order, highest, answer, limits)
         } catch is Refused {
             end = .refused
         } catch {
@@ -244,7 +267,7 @@ struct ReferenceHandshake {
         try take(size).reduce(0) { $0 * 256 + Int($1) }
     }
 
-    private mutating func run(_ order: [UInt8], _ highest: Int, _ hasCredential: Bool, _ limits: RFBLimits) throws {
+    private mutating func run(_ order: [UInt8], _ highest: Int, _ answer: Answer, _ limits: RFBLimits) throws {
         // 3.2: "RFB ", three digits, a full stop, three digits, a line feed.
         let version = try take(12).map { Int($0) }
         let digits = [4, 5, 6, 8, 9, 10].map { version[$0] - 48 }
@@ -268,23 +291,40 @@ struct ReferenceHandshake {
             guard word == 1 || word == 2, order.contains(UInt8(word)) else { throw Refused() }
             type = UInt8(word)
         } else {
-            // 3.4; 15.3, row 1: from a list with 30 in it nothing is taken.
+            // 3.4; 15.3, row 1: from a list with 30 in it nothing is taken
+            // by an order without 30.
             let count = try number(1)
             if count == 0 { try reason(limits) }
             let offered = try take(count)
-            if offered.contains(30) { throw Refused() }
-            guard let choice = order.first(where: { ($0 == 1 || $0 == 2) && offered.contains($0) }) else { throw Refused() }
+            if offered.contains(30), !order.contains(30) { throw Refused() }
+            guard let choice = order.first(where: { [1, 2, 30].contains($0) && offered.contains($0) }) else {
+                throw Refused()
+            }
             type = choice
             sends.append([type])
         }
         if type == 2 {
             _ = try take(16)
             asked += 1
-            if !hasCredential { throw Refused() }
+            if answer == .none { throw Refused() }
             sends.append(Self.response)
         }
-        // 3.8: after type 2 always, after None in 3.8 only.
-        if type == 2 || agreed == 8 {
+        if type == 30 {
+            // 15.2 and 15.3: the key size before the prime, then the checks
+            // of rows 3 to 5, then the owner.
+            let generator = try take(2)
+            let keySize = try number(2)
+            if !limits.loginKeyBytes.contains(keySize) { throw Refused() }
+            let prime = try take(keySize)
+            let server = try take(keySize)
+            guard prime[keySize - 1] & 1 == 1, Self.below([0, 1], generator), Self.below(generator, prime),
+                  Self.below([1], server), Self.below(server, Self.lessOne(prime)) else { throw Refused() }
+            asked += 1
+            guard answer == .account else { throw Refused() }
+            sends.append([UInt8](repeating: 0, count: 128 + keySize))
+        }
+        // 3.8: after types 2 and 30 always, after None in 3.8 only.
+        if type == 2 || type == 30 || agreed == 8 {
             if try number(4) != 0 {
                 if agreed == 8 { try reason(limits) }
                 throw Refused()
@@ -301,6 +341,22 @@ struct ReferenceHandshake {
         if length > limits.nameLengthMaximum { throw Refused() }
         let name = try take(length)
         end = .finished(width: width, height: height, name: Array(name.prefix(limits.nameKeptBytes)), rest: bytes.count - at)
+    }
+
+    /// Whether the number `a` is below the number `b`, both written most
+    /// significant byte first, of any lengths.
+    private static func below(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+        let a = Array(a.drop { $0 == 0 })
+        let b = Array(b.drop { $0 == 0 })
+        if a.count != b.count { return a.count < b.count }
+        return a.lexicographicallyPrecedes(b)
+    }
+
+    /// The number less one, written the same way; for an odd number.
+    private static func lessOne(_ odd: [UInt8]) -> [UInt8] {
+        var less = odd
+        less[less.count - 1] -= 1
+        return less
     }
 
     /// A refusal with a reason (3.8; 19, row 1): reported as soon as the

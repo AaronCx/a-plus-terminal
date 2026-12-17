@@ -6,6 +6,29 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: the account login of a Mac, security type 30
+  (`docs/protocol/rfb.md` 15). The client now takes None, then type 30, then
+  the VNC password; a host that offers type 30 is never answered with the
+  VNC password. It reads the generator and the key size, refuses a key size
+  outside 16 to 512 bytes before the prime is read, checks the prime and the
+  host's value, and only then asks the delegate for a name and a password
+  (`usernameAndPassword`); a password alone, no answer, or a name or a
+  password of more than 63 UTF-8 bytes or with a zero byte in it ends the
+  connection as an authentication failure before anything is sent. The
+  arithmetic is `BigUInt`'s and runs on the connection's reading queue, where
+  `disconnect()` stops it within one window of the exponent; its time does
+  not count against the handshake's 20 seconds. MD5 is CryptoKit's, AES and
+  the random bytes are CommonCrypto's. Wiped after use: the name, the
+  password, the private value, the secret, the key and the plain block. The
+  private value is drawn again while a value it gives begins with a zero
+  byte, up to 16 times, so that the two open questions of the specification
+  about padding cannot matter. Tested against the worked example of the
+  notes byte for byte, both ends in the tests, every refusal, through the
+  whole client, by fuzzing (the handshake target takes the login; a new
+  target, `login-values`, reads its values at their edges), and against a
+  Mac played by the tests over loopback. Not yet tried against a real Mac:
+  `LiveMacLoginTests` is the test for that, run by hand with a forward and
+  an owner-only login file, and skipped otherwise.
 - `PlusRFB`: `BigUInt`, our own small unsigned integer for the account login
   of a Mac (`docs/protocol/rfb.md` 15), `package` and not public. It reads
   and writes numbers of up to 512 bytes, compares them, and raises one to a

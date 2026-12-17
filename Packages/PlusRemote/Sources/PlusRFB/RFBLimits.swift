@@ -144,8 +144,10 @@ package struct RFBLimits: Sendable, Equatable {
     /// (a field of the handshake, the framebuffer, a pointer shape) and the
     /// decoders' own, whose size is fixed. Not on it: received bytes, which
     /// `ChunkLedger` counts always, with the unit the framer puts together
-    /// beside them, and the state the system's zlib keeps for the
-    /// connection's one stream, whose size no host can change.
+    /// beside them; the state the system's zlib keeps for the connection's
+    /// one stream, whose size no host can change; and the working memory of
+    /// the account login's arithmetic, which lives only while the login is
+    /// computed and which row 3's key size bounds at about 20 KiB.
     var memory: ChunkLedger?
 
     /// The table of rfb.md 19 as it stands.
@@ -168,7 +170,7 @@ package struct RFBLimits: Sendable, Equatable {
     func worstCase(for size: RemotePixelSize) -> Int {
         let framebuffer = 4 * size.width * size.height
         let shape = 2 * 4 * cursorSide * cursorSide
-        let field = max(reasonKeptBytes, nameKeptBytes, 255)
+        let field = max(reasonKeptBytes, nameKeptBytes, 255, 2 * loginKeyBytes.upperBound)
         return 2 * framebuffer + DecodeScratch.largestByteCount + shape + field
     }
 

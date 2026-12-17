@@ -222,3 +222,17 @@ not a pass; an address that is not a loopback address is refused.
 ```sh
 PLUSRFB_LIVE_SERVER=127.0.0.1:<port> PLUSRFB_LIVE_SERVER_LINK=127.0.0.1:<port> swift test --filter LiveServerTests
 ```
+
+By hand, against a real Mac, by its owner or with the owner's leave: the
+account login of a Mac through a forward from this machine's loopback
+address to the Mac's screen sharing port, with the account's name and
+password in a file of two lines that belongs to the user who runs the test
+and that nobody else may read (mode 600). It sends no key, no pointer event
+and no clipboard text, never prints the name, the password or the desktop's
+name, and prints what the Mac offered and sent in lines that begin
+`live-mac:`. Without both variables it is skipped; an address that is not a
+loopback address is refused.
+
+```sh
+PLUSRFB_LIVE_MAC=127.0.0.1:<port> PLUSRFB_LIVE_MAC_LOGIN=<path of the file> swift test --filter LiveMacLoginTests
+```

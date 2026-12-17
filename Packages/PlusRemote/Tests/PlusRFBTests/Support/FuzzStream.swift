@@ -221,6 +221,9 @@ struct FuzzSession {
         limits.framebufferPixels = 64_000
         limits.cursorSide = 40
         limits.cutTextKeptBytes = 120
+        // Keys of 16 to 48 bytes: the account login's arithmetic stays
+        // cheap in an unoptimised build.
+        limits.loginKeyBytes = 16...48
         return limits
     }()
 

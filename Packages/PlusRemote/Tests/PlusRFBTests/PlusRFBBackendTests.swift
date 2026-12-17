@@ -348,10 +348,12 @@ final class PlusRFBBackendTests: XCTestCase {
     @MainActor
     private func assertEnds(_ steps: [ScriptedStream.Step], _ category: RemoteBackendError.Category, _ message: String,
                             opening: RemoteByteStreamEvent = .ready, answer: RemoteCredential? = .password("plusrfb"),
-                            options: RFBOptions = .standard, chunkings: [StreamChunking] = EngineRun.fourWays,
+                            options: @autoclosure () -> RFBOptions = .standard,
+                            chunkings: [StreamChunking] = EngineRun.fourWays,
                             file: StaticString = #filePath, line: UInt = #line) {
         for chunking in chunkings {
-            let run = EngineRun(steps, chunking: chunking, opening: opening, options: options, answer: .give(answer)).connected()
+            let run = EngineRun(steps, chunking: chunking, opening: opening, options: options(),
+                                answer: .give(answer)).connected()
             XCTAssertTrue(run.waitForEnd(), "\(message) \(chunking)", file: file, line: line)
             XCTAssertEqual(run.delegate.end, .some(RemoteBackendError(category, message: message)), "\(chunking)", file: file, line: line)
             run.turn(seconds: 0.001)
@@ -360,9 +362,7 @@ final class PlusRFBBackendTests: XCTestCase {
     }
 
     /// Every case of `RFBFailure` that a script can bring about, and its
-    /// sentence. Left out: the three of the account login (the wrong kind of
-    /// credential, one it cannot carry, and its parameters), which join with
-    /// that login, and the internal error, which no host can cause. The
+    /// sentence. Left out: the internal error, which no host can cause. The
     /// limits of time, memory and output, and a port that is none, have
     /// tests of their own below.
     @MainActor
@@ -397,8 +397,8 @@ final class PlusRFBBackendTests: XCTestCase {
             assertEnds([.send(version + [0] + u32(30) + Array("Too many".utf8)), .end(end)], .connection,
                        "The host refused the connection: Too many.")
         }
-        assertEnds([.send(version + [5, 30, 33, 36, 2, 35])], .connection,
-                   "The host offers only sign-in methods this app does not support (numbers 30, 33, 36, 2, 35).")
+        assertEnds([.send(version + [3, 33, 36, 35])], .connection,
+                   "The host offers only sign-in methods this app does not support (numbers 33, 36, 35).")
 
         // The sign-in.
         assertEnds([.send(password)], .authentication, "No password is saved for this host.", answer: nil)
@@ -409,6 +409,21 @@ final class PlusRFBBackendTests: XCTestCase {
         assertEnds([.send(password), .expect(version + [2] + hex("69 9c 4a a8 87 26 a0 f0 cc 4f 72 53 87 6f 67 c7")),
                     .end(.closedByPeer)], .authentication, "The host rejected the password.")
         assertEnds([.send(version + [1, 1, 0, 0, 0, 1] + reason("no"))], .connection, "The host ended the sign-in: no.")
+
+        // The account login of a Mac (rfb.md 15.2, 15.3).
+        let account = version + [1, 30] + ServerBytes.loginFields
+        let ann = RemoteCredential.usernamePassword(username: "ann", password: "xyz")
+        assertEnds([.send(version + [1, 30, 0, 2, 0x02, 0x01])], .connection,
+                   "The host sent sign-in values this app refuses (key size 513 bytes).", answer: ann)
+        assertEnds([.send(account)], .authentication, "No password is saved for this host.", answer: nil)
+        assertEnds([.send(account)], .authentication, "This host asks for an account name as well as a password.",
+                   answer: .password("xyz"))
+        assertEnds([.send(account)], .authentication,
+                   "The account name or the password cannot be used with this sign-in: each may be at most 63 bytes.",
+                   answer: .usernamePassword(username: String(repeating: "n", count: 64), password: "xyz"))
+        assertEnds([.send(account), .expect(version + [30] + ServerBytes.loginReply),
+                    .send([0, 0, 0, 1] + reason("Authentication failed"))], .authentication, "Authentication failed.",
+                   answer: ann, options: ServerBytes.loginOptions())
 
         // ServerInit.
         assertEnds([.send(version + [1, 1] + ServerBytes.accepted + ServerBytes.serverInit(width: 0, height: 600))], .connection,
