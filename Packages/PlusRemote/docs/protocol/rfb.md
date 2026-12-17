@@ -4946,7 +4946,7 @@ one, in one piece; and then one more incremental request for each update that
 came. In five of the six no whole picture came within 20 seconds. Those five
 got 66 to 101 rectangles with pixels in 66 to 102 updates, and in the four
 whose rectangles were written down, each one written down was at most 328 by
-60 pixels and lay within the top 80 rows of the screen. In the first of the
+60 pixels and lay within the top 60 rows of the screen. In the first of the
 six the whole picture came 5.3 seconds after connected. The last five runs
 differed in one thing, changed for the trial: the incremental request of the
 first piece was held back until the first update began to arrive. In all five

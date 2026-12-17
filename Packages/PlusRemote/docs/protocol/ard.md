@@ -1768,10 +1768,10 @@ client neither shows nor keeps them. [own capture, 2026-12-13, Apple's viewer
 logged in; own capture, 2026-12-16, Apple's viewer in a Standard session; our
 choice] After a type 30 login the same Mac sent PlusRFB, on the same day as
 section 33.8, a name field 22 bytes shorter than the one there, with the same
-size and pixel format. So, unless the
-name had changed, the 22 bytes come with Apple's login and not with type 30,
-on that Mac. Our rule reads such a field as it is: with no zero byte in it,
-the whole field is the name. [rfb.md, sections 3.10 and 18.8; inferred]
+size and pixel format. So, unless the name had changed, the 22 bytes come with
+Apple's login and not with type 30, on that Mac. Our rule reads such a field as
+it is: with no zero byte in it, the whole field is the name. [rfb.md, sections
+3.10 and 18.8; inferred]
 
 Then the four messages of step 8. Each starts with a type byte and one unused
 byte, which we send as zero. SetEncodings, the last of them, is RFB's own
