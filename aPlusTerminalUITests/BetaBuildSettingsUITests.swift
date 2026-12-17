@@ -62,10 +62,10 @@ final class BetaBuildSettingsUITests: XCTestCase {
         XCTAssertTrue(texts.contains("settings.vncBackend"), "Monitor VNC backend picker identifier not found by the walk")
         XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Monitor VNC backend") },
                       "walk never saw the Monitor VNC backend row")
-        // Where the choice is made, the footer says what PlusRFB cannot do
-        // yet: the card a Mac answers it with names no backend.
-        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("PlusRFB cannot sign in to a Mac yet") },
-                      "the Diagnostics footer does not say that PlusRFB cannot sign in to a Mac")
+        // Where the choice is made, the footer says what PlusRFB is and when
+        // a change takes effect.
+        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("applies the next time a Monitor connects. PlusRFB is our own VNC client, under test.") },
+                      "the Diagnostics footer does not say what the backend choice does")
         // Same coverage landmarks as the App Store test.
         for landmark in ["Capture console output", "Customize key bar", "Third-Party Notices"] {
             XCTAssertTrue(texts.contains(landmark), "walk never reached \"\(landmark)\"")
