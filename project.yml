@@ -90,10 +90,10 @@ packages:
 # the SAME app minus meshyy (brief 1.0.4 §1: App Review tests the uploaded
 # binary, and guideline 2.3.1 forbids dormant features, so a runtime "off"
 # isn't enough). Two targets, one template:
-#   aPlusTerminal          beta/TestFlight — links Meshyy and PlusRFB and
+#   aPlusTerminal          beta/TestFlight — links Meshyy, PlusRFB, PlusARD and
 #                          compiles with MESHYY. What develop, CI, Run and
 #                          Test use.
-#   aPlusTerminalAppStore  App Store candidate — no Meshyy package, no PlusRFB,
+#   aPlusTerminalAppStore  App Store candidate — no Meshyy, no PlusRFB or PlusARD,
 #                          no MESHYY.
 #                          Same bundle id, Info.plist, entitlements and widget.
 # Every meshyy entry point in the sources is wrapped in `#if MESHYY`.
@@ -121,7 +121,7 @@ targetTemplates:
       - package: RoyalVNCKit
       # Only RemoteCore. A product listed here is linked into BOTH app
       # targets, so a beta-only backend belongs in aPlusTerminal's own list
-      # instead, like Meshyy: PlusRFB is there. PlusARD has no code yet.
+      # instead, like Meshyy: PlusRFB and PlusARD are there.
       - package: PlusRemote
         product: RemoteCore
     settings:
@@ -174,6 +174,10 @@ targets:
       # there is linked into the App Store target too.
       - package: PlusRemote
         product: PlusRFB
+      # Beta only until 6f makes it the Mac's default: our own Apple Screen
+      # Sharing client, behind Settings, Diagnostics, Mac monitor backend.
+      - package: PlusRemote
+        product: PlusARD
     settings:
       base:
         # Target level, not project level: here `$(inherited)` picks up the
@@ -279,6 +283,10 @@ targets:
       # the host app at run time (the RemoteCore entry above says why).
       - package: PlusRemote
         product: PlusRFB
+        link: false
+      # The same for PlusARD, which the same file imports.
+      - package: PlusRemote
+        product: PlusARD
         link: false
   aPlusTerminalUITests:
     type: bundle.ui-testing

@@ -24,6 +24,10 @@ final class VNCMonitorManager {
     private let sshServers: () -> [Server]
     private let makeBridge: (Server) -> VNCCursorBridge
 
+    /// Keeps what a Mac proved about itself with its monitor, at once
+    /// (`ServerStore.saveMacHostRecord`): the entry as the connection used it.
+    private let saveHostRecord: (MacHostRecord, Server) -> Void
+
     /// The clock and the sleep every session's input uses, and the sleep in
     /// `afterReleasingInput`. A seam for tests.
     private let inputClock: VNCInputClock
@@ -44,16 +48,20 @@ final class VNCMonitorManager {
         self.inputClock = inputClock
         self.makeConnection = makeConnection ?? { server in
             #if MESHYY
-            // Beta builds: the backend a tester chose in Settings, read
-            // anew for every connect a person starts (`VNCBackendChoice`).
-            // The session's one quiet retry after a drop does not come
-            // here: it rebuilds the backend that dropped.
-            return VNCBackendChoice.current.makeBackend(for: server)
+            // Beta builds: the backend a tester chose in Settings (for a
+            // Mac, PlusARD when chosen), read anew for every connect a
+            // person starts (`VNCBackendChoice.backend(for:)`). The
+            // session's one quiet retry after a drop does not come here: it
+            // rebuilds the backend that dropped.
+            return VNCBackendChoice.backend(for: server)
             #else
             return RoyalVNCConnectionAdapter(server: server)
             #endif
         }
         self.resolveServer = { [weak serverStore] id in serverStore?.server(for: id) }
+        self.saveHostRecord = { [weak serverStore] record, server in
+            serverStore?.saveMacHostRecord(record, learntWith: server)
+        }
         self.sshServers = sshServers ?? { [weak serverStore] in
             (serverStore?.servers ?? []).filter { $0.kind == .ssh }
         }
@@ -100,6 +108,7 @@ final class VNCMonitorManager {
             makeConnection: makeConnection,
             inputClock: inputClock
         )
+        session.onHostRecordLearnt = saveHostRecord
         // Cursor bridge: an explicitly linked OR host-matched saved SSH
         // server streams the real pointer position (macOS reports none). The
         // session starts/stops it with its state.

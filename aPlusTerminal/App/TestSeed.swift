@@ -133,6 +133,8 @@ enum TestSeed {
     @MainActor
     static func applyVNCBackend(of seed: SeedServer, to settings: AppSettings) {
         settings.vncBackend = seed.backend ?? .royalVNC
+        // A seeded run measures the backend it names, on a Mac too.
+        settings.vncMacBackend = .sameAsOthers
         print("TESTSEED: vnc backend \(settings.vncBackend.rawValue)")
     }
     #endif

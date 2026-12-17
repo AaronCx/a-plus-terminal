@@ -662,6 +662,10 @@ final class VNCMonitorSession: Identifiable, Hashable {
         }
     }
     @ObservationIgnored var onStateChange: (() -> Void)?
+    /// Keeps a Mac's host record with the saved monitor (set by the
+    /// manager): the record, and the entry as the connection that learnt it
+    /// used it.
+    @ObservationIgnored var onHostRecordLearnt: ((MacHostRecord, Server) -> Void)?
 
     private let passwords: PasswordStore
     private let makeConnection: (Server) -> any RemoteDesktopBackend
@@ -810,6 +814,14 @@ final class VNCMonitorSession: Identifiable, Hashable {
         frameTelemetry.recordQuality(server.effectiveVNCQuality)
         frameTelemetry.recordBackend(VNCBackendChoice.shortName(of: fresh))
         fresh.statsSink = frameTelemetry
+        // What PlusARD learns about the Mac is kept the moment it is learnt,
+        // not at `.connected`: a sign-in whose proof was right and that then
+        // failed is remembered too, so the next connection treats the Mac
+        // as proved and plain VNC never starts there by itself.
+        let builtFor = server
+        VNCBackendChoice.observeHostRecord(of: fresh) { [weak self] record in
+            self?.hostRecordLearnt(record, builtFor: builtFor)
+        }
         #endif
         connection = fresh
         // A new connection starts with nothing down on the host: no button,
@@ -818,6 +830,18 @@ final class VNCMonitorSession: Identifiable, Hashable {
         fresh.delegate = self
         state = newState
         fresh.connect()
+    }
+
+    /// A connection to `builtFor` learnt the Mac's host record: the saved
+    /// monitor keeps it (the store refuses it once the entry has moved to
+    /// another address), and so does this session's copy while it names the
+    /// same Mac, for the next connection it makes itself (the quiet retry)
+    /// and so that the saved entry and this copy stay equal.
+    func hostRecordLearnt(_ record: MacHostRecord, builtFor: Server) {
+        onHostRecordLearnt?(record, builtFor)
+        if server.sharesMacAddress(with: builtFor) {
+            server.macHostRecord = record
+        }
     }
 
     /// Resolve the stored credential for the backend's request. An account
@@ -907,7 +931,7 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
                 // Beta builds: the same backend as the connection that
                 // dropped, not the one Settings may name by now.
                 quietRetryBackend = connection.flatMap { dropped in
-                    VNCBackendChoice(builtAs: dropped)?.makeBackend(for: server)
+                    VNCBackendChoice.rebuilt(like: dropped, for: server)
                 }
                 #endif
                 openConnection(as: .reconnecting)

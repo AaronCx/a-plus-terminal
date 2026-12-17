@@ -27,7 +27,9 @@
 #      (VNCFrameTelemetry, VNCTelemetryOverlay, vncTelemetryOverlay); and for
 #      the beta-only switch to our own VNC client: its Settings label, its
 #      type (VNCBackendChoice), and PlusRFB itself, every symbol, type name
-#      and string of the module, until step 5 makes it the default;
+#      and string of the module, until step 5 makes it the default; and the
+#      same for PlusARD, our own Apple Screen Sharing client, and its Mac
+#      monitor switch (VNCMacBackendChoice), until 6f;
 #   3. no Meshyy framework or file anywhere in the bundle;
 #   4. `otool -L` links nothing Meshyy;
 #   5. no QUIC symbol is imported from Network.framework. Plain "quic" STRINGS
@@ -94,6 +96,8 @@ copy_needles+=("Monitor telemetry overlay" "frame statistics on the Monitor scre
 # The Monitor's VNC backend switch (Settings → Diagnostics): the picker's
 # label, 19 bytes, so it also holds on an archive.
 copy_needles+=("Monitor VNC backend")
+# The Mac monitor's backend switch, beside it: its label, 19 bytes.
+copy_needles+=("Mac monitor backend")
 # Distinctive enough to match in any case — also catches prose such as a
 # privacy-policy paragraph about "the optional scroll trace". The rest are the
 # scroll trace's type/symbol names (ScrollTrace*, scrollTrace*, the tracer, the
@@ -120,6 +124,11 @@ icase_needles+=("vncframetelemetry" "vnctelemetry" "vnc_telemetry")
 # RemoteCore of it is linked into the App Store target. Step 5 deletes
 # "plusrfb" here.
 icase_needles+=("plusrfb" "vncbackendchoice")
+# PlusARD the same way until 6f makes it the Mac's default: the module's name
+# and the Mac monitor switch's type and key (VNCMacBackendChoice,
+# vncMacBackendChoice). check-plusremote.sh leaves out "plusard" for the
+# same reason as "plusrfb".
+icase_needles+=("plusard" "vncmacbackend")
 quic_symbols='NWProtocolQUIC|NWParametersC4quic|_nw_quic_|nw_protocol_copy_quic|nw_protocol_options_is_quic'
 
 plist_value() {  # plist_value <plist> <key> — prints the value as JSON, or nothing
