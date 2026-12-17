@@ -40,6 +40,17 @@ enum VNCBackendChoice: String, CaseIterable, Identifiable, Decodable {
         stored(in: .standard)
     }
 
+    /// The name of a backend that was built, for the overlay and a perf log:
+    /// the choice's raw value, or the type's own name for any other backend
+    /// (a test's). Read from the object, not from the setting, so the
+    /// overlay cannot name a backend that is not the one running.
+    @MainActor
+    static func shortName(of backend: any RemoteDesktopBackend) -> String {
+        if backend is PlusRFBBackend { return VNCBackendChoice.plusRFB.rawValue }
+        if backend is RoyalVNCConnectionAdapter { return VNCBackendChoice.royalVNC.rawValue }
+        return String(describing: type(of: backend))
+    }
+
     /// A new, unconnected backend for this monitor.
     @MainActor
     func makeBackend(for server: Server) -> any RemoteDesktopBackend {

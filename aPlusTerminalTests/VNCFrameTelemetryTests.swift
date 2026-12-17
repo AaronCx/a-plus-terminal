@@ -291,6 +291,53 @@ final class VNCFrameTelemetryCoreTests: XCTestCase {
         XCTAssertEqual(totals.updates, 1)
         XCTAssertEqual(totals.bytes, 9)
     }
+
+    /// A present counts a server frame when the marker read at the last end
+    /// of an update shows another index than the last one counted.
+    func testServerFramesAreDistinctIndicesThatReachTheScreen() {
+        var core = Core(now: 10)
+        core.recordPresentedFrame(at: 10.0)
+        XCTAssertEqual(core.totals(at: 10).serverFrames, 0, "no marker read yet: nothing to count")
+
+        core.recordFrameMarker(VNCFrameMarker.Reading(index: 5, torn: false))
+        core.recordPresentedFrame(at: 10.1)
+        core.recordPresentedFrame(at: 10.2)   // the same picture again
+        XCTAssertEqual(core.totals(at: 10.2).serverFrames, 1)
+
+        // A refresh update that carries the same frame: presented, not new.
+        core.recordFrameMarker(VNCFrameMarker.Reading(index: 5, torn: false))
+        core.recordPresentedFrame(at: 10.3)
+        XCTAssertEqual(core.totals(at: 10.3).serverFrames, 1)
+
+        // Two updates before one present: only the newest reaches the screen.
+        core.recordFrameMarker(VNCFrameMarker.Reading(index: 6, torn: false))
+        core.recordFrameMarker(VNCFrameMarker.Reading(index: 7, torn: false))
+        core.recordPresentedFrame(at: 10.4)
+        XCTAssertEqual(core.totals(at: 10.4).serverFrames, 2)
+
+        // A torn marker is counted, and leaves the index as it was.
+        core.recordFrameMarker(VNCFrameMarker.Reading(index: 9, torn: true))
+        core.recordPresentedFrame(at: 10.5)
+        var totals = core.totals(at: 10.5)
+        XCTAssertEqual(totals.serverFrames, 2)
+        XCTAssertEqual(totals.tornMarkers, 1)
+
+        // After the loop the index starts again at 0: a new frame.
+        core.recordFrameMarker(VNCFrameMarker.Reading(index: 0, torn: false))
+        core.recordPresentedFrame(at: 10.6)
+        totals = core.totals(at: 10.6)
+        XCTAssertEqual(totals.serverFrames, 3)
+        XCTAssertEqual(totals.framesPresented, 7)
+
+        XCTAssertEqual(core.snapshot(at: 10.95).serverFramesPerSecond, 3, "all three in the last second")
+        XCTAssertEqual(core.snapshot(at: 11.45).serverFramesPerSecond, 1, "the first two have left the window")
+        XCTAssertEqual(core.snapshot(at: 11.7).serverFramesPerSecond, 0)
+        XCTAssertEqual(core.retainedEventCount, 0, "expired server frames are dropped too")
+
+        core.reset(at: 12)
+        core.recordPresentedFrame(at: 12.1)
+        XCTAssertEqual(core.totals(at: 12.1).serverFrames, 0, "a reset forgets the last marker")
+    }
 }
 
 // MARK: - The lock-guarded collector
@@ -347,6 +394,8 @@ final class VNCFrameTelemetryTests: XCTestCase {
         let telemetry = VNCFrameTelemetry(clock: { clock.now })
         telemetry.recordFramebufferSize(width: 2560, height: 1440)
         telemetry.recordQuality(.sharp)
+        telemetry.recordBackend("plusrfb")
+        telemetry.readsFrameMarker = true
         telemetry.recordUpdate(rectangleEncodings: [16], decode: 0.002, byteCount: 100)
         telemetry.recordPresentedFrame()
         telemetry.recordPresentWait(seconds: 0.0004)
@@ -369,6 +418,8 @@ final class VNCFrameTelemetryTests: XCTestCase {
         XCTAssertEqual(report.framebufferWidth, 2560)
         XCTAssertEqual(report.framebufferHeight, 1440)
         XCTAssertEqual(report.quality, .sharp, "the quality is the connection's, not the window's")
+        XCTAssertEqual(report.backend, "plusrfb", "the backend too, recorded by the session after each reset")
+        XCTAssertTrue(report.readsFrameMarker, "the probe stays on for the next connection of a perf run")
     }
 
     func testCallbackTimerAddsUpItsCallbacksAndStartsOverWhenTaken() {
@@ -453,6 +504,10 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
         report.framebufferWidth = 1920
         report.framebufferHeight = 1080
         report.quality = .fast
+        report.backend = "plusrfb"
+        report.snapshot.serverFramesPerSecond = 41.06
+        report.totals.serverFrames = 902
+        report.totals.tornMarkers = 3
         return report
     }
 
@@ -465,7 +520,7 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
             "presented 14.9 fps",
             "1.84 MB/s  tight",
             "present wait 0.42 ms (max 1.20)",
-            "1920x1080  fast",
+            "1920x1080  fast  plusrfb",
         ])
 
         // The present-wait line is only there once the renderer reports a wait.
@@ -477,7 +532,19 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
             "wait 12.0 ms  app 6.2 ms",
             "presented 14.9 fps",
             "1.84 MB/s  tight",
-            "1920x1080  fast",
+            "1920x1080  fast  plusrfb",
+        ])
+
+        // The server-frames line only while a perf run reads the marker.
+        report.readsFrameMarker = true
+        XCTAssertEqual(report.lines, [
+            "updates 58.2/s  rects 131/s",
+            "decode 3.1 ms (max 9.8)",
+            "wait 12.0 ms  app 6.2 ms",
+            "presented 14.9 fps",
+            "server frames 41.1/s  torn 3",
+            "1.84 MB/s  tight",
+            "1920x1080  fast  plusrfb",
         ])
 
         XCTAssertEqual(VNCFrameTelemetry.Report().lines, [
@@ -513,6 +580,7 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
             "decodeMeanMs": 3.14, "decodeMaxMs": 9.8,
             "readWaitMeanMs": 12, "callbackMeanMs": 6.25, "updateMeanMs": 21.39,
             "presentedPerSec": 14.9, "bytesPerSec": 1_840_000,
+            "serverFramesPerSec": 41.1, "totalServerFrames": 902, "tornMarkers": 3,
             "presentWaitMeanMs": 0.42, "presentWaitMaxMs": 1.2,
             "fbWidth": 1920, "fbHeight": 1080,
             "totalUpdates": 1_400, "totalRects": 3_100, "totalFrames": 360, "totalBytes": 44_000_000,
@@ -525,12 +593,15 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
         }
         XCTAssertEqual(object["encoding"] as? String, "tight")
         XCTAssertEqual(object["quality"] as? String, "fast", "the preset that ran")
+        XCTAssertEqual(object["backend"] as? String, "plusrfb", "the backend that ran")
         XCTAssertEqual(object["encodings"] as? [String: Int], ["tight": 120, "copyRect": 11])
         XCTAssertEqual(object["totalEncodings"] as? [String: Int], ["tight": 2_900, "copyRect": 200])
-        XCTAssertEqual(Set(object.keys), Set(numbers.keys).union(["encoding", "encodings", "totalEncodings", "quality"]),
+        XCTAssertEqual(Set(object.keys),
+                       Set(numbers.keys).union(["encoding", "encodings", "totalEncodings", "quality", "backend"]),
                        "every key is accounted for above")
         // Whole numbers of things are written as integers.
-        for key in ["bytesPerSec", "fbWidth", "fbHeight", "totalUpdates", "totalRects", "totalFrames", "totalBytes"] {
+        for key in ["bytesPerSec", "fbWidth", "fbHeight", "totalUpdates", "totalRects", "totalFrames", "totalBytes",
+                    "totalServerFrames", "tornMarkers"] {
             XCTAssertNotNil(object[key] as? Int, key)
         }
         XCTAssertTrue(json.contains(#""bytesPerSec":1840000,"#), "an integer, not 1840000.0: \(json)")
@@ -542,6 +613,7 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
         }
         XCTAssertEqual(idle["encoding"] as? String, "none")
         XCTAssertEqual(idle["quality"] as? String, "balanced")
+        XCTAssertEqual(idle["backend"] as? String, "", "no connection has named one yet")
         XCTAssertEqual(idle["encodings"] as? [String: Int], [:])
     }
 }
@@ -630,6 +702,20 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         session.reconnect(applying: server)
         XCTAssertEqual(created.count, 2)
         XCTAssertEqual(session.frameTelemetry.report().quality, .fast)
+    }
+
+    /// The overlay's `backend` names the object each connection was built
+    /// as, not the setting: a test's backend by its type.
+    func testSessionNamesEachConnectionsBackend() {
+        let server = Server(name: "studio", host: "h", username: "", kind: .vncMonitor, vncAuthMethod: VNCAuthMethod.none)
+        let session = VNCMonitorSession(
+            server: server,
+            passwords: PasswordStore(secrets: InMemorySecretStore()),
+            makeConnection: { _ in TelemetryFeedingConnection() }
+        )
+        XCTAssertEqual(session.frameTelemetry.report().backend, "")
+        session.connect()
+        XCTAssertEqual(session.frameTelemetry.report().backend, "TelemetryFeedingConnection")
     }
 
     /// The adapter's handler for the SDK's per-message hook, with a callback

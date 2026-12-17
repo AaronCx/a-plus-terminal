@@ -453,6 +453,8 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         needsFullCopy = false
         #if MESHYY
         let started = clock()
+        // The collector this update reports to, read under the lock.
+        let probe = telemetry
         #endif
         // Nothing may still be reading the texture this overwrites. The
         // presents get a deadline: a GPU that never completes must not stall
@@ -524,6 +526,11 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         }
         #if MESHYY
         let copySeconds = clock() - started
+        // Perf runs against the test server: its frame marker, read here,
+        // after the copy is timed and while the frame cannot be presented yet
+        // (`writing` holds presents back), so the present that shows this
+        // frame counts its index. Nothing is read while the probe is off.
+        probe?.recordFrameMarker(from: framebuffer)
         #endif
 
         lock.lock()
