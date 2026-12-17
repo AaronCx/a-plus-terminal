@@ -722,7 +722,7 @@ final class SessionManagerTests: XCTestCase {
         XCTAssertEqual(session.agentMonitor.status, .none, "latched without any status transition")
 
         let expected = "agent-\(custom.id)"
-        try await waitFor("Live Activity to carry the custom icon name", timeout: 5) {
+        try await waitFor("Live Activity to carry the custom icon name") {
             Activity<SessionActivityAttributes>.activities.contains { activity in
                 activity.content.state.sessions.contains { $0.id == session.id && $0.agentIconName == expected }
             }
