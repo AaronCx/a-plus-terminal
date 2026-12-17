@@ -2786,31 +2786,41 @@ and five for the flush, and a stream that goes on has no header. So each
 pasteboard message begins a stream of its own. [scratch check, 2026-12-13, the
 zlib 1.2.12 of macOS 27.2.1; inferred]
 
-**Our decoder does not need to know.** The first two bytes tell. A new
-decompressor accepts only 66 of the 65,536 values two bytes can have as the
-beginning of a stream, all with a first byte that ends in the hexadecimal
-digit 8. In 6,000 test streams, with every compression level, several window
-sizes and all strategies, none of the 66,000 pieces that continued a stream
-began with such a value, and every piece that began a stream did. [scratch
-check, 2026-12-13, the zlib 1.2.12 of macOS 27.2.1]
+**For the cursor shape and the pasteboard our decoder does not need to know.**
+The first two bytes tell. A new decompressor accepts only 66 of the 65,536
+values two bytes can have as the beginning of a stream, all with a first byte
+that ends in the hexadecimal digit 8. In 6,000 test streams, with every
+compression level, several window sizes and all strategies, none of the 66,000
+pieces that continued a stream began with such a value, and every piece that
+began a stream did. [scratch check, 2026-12-13, the zlib 1.2.12 of macOS
+27.2.1]
 
-So for each compressed thing:
+So for each shape of the cursor (1104) and each pasteboard message (31):
 
 1. Give its first two bytes to a new decompressor. If it accepts them, this
    piece begins a stream: use the new decompressor and throw the old one away.
-2. If it refuses them, the piece continues the stream that this encoding
-   number had before. Give the whole piece to that decompressor.
+2. If it refuses them, the piece continues the stream that this encoding or
+   message had before. Give the whole piece to that decompressor.
 3. If there was none before, the data is damaged: end the session. The same
    for a piece of fewer than two bytes, unless the rectangle has no pixels.
 
-Encoding 6 and encoding 16 each have a decompressor of their own; so will each
-of 1000 to 1002 if they are ever listed. Should a continued piece fail there,
-the next thing to try is one decompressor shared by encodings 6 and 1000 to
-1002. The overlay counts, for each encoding, how many pieces began a stream:
-the first session with a picture that moves then answers the question for
-good. Our two sessions with a whole screen had one rectangle each, and so one
-piece, which began its stream as it has to. (Q23, E11) [own observation,
-2026-12-13, a whole screen; our choice]
+The overlay counts how many shapes of the cursor began a stream: the first
+session in which the pointer changes its shape several times answers the
+question for 1104 (Q23, E14). [our choice]
+
+**The zlib picture (6) and ZRLE (16) do not follow these steps.** Each has one
+stream for the whole session and a decompressor of its own, as rfb.md,
+sections 7.9 and 7.7, have it, and their decoder is PlusRFB's. There a stream
+that ends and a piece that the decompressor refuses each end the session, and
+no piece is taken as the start of a new stream. Our two sessions with a whole
+screen had one rectangle each, and so one piece, which began its stream as it
+has to; the sessions of 2026-12-16 below bear the rule out. [rfb.md, sections
+7.7 and 7.9; own observation, 2026-12-13, a whole screen; our choice]
+
+1000 to 1002 would each have a decompressor of their own too, if they were
+ever listed. Whether they share one stream with 6, as their shared
+compression step in the table above could mean, is open (Q23). [write-up,
+section 8.9.3; our choice; needs our own observation]
 
 **It has been answered for 16 and 6.** In our three sessions of 2026-12-16
 every rectangle of ZRLE, and every one of the zlib picture, decompressed in
@@ -6686,7 +6696,7 @@ keeps its row and its number, and says so.
 | Q20 | A2 | The keysyms for Option, Command and fn, and what the four extra keysyms are (sections 14.2 and 14.3) | the keyboard of A2 | E19, E37 |
 | Q21 | A2 | Whether the clipboard comes by itself, and the layout of the clipboard request (section 16.3) | receiving the clipboard, if the Mac does not send it by itself | E17, E37 |
 | Q22 | A2 | Whether a Mac takes text beyond Latin-1 from a client, and how (section 16.2) | nothing: Latin-1 works without it | E18 |
-| Q23 | A2 | **Answered for 16 and 6:** one compression stream for the whole session, also for a picture that moves (section 12.4). Left is whether the cursor shapes (1104) go on in one stream | nothing: the rule of section 12.4 works either way | E11, done for this; E14 for 1104 |
+| Q23 | A2 | **Answered for 16 and 6:** one compression stream for the whole session, also for a picture that moves (section 12.4). Left is whether the cursor shapes (1104) go on in one stream, and, should 1000 to 1002 ever be listed, whether they share one stream with 6 | nothing: the rule of section 12.4 works either way for 1104, and 1000 to 1002 are not listed | E11, done for this; E14 for 1104 |
 | Q24 | A2 | The layouts of encodings 1000, 1001 and 1002 (section 12.5) | a smaller or lossy picture in A2 | E24 for 1002, the same kind of capture for the others |
 | Q25 | A2 | The ten questions about the adaptive tiles (section 12.6) | the adaptive tiles | E25 |
 | Q26 | A2 | **Answered in part:** the complete list of Apple's viewer, twice (section 12.1); a Mac sends 16, 6 and 0, each when no other picture stands before it in our list, and 1011 for Apple's; for the cursor it prefers 1104 to -239 wherever they stand, and sends -239 where 1104 is not listed; for the size it sends 1105 when 1101 is listed, -223 when it is not, and nothing when neither 1101 nor -223 is (sections 3.4, 12.1 and 33.9). Left is what 1101 is, since none ever came, and whether a list without some of the numbers from 1104 to 1110 changes what comes | nothing: we list 1101 and -223 | E11, done for the pictures; E6 and E37, done for Apple's list; E10, done for ours on one Mac |
@@ -6854,7 +6864,7 @@ observation]
 | E11 | A2 | **Done in part** (sections 33.7 to 33.9): 16 and 6 came for a still screen and for a moving one, each in one stream for the session; ZRLE's compact pixel has 3 bytes, and its bytes of red and blue were where Raw had them in the same format. **Left:** a picture looked at, to see that red is red, and the zlib picture's pixels (Q23, Q26, Q59) | One run each with 16 and with 6 first in the list, a red area on the screen, and one whole picture decoded and looked at | login; any moving picture, with a red area that stays |
 | E12 | A2 | **Done for the first part** (section 33.8): changes come by themselves after the automatic updates message. **Left:** whether they come without it, on requests alone, and what a slow reader does to them (Q27) | The same session without the message, requests going on; then with it, the client not reading for two seconds, and the largest delay written down | login; any moving picture |
 | E13 | A2 | In which size are pointer positions counted? (Q19) | On a Mac with a Retina screen, click once at the place of a menu in each of the two countings and see which one opens it | login; a Retina display; picture |
-| E14 | A2 | Is section 12.4 right that the first two bytes tell? Answered for 6 and 16, which never began a second stream (Q23) | The counts of E11 for encoding 1104, in a session in which the pointer changes shape several times | login |
+| E14 | A2 | Is section 12.4 right that the first two bytes tell? For 6 and 16, which follow rfb.md instead, no second stream ever began (Q23) | The counts of E11 for encoding 1104, in a session in which the pointer changes shape several times | login |
 | E15 | A2 | Cursor: what "hidden" looks like; whether every new shape is also the current one; whether 1100 follows the mouse (Q29, Q62) | Move over text, over a link and over a window's edge; type in a text field until the pointer goes; move the mouse at the Mac. Write down every rectangle 1104 and 1100 | login; picture; somebody at the Mac for the last part |
 | E16 | A2 | Does arming again after a display layout loop, and is it needed without video? (Q28) | Lock the Mac and log in again, once with the answer of section 11.3 and once without; count layouts and shapes | login; the owner, because the Mac gets locked |
 | E17 | A2 | Clipboard from the Mac: by itself or on request (Q21) | Watch on, copy a word with an accent, wait. If only a status notice comes, the layout of the clipboard request (message 11) has to be found. The second relay shows it (E37). Without that, candidates are the type byte with 3 or with 7 zero bytes after it. They are guesses, to be tried in a session that may break | login |
