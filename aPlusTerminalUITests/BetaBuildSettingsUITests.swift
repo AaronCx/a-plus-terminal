@@ -62,6 +62,13 @@ final class BetaBuildSettingsUITests: XCTestCase {
         XCTAssertTrue(texts.contains("settings.vncBackend"), "Monitor VNC backend picker identifier not found by the walk")
         XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Monitor VNC backend") },
                       "walk never saw the Monitor VNC backend row")
+        // The Mac monitor's switch to PlusARD sits under it; the App Store
+        // test asserts that neither its identifier nor its label is there.
+        XCTAssertTrue(texts.contains("settings.vncMacBackend"), "Mac monitor backend picker identifier not found by the walk")
+        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Mac monitor backend") },
+                      "walk never saw the Mac monitor backend row")
+        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("PlusARD is our own Apple Screen Sharing client") },
+                      "the Diagnostics footer does not say what PlusARD is")
         // Where the choice is made, the footer says what PlusRFB is and when
         // a change takes effect.
         XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("applies the next time a Monitor connects. PlusRFB is our own VNC client, under test.") },

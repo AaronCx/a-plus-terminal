@@ -65,6 +65,13 @@ final class AppStoreBuildSettingsUITests: XCTestCase {
             $0.localizedCaseInsensitiveContains("VNC backend") || $0.localizedCaseInsensitiveContains("PlusRFB")
         }
         XCTAssertTrue(backendHits.isEmpty, "the VNC backend switch in the App Store build's Settings: \(backendHits)")
+        // Nor the Mac monitor's switch to PlusARD, our own Apple Screen
+        // Sharing client, beta-only until 6f (the beta mirror sees it).
+        XCTAssertFalse(texts.contains("settings.vncMacBackend"), "the Mac monitor backend picker is present")
+        let macHits = texts.filter {
+            $0.localizedCaseInsensitiveContains("Mac monitor backend") || $0.localizedCaseInsensitiveContains("PlusARD")
+        }
+        XCTAssertTrue(macHits.isEmpty, "the Mac monitor backend switch in the App Store build's Settings: \(macHits)")
 
         #if !AGENT_NOTIFY
         // Agent notifications are compiled out (project.yml AGENT_NOTIFY_CONDITION
