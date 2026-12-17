@@ -159,6 +159,14 @@ final class AppSettings {
     var vncBackend: VNCBackendChoice {
         didSet { defaults.set(vncBackend.rawValue, forKey: VNCBackendChoice.defaultsKey) }
     }
+
+    /// Which client a Mac monitor connects with (Settings → Diagnostics →
+    /// Mac monitor backend): the Monitor VNC backend's unless a tester picks
+    /// PlusARD, our own Apple Screen Sharing client. Read at every connect
+    /// (`VNCMacBackendChoice.current`).
+    var vncMacBackend: VNCMacBackendChoice {
+        didSet { defaults.set(vncMacBackend.rawValue, forKey: VNCMacBackendChoice.defaultsKey) }
+    }
     #endif
 
     /// The corner the Monitor's floating pill is parked in: one value for
@@ -226,6 +234,7 @@ final class AppSettings {
         #endif
         self.vncTelemetryOverlay = defaults.bool(forKey: Keys.vncTelemetryOverlay)
         self.vncBackend = VNCBackendChoice.stored(in: defaults)
+        self.vncMacBackend = VNCMacBackendChoice.stored(in: defaults)
         #endif
         self.laptopLayoutWhenHalfFolded = defaults.object(forKey: Keys.laptopLayoutWhenHalfFolded) as? Bool ?? true
         // A missing value, or one this build does not know: the default corner.

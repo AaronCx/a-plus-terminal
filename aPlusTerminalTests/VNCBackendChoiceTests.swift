@@ -63,8 +63,10 @@ final class VNCBackendChoiceTests: XCTestCase {
 
         let ours = VNCBackendChoice.plusRFB.makeBackend(for: server)
         XCTAssertEqual(String(describing: type(of: ours)), "PlusRFBBackend")
-        let configuration = try XCTUnwrap(Mirror(reflecting: ours).descendant("configuration"),
-                                          "PlusRFBBackend keeps its configuration")
+        // Its machinery, the configuration with it, lives in its core
+        // since 6b.
+        let configuration = try XCTUnwrap(Mirror(reflecting: ours).descendant("core", "configuration"),
+                                          "PlusRFBBackend keeps its configuration in its core")
         XCTAssertEqual(Mirror(reflecting: configuration).descendant("host") as? String, "127.0.0.1")
         XCTAssertEqual(Mirror(reflecting: configuration).descendant("port") as? Int, 5975)
         let quality = try XCTUnwrap(Mirror(reflecting: configuration).descendant("quality"))

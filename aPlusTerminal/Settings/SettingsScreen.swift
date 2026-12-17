@@ -167,10 +167,16 @@ struct SettingsScreen: View {
                         }
                     }
                     .accessibilityIdentifier("settings.vncBackend")
+                    Picker("Mac monitor backend", selection: $settings.vncMacBackend) {
+                        ForEach(VNCMacBackendChoice.allCases) { choice in
+                            Text(choice.label).tag(choice)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.vncMacBackend")
                 } header: {
                     Text("Diagnostics")
                 } footer: {
-                    Text("The overlay shows frame statistics on the Monitor screen: update rate, decode time, frames presented, data rate and encoding. They are measured on this phone and nothing leaves it. The backend applies the next time a Monitor connects. PlusRFB is our own VNC client, under test.")
+                    Text("The overlay shows frame statistics on the Monitor screen: update rate, decode time, frames presented, data rate and encoding. They are measured on this phone and nothing leaves it. The backend applies the next time a Monitor connects. PlusRFB is our own VNC client, under test. PlusARD is our own Apple Screen Sharing client for Mac monitors, encrypted, under test; it never sends this phone's clipboard.")
                 }
                 #endif
 

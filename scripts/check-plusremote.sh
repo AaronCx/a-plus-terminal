@@ -5,11 +5,11 @@
 # clients behind it are reached from one place each:
 #   1. only the files listed below import RoyalVNCKit: the RoyalVNC backend
 #      and its Quality preset. The list may only shrink.
-#   2. only the beta switch imports PlusRFB, and that file is wholly inside
-#      `#if MESHYY`: its first line opens the condition, its last line closes
-#      it, and nothing between them closes it or leaves it by an `#else`. So
-#      the App Store target compiles none of it.
-# RemoteCore and PlusRFB come from the package PlusRemote, which lives at
+#   2. only the beta switch imports PlusRFB or PlusARD, and that file is
+#      wholly inside `#if MESHYY`: its first line opens the condition, its
+#      last line closes it, and nothing between them closes it or leaves it by
+#      an `#else`. So the App Store target compiles none of it.
+# RemoteCore, PlusRFB and PlusARD come from the package PlusRemote, which lives at
 # https://github.com/AaronCx/a-plus-vnc and holds its own rules there
 # (scripts/check-package.sh): no dependencies, the import allow-list, the
 # clean-room list, no personal hosts. scripts/check-deps.sh pins it here.
@@ -26,8 +26,8 @@ export LC_ALL=C
 # in the commit that removes that file's import, never add one.
 kit_importers="aPlusTerminal/VNC/RoyalVNCConnectionAdapter.swift
 aPlusTerminal/VNC/VNCQualityPreset.swift"
-# The only app file that may import PlusRFB: the beta-only switch between
-# RoyalVNC and our own client.
+# The only app file that may import PlusRFB or PlusARD: the beta-only switch
+# between RoyalVNC and our own clients.
 plusrfb_importer="aPlusTerminal/VNC/VNCBackendChoice.swift"
 # An import line up to the module's name: at the start of a line or after a
 # semicolon, behind a block comment, attributes, an access level, a kind
@@ -75,8 +75,10 @@ only RoyalVNCKit "$kit_importers" \
 # 2. Both app targets build into one products folder, so an import outside
 #    the condition might find the module by accident; this rule does not rely
 #    on the compiler for it.
-only PlusRFB "$plusrfb_importer" \
-    "Only $plusrfb_importer may: our own VNC client is beta-only, behind its switch."
+for module in PlusRFB PlusARD; do
+    only "$module" "$plusrfb_importer" \
+        "Only $plusrfb_importer may: our own clients are beta-only, behind their switch."
+done
 if [[ -f "$plusrfb_importer" ]]; then
     # Depth of `#if` blocks line by line: 1 from the first line on, back to 0
     # on the last line only, and never an `#else` or `#elseif` of the outer
@@ -102,6 +104,6 @@ if [[ -f "$plusrfb_importer" ]]; then
 fi
 
 if [[ $fail -eq 0 ]]; then
-    echo "OK: RoyalVNCKit and PlusRFB have no other importer ($(printf '%s\n' "$app_swift" | grep -c . || true) files read)."
+    echo "OK: RoyalVNCKit, PlusRFB and PlusARD have no other importer ($(printf '%s\n' "$app_swift" | grep -c . || true) files read)."
 fi
 exit $fail
