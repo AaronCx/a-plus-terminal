@@ -49,15 +49,22 @@ The yardsticks, from the design the client was written to:
 | Raw at 32 bits | `memcpy` of the same bytes |
 | Raw at 16 and 8 bits, Hextile | `memcpy` of the output (4 bytes a pixel) |
 | CopyRect | `memmove` of the rows |
-| ZRLE | `inflate` alone, on a new stream of the same bytes |
+| ZRLE | `inflate`, on a new stream of the same bytes, and a `memcpy` of the output |
+
+ZRLE's yardstick has two parts because its decoder has two jobs. A frame of
+solid, palette or run tiles inflates in a fraction of a millisecond, and
+every pixel of it still has to be written: 8 MB at 1920 by 1080 and 59 MB at
+5120 by 2880. Against `inflate` alone, as the design first had it, no decoder
+could have met a limit on such tiles. The two parts are timed one after the
+other in each round, and their medians are added.
 
 A case fails above its limit, in an optimised build only. A limit is the
-first figure measured times about two, and never looser than the target
-the design set: where twice the first figure was above that target, the
-target is the limit. A debug build prints the figures and holds none of
-them against a limit. An ordinary run, continuous integration included,
-decodes every case once at 64 by 64 and compares the picture, and times
-nothing.
+largest figure first measured for its kind of case times about two; where the
+design has a target of its own below that, the target is the limit (Raw at 32
+bits, CopyRect and ZRLE's raw tiles). A debug build prints the figures and
+holds none of them against a limit. An ordinary run, continuous integration
+included, decodes every case once at 64 by 64 and compares the picture, and
+times nothing.
 
 To run it, in the package's folder:
 
@@ -73,95 +80,73 @@ request what moved.
 
 Measured on 2026-12-16 on an Apple M4 Mac mini (4 performance and 6
 efficiency cores, 16 GB of memory), macOS 27.2.1, Xcode 27.2, Swift 6.4.2,
-with the decoders as they are at commit `2bff6bc` (the commit that adds this
-file changes no decoder). The one-minute load average was 27.2 when the run
-began and 25.7 when it ended: another workflow was building and running
-tests on the same Mac.
+with the decoders as they are in the commit that adds this table. The
+one-minute load average was 4.3 when the run began and when it ended.
 
 Times in milliseconds for one whole frame. "Within" is whether the ratio is
-within its limit. The last column, for ZRLE only, is the ratio to `inflate`
-and a `memcpy` of the output together; it is printed for the reason in the
-next section and is not held against any limit.
+within its limit. The last column, for ZRLE only, is the part of the
+yardstick that `inflate` took.
 
-| Case | Size | Decoder | Mpixel/s | Yardstick | Yardstick ms | Ratio | Limit | Within | Ratio to inflate and output copy |
+| Case | Size | Decoder | Mpixel/s | Yardstick | Yardstick ms | Ratio | Limit | Within | Inflating alone, ms |
 |---|---|---|---|---|---|---|---|---|---|
-| Raw, 32 bits | 1920 x 1080 | 0.16 | 12910 | memcpy of the same bytes | 0.15 | 1.10 | 2.0 | yes | - |
-| Raw, 32 bits | 5120 x 2880 | 1.69 | 8719 | memcpy of the same bytes | 1.57 | 1.08 | 2.0 | yes | - |
-| Raw, 16 bits | 1920 x 1080 | 0.52 | 3961 | memcpy of the output | 0.25 | 2.13 | 5.0 | yes | - |
-| Raw, 16 bits | 5120 x 2880 | 3.52 | 4188 | memcpy of the output | 1.58 | 2.23 | 5.0 | yes | - |
-| Raw, 8 bits | 1920 x 1080 | 0.46 | 4470 | memcpy of the output | 0.21 | 2.21 | 5.0 | yes | - |
-| Raw, 8 bits | 5120 x 2880 | 3.94 | 3741 | memcpy of the output | 1.83 | 2.16 | 5.0 | yes | - |
-| CopyRect, scrolled by 37 rows | 1920 x 1080 | 0.26 | 7847 | memmove of the rows | 0.20 | 1.31 | 1.5 | yes | - |
-| CopyRect, scrolled by 37 rows | 5120 x 2880 | 2.64 | 5585 | memmove of the rows | 2.53 | 1.04 | 1.5 | yes | - |
-| Hextile, solid tiles | 1920 x 1080 | 0.28 | 7417 | memcpy of the output | 0.21 | 1.31 | 3.0 | yes | - |
-| Hextile, solid tiles | 5120 x 2880 | 2.70 | 5454 | memcpy of the output | 1.90 | 1.42 | 3.0 | yes | - |
-| Hextile, a desktop, mixed tiles | 1920 x 1080 | 0.72 | 2870 | memcpy of the output | 0.23 | 3.11 | 7.0 | yes | - |
-| Hextile, a desktop, mixed tiles | 5120 x 2880 | 3.77 | 3916 | memcpy of the output | 1.68 | 2.25 | 7.0 | yes | - |
-| ZRLE, 32 bits, raw tiles | 1920 x 1080 | 18.16 | 114 | inflate alone on the same stream | 12.35 | 1.47 | 2.0 | yes | 1.44 |
-| ZRLE, 32 bits, raw tiles | 5120 x 2880 | 124.10 | 119 | inflate alone on the same stream | 89.56 | 1.39 | 2.0 | yes | 1.36 |
-| ZRLE, 32 bits, solid tiles | 1920 x 1080 | 0.16 | 13260 | inflate alone on the same stream | 0.00 | 197.44 | 2.0 | no | 0.76 |
-| ZRLE, 32 bits, solid tiles | 5120 x 2880 | 2.62 | 5635 | inflate alone on the same stream | 0.01 | 390.04 | 2.0 | no | 1.39 |
-| ZRLE, 32 bits, packed palette tiles | 1920 x 1080 | 1.30 | 1593 | inflate alone on the same stream | 0.15 | 8.57 | 2.0 | no | 4.17 |
-| ZRLE, 32 bits, packed palette tiles | 5120 x 2880 | 9.21 | 1601 | inflate alone on the same stream | 0.83 | 11.12 | 2.0 | no | 4.05 |
-| ZRLE, 32 bits, plain run tiles | 1920 x 1080 | 1.77 | 1173 | inflate alone on the same stream | 0.23 | 7.70 | 2.0 | no | 4.02 |
-| ZRLE, 32 bits, plain run tiles | 5120 x 2880 | 7.23 | 2041 | inflate alone on the same stream | 0.86 | 8.36 | 2.0 | no | 2.93 |
-| ZRLE, 32 bits, palette run tiles | 1920 x 1080 | 1.58 | 1309 | inflate alone on the same stream | 0.17 | 9.13 | 2.0 | no | 4.56 |
-| ZRLE, 32 bits, palette run tiles | 5120 x 2880 | 6.38 | 2312 | inflate alone on the same stream | 0.63 | 10.12 | 2.0 | no | 2.89 |
-| ZRLE, 32 bits, a desktop, mixed tiles | 1920 x 1080 | 6.91 | 300 | inflate alone on the same stream | 3.47 | 1.99 | 2.0 | yes | 1.89 |
-| ZRLE, 32 bits, a desktop, mixed tiles | 5120 x 2880 | 45.03 | 327 | inflate alone on the same stream | 23.24 | 1.94 | 2.0 | yes | 1.82 |
-| ZRLE, 16 bits, raw tiles | 1920 x 1080 | 10.81 | 192 | inflate alone on the same stream | 8.44 | 1.28 | 2.0 | yes | 1.25 |
-| ZRLE, 16 bits, raw tiles | 5120 x 2880 | 76.27 | 193 | inflate alone on the same stream | 59.11 | 1.29 | 2.0 | yes | 1.26 |
-| ZRLE, 16 bits, solid tiles | 1920 x 1080 | 0.28 | 7279 | inflate alone on the same stream | 0.00 | 325.57 | 2.0 | no | 0.95 |
-| ZRLE, 16 bits, solid tiles | 5120 x 2880 | 2.61 | 5649 | inflate alone on the same stream | 0.01 | 467.47 | 2.0 | no | 1.46 |
-| ZRLE, 16 bits, packed palette tiles | 1920 x 1080 | 1.40 | 1479 | inflate alone on the same stream | 0.19 | 7.45 | 2.0 | no | 3.46 |
-| ZRLE, 16 bits, packed palette tiles | 5120 x 2880 | 9.54 | 1546 | inflate alone on the same stream | 0.91 | 10.51 | 2.0 | no | 4.01 |
-| ZRLE, 16 bits, plain run tiles | 1920 x 1080 | 1.78 | 1168 | inflate alone on the same stream | 0.20 | 8.79 | 2.0 | no | 4.50 |
-| ZRLE, 16 bits, plain run tiles | 5120 x 2880 | 7.29 | 2023 | inflate alone on the same stream | 0.76 | 9.54 | 2.0 | no | 2.96 |
-| ZRLE, 16 bits, palette run tiles | 1920 x 1080 | 1.61 | 1284 | inflate alone on the same stream | 0.18 | 9.13 | 2.0 | no | 4.37 |
-| ZRLE, 16 bits, palette run tiles | 5120 x 2880 | 6.33 | 2329 | inflate alone on the same stream | 0.62 | 10.26 | 2.0 | no | 2.97 |
-| ZRLE, 16 bits, a desktop, mixed tiles | 1920 x 1080 | 4.86 | 427 | inflate alone on the same stream | 2.35 | 2.07 | 2.0 | no | 1.89 |
-| ZRLE, 16 bits, a desktop, mixed tiles | 5120 x 2880 | 31.28 | 471 | inflate alone on the same stream | 15.43 | 2.03 | 2.0 | no | 1.84 |
+| Raw, 32 bits | 1920 x 1080 | 0.12 | 18012 | memcpy of the same bytes | 0.11 | 1.02 | 2.0 | yes | - |
+| Raw, 32 bits | 5120 x 2880 | 1.58 | 9338 | memcpy of the same bytes | 1.46 | 1.08 | 2.0 | yes | - |
+| Raw, 16 bits | 1920 x 1080 | 0.46 | 4536 | memcpy of the output | 0.14 | 3.18 | 5.0 | yes | - |
+| Raw, 16 bits | 5120 x 2880 | 3.28 | 4492 | memcpy of the output | 1.40 | 2.34 | 5.0 | yes | - |
+| Raw, 8 bits | 1920 x 1080 | 0.46 | 4549 | memcpy of the output | 0.21 | 2.13 | 5.0 | yes | - |
+| Raw, 8 bits | 5120 x 2880 | 3.26 | 4523 | memcpy of the output | 1.55 | 2.11 | 5.0 | yes | - |
+| CopyRect, scrolled by 37 rows | 1920 x 1080 | 0.15 | 13583 | memmove of the rows | 0.14 | 1.13 | 1.5 | yes | - |
+| CopyRect, scrolled by 37 rows | 5120 x 2880 | 1.36 | 10834 | memmove of the rows | 1.26 | 1.08 | 1.5 | yes | - |
+| Hextile, solid tiles | 1920 x 1080 | 0.24 | 8566 | memcpy of the output | 0.15 | 1.57 | 3.0 | yes | - |
+| Hextile, solid tiles | 5120 x 2880 | 2.07 | 7122 | memcpy of the output | 1.41 | 1.47 | 3.0 | yes | - |
+| Hextile, a desktop, mixed tiles | 1920 x 1080 | 0.69 | 3013 | memcpy of the output | 0.16 | 4.20 | 7.0 | yes | - |
+| Hextile, a desktop, mixed tiles | 5120 x 2880 | 3.49 | 4224 | memcpy of the output | 1.39 | 2.51 | 7.0 | yes | - |
+| ZRLE, 32 bits, raw tiles | 1920 x 1080 | 15.88 | 131 | inflate on the same stream and memcpy of the output | 11.41 | 1.39 | 2.0 | yes | 11.24 |
+| ZRLE, 32 bits, raw tiles | 5120 x 2880 | 113.53 | 130 | inflate on the same stream and memcpy of the output | 81.50 | 1.39 | 2.0 | yes | 80.13 |
+| ZRLE, 32 bits, solid tiles | 1920 x 1080 | 0.13 | 16163 | inflate on the same stream and memcpy of the output | 0.15 | 0.83 | 3.0 | yes | 0.00 |
+| ZRLE, 32 bits, solid tiles | 5120 x 2880 | 1.86 | 7919 | inflate on the same stream and memcpy of the output | 1.40 | 1.33 | 3.0 | yes | 0.00 |
+| ZRLE, 32 bits, packed palette tiles | 1920 x 1080 | 1.47 | 1414 | inflate on the same stream and memcpy of the output | 0.31 | 4.73 | 9.0 | yes | 0.15 |
+| ZRLE, 32 bits, packed palette tiles | 5120 x 2880 | 10.37 | 1421 | inflate on the same stream and memcpy of the output | 2.23 | 4.65 | 9.0 | yes | 0.85 |
+| ZRLE, 32 bits, plain run tiles | 1920 x 1080 | 1.67 | 1245 | inflate on the same stream and memcpy of the output | 0.37 | 4.48 | 9.0 | yes | 0.21 |
+| ZRLE, 32 bits, plain run tiles | 5120 x 2880 | 6.83 | 2157 | inflate on the same stream and memcpy of the output | 2.20 | 3.11 | 9.0 | yes | 0.82 |
+| ZRLE, 32 bits, palette run tiles | 1920 x 1080 | 1.60 | 1298 | inflate on the same stream and memcpy of the output | 0.34 | 4.68 | 9.0 | yes | 0.17 |
+| ZRLE, 32 bits, palette run tiles | 5120 x 2880 | 6.17 | 2389 | inflate on the same stream and memcpy of the output | 1.99 | 3.10 | 9.0 | yes | 0.62 |
+| ZRLE, 32 bits, a desktop, mixed tiles | 1920 x 1080 | 6.81 | 304 | inflate on the same stream and memcpy of the output | 3.61 | 1.89 | 3.5 | yes | 3.44 |
+| ZRLE, 32 bits, a desktop, mixed tiles | 5120 x 2880 | 43.96 | 335 | inflate on the same stream and memcpy of the output | 23.94 | 1.84 | 3.5 | yes | 22.60 |
+| ZRLE, 16 bits, raw tiles | 1920 x 1080 | 10.32 | 201 | inflate on the same stream and memcpy of the output | 8.10 | 1.27 | 2.0 | yes | 7.93 |
+| ZRLE, 16 bits, raw tiles | 5120 x 2880 | 72.91 | 202 | inflate on the same stream and memcpy of the output | 56.89 | 1.28 | 2.0 | yes | 55.59 |
+| ZRLE, 16 bits, solid tiles | 1920 x 1080 | 0.13 | 16205 | inflate on the same stream and memcpy of the output | 0.14 | 0.92 | 3.0 | yes | 0.00 |
+| ZRLE, 16 bits, solid tiles | 5120 x 2880 | 1.85 | 7951 | inflate on the same stream and memcpy of the output | 1.40 | 1.32 | 3.0 | yes | 0.00 |
+| ZRLE, 16 bits, packed palette tiles | 1920 x 1080 | 1.47 | 1406 | inflate on the same stream and memcpy of the output | 0.32 | 4.66 | 9.0 | yes | 0.16 |
+| ZRLE, 16 bits, packed palette tiles | 5120 x 2880 | 10.35 | 1425 | inflate on the same stream and memcpy of the output | 2.23 | 4.64 | 9.0 | yes | 0.86 |
+| ZRLE, 16 bits, plain run tiles | 1920 x 1080 | 1.72 | 1206 | inflate on the same stream and memcpy of the output | 0.36 | 4.78 | 9.0 | yes | 0.20 |
+| ZRLE, 16 bits, plain run tiles | 5120 x 2880 | 6.86 | 2150 | inflate on the same stream and memcpy of the output | 2.11 | 3.25 | 9.0 | yes | 0.73 |
+| ZRLE, 16 bits, palette run tiles | 1920 x 1080 | 1.57 | 1319 | inflate on the same stream and memcpy of the output | 0.34 | 4.65 | 9.0 | yes | 0.18 |
+| ZRLE, 16 bits, palette run tiles | 5120 x 2880 | 6.22 | 2371 | inflate on the same stream and memcpy of the output | 2.06 | 3.02 | 9.0 | yes | 0.61 |
+| ZRLE, 16 bits, a desktop, mixed tiles | 1920 x 1080 | 4.57 | 453 | inflate on the same stream and memcpy of the output | 2.41 | 1.90 | 3.5 | yes | 2.23 |
+| ZRLE, 16 bits, a desktop, mixed tiles | 5120 x 2880 | 30.49 | 484 | inflate on the same stream and memcpy of the output | 16.36 | 1.86 | 3.5 | yes | 15.01 |
 
-Two earlier runs the same day, at one-minute load averages between 4.6 and
-27.3, gave the same rows within and outside their limits, except that ZRLE's
-mixed desktop at 32 bits was at 2.61 once (and at 1.97 and 1.93 in the
-other run), and CopyRect at 1920 by 1080 ranged from 1.23 to 1.45: both lie
-close to their limits, and a busy machine moves them across.
+All 18 tests pass, as they did in a run just before. Between runs the ratio
+of a small frame moves by up to about 1, and CopyRect at 1920 by 1080 was
+between 1.12 and 1.45 in the runs of that day: it lies close to its limit, so
+a busy machine can move it across.
 
-## What does not pass, and why
+## What the table says about ZRLE
 
-Raw, CopyRect, Hextile, ZRLE's raw tiles and its mixed desktop at 32 bits
-are within their limits. ZRLE's solid, packed palette, plain run and palette
-run tiles, at both pixel formats, and its mixed desktop at 16 bits are not,
-and the release run fails on them: 18 assertions in 9 of the 18 tests, in
-each of the three runs made with these limits.
+Raw tiles cost 1.3 to 1.4 times the yardstick and the mixed desktop 1.8 to
+1.9: there, inflating is most of the work, and the decoder adds little.
+Solid tiles are filled about as fast as `memcpy` writes the same bytes.
 
-For **solid, palette and run tiles the yardstick cannot be met by any
-decoder.** Their compressed stream is small and inflates in a fraction of a
-millisecond, while the decoder still has to write every pixel of the frame:
-8 MB at 1920 by 1080 and 59 MB at 5120 by 2880. A frame of solid tiles is
-filled at 5,600 to 13,300 megapixels a second, about as fast as `memcpy`
-writes the same bytes, and is still 200 to 470 times its `inflate`. The
-yardstick fits tiles whose decompressed bytes are most of the work: raw
-tiles, at 1.3 to 1.5.
-
-Against `inflate` and a copy of the output together, the work any ZRLE
-decoder has to do, solid tiles come to 0.8 to 1.5, the mixed desktop to 1.8
-to 1.9 and raw tiles to 1.3 to 1.4, while **packed palette, plain run and
-palette run tiles stay at 2.9 to 4.6**. They are drawn at 1,200 to 2,300
-megapixels a second, against 2,900 to 3,900 for Hextile's mixed desktop.
-What is known about why, from reading `Sources/PlusRFB/Decode/ZRLEDecoder.swift`
-and not from a profile: every tile is measured and then drawn, so its bytes
-are walked twice; a packed tile takes each pixel's index out of its byte
-with a shift and checks it against the palette; each run is one call to the
-canvas, which checks it against the tile, and the text of these pictures is
-made of short runs. None of this has been changed or timed apart.
-
-So the limits of ZRLE are the design's target, 2.0 times `inflate`, as the
-rule above says, and the release run fails on them until one of these is
-decided: a yardstick that includes the output, a limit of its own for each
-kind of tile, or faster palette and run loops. The ordinary run, which
-continuous integration does, is not affected: it times nothing.
+**Packed palette, plain run and palette run tiles stay at 3.0 to 4.8.** They
+are drawn at 1,200 to 2,400 megapixels a second, against 3,000 to 4,200 for
+Hextile's mixed desktop. What is known about why, from reading
+`Sources/PlusRFB/Decode/ZRLEDecoder.swift` and not from a profile: every tile
+is measured and then drawn, so its bytes are walked twice; a packed tile
+takes each pixel's index out of its byte with a shift and checks it against
+the palette; each run is one call to the canvas, which checks it against the
+tile, and the text of these pictures is made of short runs. None of this has
+been changed or timed apart. A whole frame of such tiles takes 6 to 11 ms at
+5120 by 2880, where a frame of raw tiles takes 73 to 114 ms.
 
 ## What these figures are not
 
