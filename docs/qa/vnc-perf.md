@@ -3,9 +3,9 @@
 How fast the VNC Monitor receives, decodes and draws frames, before and after
 PR A of 1.0.5. Two kinds of numbers live here:
 
-- **Simulator numbers** (sections 2 to 4) come from a local test server. They
-  show what the client can decode and draw. Every one is labelled
-  "simulator".
+- **Simulator numbers** (sections 2 to 4, and 7) come from a local test
+  server. They show what the client can decode and draw. Every one is
+  labelled "simulator".
 - **Device numbers** (section 5) come from the iPhone and real servers. None
   exist yet.
 
@@ -19,7 +19,10 @@ PR A of 1.0.5. Two kinds of numbers live here:
   (`aPlusTerminalAppStore`).
 - When it is on, a small panel on the Monitor screen shows the numbers for
   the last second. They are measured on the phone and nothing leaves it.
-- Its last line shows the framebuffer size and the monitor's Quality preset.
+- Its last line shows the framebuffer size, the monitor's Quality preset and
+  the backend that is running: `royalvnc`, or `plusrfb`, our own client
+  (Settings → Diagnostics → **Monitor VNC backend**, beta builds only; it
+  applies at the next connect).
 
 ### The test server
 
@@ -59,6 +62,10 @@ grep 'VNCPERF: {' <the xcodebuild log>
 ```
 
 - `quality` is `sharp`, `balanced` or `fast`. Left out, it means Balanced.
+- `backend` is `royalvnc` or `plusrfb`. Left out, it means RoyalVNC. The test
+  fails unless every sample names the backend it asked for.
+- `"frameMarker":true` turns on the probe that reads this server's frame
+  marker (below). Only against this test server: nothing else draws it.
 - Use one monitor name per server port. The seed reuses a saved monitor of
   the same name, and keeps that monitor's port.
 
@@ -68,12 +75,14 @@ grep 'VNCPERF: {' <the xcodebuild log>
 |---|---|---|
 | updates/s | `updatesPerSec` | Framebuffer updates received. On TigerVNC this is not a frame rate: the server also sends small refresh updates that carry no new frame (see the README). |
 | presented fps | `presentedPerSec` | New frames put on screen. |
+| server frames/s | `serverFramesPerSec` | Distinct frames of the test server's animation put on screen, read from its frame marker at the end of each update (`"frameMarker":true` only; `tornMarkers` counts markers that were not whole). The same code for both backends. |
 | decode | `decodeMeanMs` | Time per update spent decoding rectangles. It is the update's total time less socket wait and callback. |
 | socket wait | `readWaitMeanMs` | Time per update spent waiting on the socket for the update's bytes. It grows on a slow link. |
 | callback | `callbackMeanMs` | Time per update in the app's own code, called while the update is read. With the old renderer this is the full-frame redraw. |
 | present wait | `presentWaitMeanMs` | Time per update to copy its changed area into the texture the screen shows, including any wait for a frame still being drawn. A.2 and later only; the old renderer reports none. |
 | bytes/s | `bytesPerSec` | Update data received. |
 | encodings | `encodings` | Rectangles per encoding. The overlay shows the most common one. |
+| backend | `backend` | The backend of the connection, named from the object that was built. |
 
 The times are means over the last second, so a table cell is a median of
 per-second means.
@@ -371,3 +380,170 @@ Tight with JPEG, the encoding PR A tunes, and the app's VNC kit decodes it.
 
 The VNC password and the picture travel unencrypted. Keep this server to the
 home network.
+
+## 7. PlusRFB beside RoyalVNC (PR 4c, simulator)
+
+The first side-by-side numbers of our own client, PlusRFB, against RoyalVNC.
+Both backends are in one beta build (Settings → Diagnostics → **Monitor VNC
+backend**), so a pair is the same binary, the same server instance and the
+same few minutes.
+
+**Not like for like, and not a verdict.** PlusRFB does not have Tight yet
+(PR 4e of step 4): it asks for ZRLE, Hextile, CopyRect and Raw, and the test
+server sends it ZRLE. RoyalVNC gets Tight with JPEG. ZRLE is lossless, so the
+server compresses every pixel of every frame, which costs the server more
+time and the link more bytes than JPEG does. Both builds are Debug builds
+in the simulator, where our own decoding loops run unoptimised and the
+system's zlib and image decoders do not. These rows show that PlusRFB works
+in the app and what it costs today; the like-for-like table comes with
+Tight, and the gate for replacing RoyalVNC is Aaron's device numbers
+(section 5).
+
+### Setup
+
+- **When:** 2026-12-16, in one sitting, at `0a523b9` of
+  `feat/plusrfb-beta-switch`.
+- **Where:** iPhone 17 Pro simulator (iOS 26.5), Xcode 27.2, Debug builds,
+  on one Apple-silicon Mac. The test server ran in a container on the same
+  Mac. **Another track built on this Mac the whole time**: each run waited
+  until the one-minute load average was below 20 before it started (below
+  25 for the later runs; at most 15 minutes), and the load still rose
+  during runs; each table gives the range of the load at the start and end
+  of its runs.
+- **Runs:** 42 samples per run, one a second, the first 2 skipped. Each
+  cell is two runs: one with RoyalVNC first, one with PlusRFB first. A cell
+  is the median of both runs' samples together (80 samples). The seed sets
+  `"frameMarker":true`, and `VNCPerfLiveUITests` checked that every sample
+  came from the backend it asked for. One pair was run again at the end,
+  on a new instance of the same server: 1920x1080, loopback, Sharp,
+  RoyalVNC first, whose first run had started at a load of 55 and whose
+  samples a broken script did not keep.
+- **Links:** loopback, and `--netem 'delay 40ms rate 20mbit'`.
+- **Columns** as in section 2, with the backend first and two more:
+  **server frames/s**, distinct frames of the server's animation put on
+  screen (section 1), and **torn markers**, markers that were not whole at
+  the end of an update, over both runs.
+
+### 1920x1080, loopback (simulator)
+
+| Backend | Quality | updates/s | presented fps | server frames/s | server frames/s, each run | whole run: updates/s, fps, server frames/s | decode ms | socket wait ms | callback ms | present wait ms | bytes/s | encodings | torn markers |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| RoyalVNC | Sharp | 47.5 | 30.5 | 29.5 | 29.5, 30.0 | 52.7, 31.7, 30.8 | 14.3 | 3.3 | 0.04 | 1.00 | 12.85 MB/s | tight 100% | 0 |
+| PlusRFB | Sharp | 17.5 | 17.5 | 17.5 | 18.0, 17.0 | 16.2, 16.2, 16.2 | 19.0 | 23.9 | 0.21 | 1.13 | 20.53 MB/s | zrle 100% | 0 |
+| RoyalVNC | Balanced | 45.0 | 30.5 | 29.5 | 29.5, 32.5 | 51.5, 34.8, 32.7 | 14.0 | 3.9 | 0.05 | 0.96 | 7.40 MB/s | tight 100% | 0 |
+| PlusRFB | Balanced | 18.0 | 18.0 | 18.0 | 18.0, 16.0 | 16.2, 16.2, 16.2 | 18.4 | 23.5 | 0.21 | 1.15 | 19.56 MB/s | zrle 100% | 0 |
+| RoyalVNC | Fast | 41.0 | 28.0 | 27.0 | 35.0, 26.5 | 54.2, 34.1, 32.1 | 16.6 | 4.6 | 0.06 | 0.93 | 3.94 MB/s | tight 100% | 0 |
+| PlusRFB | Fast | 13.0 | 13.0 | 13.0 | 13.0, 13.5 | 13.4, 13.4, 13.4 | 18.5 | 39.2 | 0.21 | 1.06 | 6.44 MB/s | zrle 100% | 0 |
+
+Load average (one minute) at the start and end of these runs: 8.0 to 57.5.
+
+### 1920x1080, emulated link (simulator)
+
+| Backend | Quality | updates/s | presented fps | server frames/s | server frames/s, each run | whole run: updates/s, fps, server frames/s | decode ms | socket wait ms | callback ms | present wait ms | bytes/s | encodings | torn markers |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| RoyalVNC | Sharp | 5.0 | 5.0 | 3.0 | 3.0, 3.5 | 6.2, 6.2, 4.0 | 24.1 | 106.7 | 0.07 | 1.00 | 1.74 MB/s | tight 100% | 0 |
+| PlusRFB | Sharp | 2.0 | 2.0 | 2.0 | 2.0, 2.0 | 1.7, 1.7, 1.7 | 31.2 | 586.7 | 0.41 | 1.25 | 2.22 MB/s | zrle 100% | 0 |
+| RoyalVNC | Balanced | 8.0 | 8.0 | 4.5 | 4.0, 5.0 | 8.2, 8.2, 5.6 | 20.0 | 41.9 | 0.07 | 1.11 | 1.49 MB/s | tight 100% | 0 |
+| PlusRFB | Balanced | 2.0 | 2.0 | 2.0 | 1.5, 2.0 | 1.7, 1.7, 1.7 | 28.7 | 591.9 | 0.34 | 1.10 | 2.29 MB/s | zrle 100% | 0 |
+| RoyalVNC | Fast | 10.0 | 10.0 | 6.0 | 6.0, 6.0 | 9.6, 9.5, 6.6 | 19.2 | 21.3 | 0.06 | 1.05 | 1.00 MB/s | tight 100% | 0 |
+| PlusRFB | Fast | 5.0 | 5.0 | 5.0 | 5.0, 5.0 | 5.1, 5.1, 5.1 | 20.1 | 166.1 | 0.23 | 1.09 | 2.56 MB/s | zrle 100% | 0 |
+
+Load average (one minute) at the start and end of these runs: 17.9 to 58.1.
+
+### 5120x2880, loopback (simulator)
+
+| Backend | Quality | updates/s | presented fps | server frames/s | server frames/s, each run | whole run: updates/s, fps, server frames/s | decode ms | socket wait ms | callback ms | present wait ms | bytes/s | encodings | torn markers |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| RoyalVNC | Sharp | 5.0 | 4.0 | 4.0 | 4.0, 5.0 | 6.5, 5.7, 5.5 | 174.1 | 29.7 | 0.21 | 1.92 | 11.81 MB/s | tight 100% | 0 |
+| PlusRFB | Sharp | 3.0 | 3.0 | 3.0 | 3.0, 2.0 | 2.8, 2.8, 2.8 | 117.7 | 220.2 | 0.81 | 2.05 | 20.42 MB/s | zrle 100% | 0 |
+| RoyalVNC | Balanced | 5.0 | 5.0 | 5.0 | 5.0, 5.0 | 7.8, 6.6, 6.5 | 141.8 | 29.6 | 0.23 | 1.79 | 7.29 MB/s | tight 100% | 0 |
+| PlusRFB | Balanced | 3.0 | 3.0 | 3.0 | 3.0, 2.0 | 2.6, 2.6, 2.6 | 124.5 | 238.0 | 0.82 | 2.15 | 20.31 MB/s | zrle 100% | 0 |
+| RoyalVNC | Fast | 7.0 | 6.0 | 6.0 | 7.0, 5.0 | 8.2, 6.8, 6.7 | 109.2 | 20.1 | 0.15 | 1.83 | 3.78 MB/s | tight 100% | 0 |
+| PlusRFB | Fast | 2.0 | 2.0 | 2.0 | 2.0, 2.0 | 2.1, 2.1, 2.1 | 106.0 | 337.7 | 0.35 | 2.10 | 5.42 MB/s | zrle 100% | 0 |
+
+Load average (one minute) at the start and end of these runs: 22.1 to 95.3.
+
+### 5120x2880, emulated link (simulator)
+
+| Backend | Quality | updates/s | presented fps | server frames/s | server frames/s, each run | whole run: updates/s, fps, server frames/s | decode ms | socket wait ms | callback ms | present wait ms | bytes/s | encodings | torn markers |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| RoyalVNC | Sharp | 1.0 | 1.0 | 1.0 | 1.0, 1.0 | 0.9, 0.9, 0.9 | 231.9 | 642.4 | 0.18 | 5.46 | 2.43 MB/s | tight 100% | 0 |
+| PlusRFB | Sharp | 0.0 | 0.0 | 0.0 | 0.0, 0.0 | 0.2, 0.2, 0.2 | 0.0 | 0.0 | 0.00 | 16.48 | 0 kB/s | zrle 100% | 0 |
+| RoyalVNC | Balanced | 2.0 | 2.0 | 2.0 | 2.0, 2.0 | 2.0, 2.0, 1.9 | 184.7 | 460.7 | 0.18 | 1.96 | 2.05 MB/s | tight 100% | 0 |
+| PlusRFB | Balanced | 0.0 | 0.0 | 0.0 | 0.0, 0.0 | 0.2, 0.2, 0.2 | 0.0 | 0.0 | 0.00 | 14.59 | 0 kB/s | zrle 100% | 0 |
+| RoyalVNC | Fast | 4.0 | 4.0 | 4.0 | 4.0, 3.5 | 3.8, 3.8, 3.3 | 126.9 | 46.5 | 0.15 | 1.85 | 1.92 MB/s | tight 100% | 0 |
+| PlusRFB | Fast | 1.0 | 1.0 | 1.0 | 1.0, 1.0 | 0.6, 0.6, 0.6 | 144.7 | 971.0 | 0.80 | 9.64 | 3.21 MB/s | zrle 100% | 0 |
+
+Load average (one minute) at the start and end of these runs: 21.8 to 66.1.
+
+The 5120x2880 rows on the emulated link are too sparse for medians: an update
+there took seconds, so most one-second samples saw none and count as zero.
+Over the whole of both runs (simulator): PlusRFB received 18 updates at
+Sharp, 19 at Balanced and 49 at Fast, of 10.9, 10.0 and 4.1 MB each, decoded
+in 240, 233 and 244 ms per update, at 2.4 to 2.5 MB/s, which is the link's
+cap; RoyalVNC received 75, 162 and 305 updates of 2.5, 1.1 and 0.5 MB each,
+decoded in 235, 145 and 115 ms.
+
+### One pair optimised (simulator)
+
+Both backends in one build of the beta scheme with the optimiser on for the
+app and every package (`SWIFT_OPTIMIZATION_LEVEL=-O`, `GCC_OPTIMIZATION_LEVEL=s`;
+still the Debug configuration, because the seed that opens the monitor is
+DEBUG-only), 1920x1080, loopback, Balanced, RoyalVNC then PlusRFB, one run
+each (load 22.7 to 51.5 at the start and end).
+
+| Backend | updates/s | presented fps | server frames/s | whole run: updates/s, fps, server frames/s | decode ms | socket wait ms | present wait ms | bytes/s | encodings | torn markers |
+|---|---|---|---|---|---|---|---|---|---|---|
+| RoyalVNC | 55.0 | 38.5 | 37.5 | 58.5, 40.2, 39.5 | 10.1 | 4.6 | 0.91 | 10.49 MB/s | tight 100% | 0 |
+| PlusRFB | 18.0 | 18.0 | 18.0 | 16.9, 16.9, 16.9 | 7.3 | 29.8 | 1.13 | 21.52 MB/s | zrle 100% | 0 |
+
+### Tearing (PlusRFB, simulator)
+
+The method of section 3, on a screen recording of the first PlusRFB Balanced
+run on loopback at each size (the analysis script is the one of section 3,
+with the marker's scale taken from the framebuffer's height; its torn and
+whole control clips were flagged 16 of 16 and 0 of 16 again).
+
+| Recording (simulator) | Frames checked | Torn |
+|---|---|---|
+| PlusRFB, 1920x1080, Balanced | 1727 (758 drag, 969 scroll), 728 distinct frames | 0 |
+| PlusRFB, 5120x2880, Balanced | 570 (373 drag, 197 scroll), 133 distinct frames | 0 |
+
+In one 5120x2880 frame the stripe and the cells disagreed. It was checked by
+hand: it is a frame of the Monitor sliding up as it opens, before the first
+update, with the overlay's text where the picture will be. The in-app probe
+counted no torn marker at the end of any update of any run above.
+
+### What the numbers say
+
+All of this is simulator, on one loaded Mac, with Debug builds unless a row
+says otherwise.
+
+- **PlusRFB works in the app on every row**: it connected, every sample came
+  from it, every marker it put on screen was whole, and no recording shows a
+  torn frame.
+- **It shows fewer of the server's frames than RoyalVNC today.** At
+  1920x1080 on loopback, 13 to 18 server frames a second against 27 to 33.
+  The gap is not decoding: optimised, PlusRFB decodes an update in 7.3 ms
+  against RoyalVNC's 10.1, and still shows 17 frames a second. It waits 24
+  to 39 ms per update for the server's bytes, where RoyalVNC waits 3 to 5.
+  ZRLE sends every pixel losslessly, about 1.2 MB a server frame at
+  1920x1080 (0.5 MB at 16-bit Fast) against 0.1 to 0.4 MB of Tight, and the
+  server has to compress all of it; that the server's ZRLE encoding is the
+  limit is inferred, not measured. On the emulated link PlusRFB fills the
+  2.5 MB/s cap with ZRLE.
+- **Presented fps against server frames.** RoyalVNC presents more often
+  than it shows new server frames (refresh updates, as in section 2);
+  PlusRFB's presents are nearly all new frames. The headline column is
+  server frames a second.
+- **Fast is 16-bit on PlusRFB** and cuts its bytes a second by about two
+  thirds; on the
+  emulated link at 1920x1080 it shows 5 frames a second against 2 at Sharp
+  and Balanced.
+- **Not yet comparable**: the like-for-like table comes when PlusRFB has
+  Tight with JPEG (PR 4e of step 4).
+
+Logs: every run's `VNCPERF` lines (`perf/<size>-<link>-<quality>-<backend>-r<round>.jsonl`),
+xcodebuild log with the load at its start and end, the server logs and the two
+recordings were kept outside the repo, in the PR 4c work folder under
+`switch/`.

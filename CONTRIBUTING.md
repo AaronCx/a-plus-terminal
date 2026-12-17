@@ -36,6 +36,12 @@ encodes.
   Store candidate) does neither. CI builds both, runs the App Store Settings
   UI test, and fails if `scripts/check-no-meshyy.sh` finds meshyy or the
   scroll trace in the App Store binary.
+- **So is PlusRFB, our own VNC client, until it becomes the default.** The
+  beta target links it, and Settings, Diagnostics, Monitor VNC backend
+  chooses between it and RoyalVNC (RoyalVNC by default). Only
+  `aPlusTerminal/VNC/VNCBackendChoice.swift` imports it, inside `#if MESHYY`
+  from its first line to its last; `scripts/check-plusremote.sh` and
+  `scripts/check-no-meshyy.sh` hold the App Store target to none of it.
 
 ## Building
 
