@@ -22,7 +22,9 @@ can change in any commit, and each change is listed here.
   reported as closed while waiting for the password, not as having refused
   it, and is sent nothing more. MD5 is CryptoKit's, AES and
   the random bytes are CommonCrypto's. Wiped after use: the name, the
-  password, the private value, the secret, the key and the plain block. The
+  password, the private value, the secret, the client's own copy of the key
+  and the plain block; the digest CryptoKit returns, which is the key as
+  well, cannot be overwritten and is not. The
   private value is drawn again while a value it gives begins with a zero
   byte, up to 3 times, so that the two open questions of the specification
   about padding cannot matter; the limit also bounds what a host can make a

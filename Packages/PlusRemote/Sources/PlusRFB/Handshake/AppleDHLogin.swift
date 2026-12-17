@@ -128,9 +128,12 @@ enum AppleDHLogin {
     ///
     /// Wiped before it returns, on every path: the job's two buffers, the
     /// random bytes, the private value, the shared secret in both its forms,
-    /// the key and the plain block. Not wiped, because they are not ours:
-    /// the copies CryptoKit's digest and CommonCrypto's cipher make inside
-    /// themselves (rfb.md 15.3, row 10).
+    /// our copy of the key and the plain block. Not wiped: the digest value
+    /// CryptoKit returns, which is the key itself, because its type offers
+    /// no way to overwrite it and keeps its layout to itself; and the copies
+    /// CryptoKit's digest and CommonCrypto's cipher make inside themselves
+    /// (rfb.md 15.3, row 10). No test sees these wipes, the job's two
+    /// buffers apart: they are checked by reading.
     static func reply(_ job: Job, random: RandomSource, shouldStop: () -> Bool) throws(RFBFailure) -> Reply? {
         defer { job.wipe() }
         try checkCredential(name: job.name, password: job.password, limit: RFBNumbers.AppleLogin.passwordOffset - 1)
