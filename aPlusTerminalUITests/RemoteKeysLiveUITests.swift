@@ -2,7 +2,8 @@ import XCTest
 
 /// LIVE: the Monitor's keyboard through its real controls against a real VNC
 /// server. The pill, the key bar, text typed into the app and taps on the
-/// canvas go through the running app, the real RoyalVNC adapter and a TCP
+/// canvas go through the running app, a real backend (RoyalVNC's adapter,
+/// or PlusRFB when the seed says `"backend":"plusrfb"`) and a TCP
 /// connection to the key recorder (`scripts/vnc-perf`, role `keys`), and the
 /// test then asks the recorder what an X program on the host received and
 /// what is still down. Scenarios L1, L3, L4 and L10 of
@@ -52,8 +53,8 @@ final class RemoteKeysLiveUITests: XCTestCase {
         try recorder.send("LAYOUT us")
 
         // The app's own seed: this monitor, under its own name, with a Mac's
-        // input defaults (Command sends Super).
-        seed = seed.filter { ["host", "port", "username"].contains($0.key) }
+        // input defaults (Command sends Super), on the backend the run names.
+        seed = seed.filter { ["host", "port", "username", "backend"].contains($0.key) }
         seed["name"] = Self.monitorName
         let appSeed = String(decoding: try JSONSerialization.data(withJSONObject: seed), as: UTF8.self)
         app = XCUIApplication()

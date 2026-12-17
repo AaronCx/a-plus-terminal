@@ -5,7 +5,8 @@ import XCTest
 
 /// LIVE: the Monitor session's input half against a real VNC server. Keys,
 /// clicks and wheel steps go through `VNCMonitorSession`, the remote
-/// keyboard, the real RoyalVNC adapter and a TCP connection to the key
+/// keyboard, a real backend (RoyalVNC's adapter, or PlusRFB when the seed
+/// says `"backend":"plusrfb"`) and a TCP connection to the key
 /// recorder (`scripts/vnc-perf`, role `keys`), and the test then asks the
 /// recorder what an X program on the host received and what is still down.
 /// The host is our own container on this machine's loopback; nothing here
@@ -44,6 +45,9 @@ final class RemoteKeysLiveTests: XCTestCase {
         let netemPort: Int?
         let netemControlPort: Int?
         let recordsFolder: String?
+        /// "royalvnc" (the default) or "plusrfb": the backend every monitor
+        /// of the run connects with.
+        let backend: String?
     }
 
     /// One instance of the test server: where its VNC port is, and its
@@ -202,7 +206,10 @@ final class RemoteKeysLiveTests: XCTestCase {
     private func open(
         _ instance: Instance, commandSendsControl: Bool = false, clock: VNCInputClock = .system, prime: Bool = true
     ) async throws -> Host {
-        let manager = VNCMonitorManager(passwords: PasswordStore(secrets: InMemorySecretStore()), inputClock: clock)
+        let choice = try XCTUnwrap(VNCBackendChoice(rawValue: seed.backend ?? "royalvnc"),
+                                   "the seed's backend is \(seed.backend ?? "") and not royalvnc or plusrfb")
+        let manager = VNCMonitorManager(passwords: PasswordStore(secrets: InMemorySecretStore()),
+                                        makeConnection: { choice.makeBackend(for: $0) }, inputClock: clock)
         let server = Server(name: "keys-live", host: instance.host, port: instance.port, username: "",
                             kind: .vncMonitor, vncAuthMethod: VNCAuthMethod.none,
                             vncCommandSendsControl: commandSendsControl)
@@ -632,14 +639,23 @@ final class RemoteKeysLiveTests: XCTestCase {
         // The control: the same with a bare close. RoyalVNC never writes
         // what is queued in the turn of a disconnect, so the button stays
         // down. This is the failure the wait in Disconnect guards against,
-        // seen by the same check.
+        // seen by the same check. PlusRFB hands the release to the socket
+        // in that turn, and when nothing it sent before is still being
+        // written, the system sends it before the connection ends, as here:
+        // the button comes up. What still waits behind an unfinished write
+        // is dropped by a close, so Disconnect keeps its wait for both; the
+        // run on RoyalVNC is the one that shows the check sees a lost release.
         let second = try await open(instance, prime: false)
         second.session.sendPointer(.leftDown, at: CGPoint(x: 210, y: 210))
         try await sync(second)
         XCTAssertEqual(try down(instance).buttons, [1])
         second.manager.close(second.session)
         try await sync(second)
-        XCTAssertEqual(try down(instance).buttons, [1], "a bare close: the release is lost, and the check can see it")
+        if seed.backend == VNCBackendChoice.plusRFB.rawValue {
+            XCTAssertEqual(try down(instance).buttons, [], "PlusRFB, a bare close: the release left before the close")
+        } else {
+            XCTAssertEqual(try down(instance).buttons, [1], "a bare close: the release is lost, and the check can see it")
+        }
 
         // A new connection's first move clears it.
         let third = try await open(instance, prime: false)
