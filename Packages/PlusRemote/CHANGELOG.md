@@ -35,9 +35,10 @@ can change in any commit, and each change is listed here.
   against the worked example of the notes byte for byte, both ends in the
   tests, every refusal, through the whole client, by fuzzing (the handshake
   target takes the login; a new target, `login-values`, reads its values at
-  their edges), and against a Mac played by the tests over loopback. Not yet
-  tried against a real Mac: `LiveMacLoginTests` is the test for that, run by
-  hand with a forward and an owner-only login file, and skipped otherwise.
+  their edges), and against a Mac played by the tests over loopback. One
+  real Mac (macOS 27.3) has accepted every login (`docs/protocol/rfb.md`
+  18.8). `LiveMacLoginTests` is the test for that, run by hand with a forward
+  and an owner-only login file, and skipped otherwise.
 - `PlusRFB`: `BigUInt`, our own small unsigned integer for the account login
   of a Mac (`docs/protocol/rfb.md` 15), `package` and not public. It reads
   and writes numbers of up to 512 bytes, compares them, and raises one to a
