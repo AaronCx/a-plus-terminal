@@ -393,7 +393,7 @@ actor RFBLink {
         // request, so no update ever comes in the host's own.
         append(ClientMessage.setPixelFormat(format))
         append(encodingList)
-        perform(flow.started(now: options.clock()))
+        perform(flow.started(area: requestedArea, now: options.clock()))
         // The decoder makes the first surface and tells the frame sink; the
         // owner hears of the size here, and can accept input from the moment
         // it hears that the connection is up.
@@ -428,12 +428,27 @@ actor RFBLink {
             // The next request goes out at the header, before a rectangle
             // has been read (rfb.md 13.3).
             perform(flow.updateHeaderArrived(now: options.clock()))
+        case .rectBegin(let header, _):
+            // While the picture a request for everything asked for has not
+            // come, every pixel rectangle counts towards it (rfb.md 13.3).
+            perform(flow.rectangleArrived(area: header.width * header.height, now: options.clock()))
+        case .updateEnd:
+            perform(flow.updateEnded(now: options.clock()))
         case .resize(let new, .desktopSize):
             size = new
-            perform(flow.resized(extended: false, now: options.clock()))
+            perform(flow.resized(extended: false, area: requestedArea, now: options.clock()))
         default:
             break
         }
+    }
+
+    /// The pixels a request names: the framebuffer as it is now, or the part
+    /// of it a test asks for.
+    private var requestedArea: Int {
+        guard let region = options.requestRegion else { return size.width * size.height }
+        let width = min(region.x + region.width, size.width) - max(region.x, 0)
+        let height = min(region.y + region.height, size.height) - max(region.y, 0)
+        return max(0, width) * max(0, height)
     }
 
     private func push(_ item: FramedItem) {

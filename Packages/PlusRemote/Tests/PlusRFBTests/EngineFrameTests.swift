@@ -174,9 +174,10 @@ final class EngineFrameTests: XCTestCase {
     func testAHostThatChangesTheSizeAgainAndAgainGetsOneRequestAndOneSurface() {
         // 4,001 changes of size in one update, between 65 and 64 columns:
         // one surface, of the last size, one size for the owner, and one
-        // request for everything, which waits for the next header because
-        // two requests are outstanding (rfb.md 8.2; 19, row 32). Before,
-        // that was 4,001 surfaces, sizes and requests.
+        // request for everything, which leaves when the update ends (rfb.md
+        // 8.2; 19, row 32). Its picture, the next update, sends the
+        // incremental request (13.3). Before, that was 4,001 surfaces, sizes
+        // and requests.
         let changes = (0...4_000).map { ServerBytes.desktopSize(width: $0 % 2 == 0 ? 65 : 64, height: 64) }
         let stream = ServerBytes.handshake(width: 64, height: 64) + update(changes)
         for chunking in EngineRun.fourWays {
@@ -193,9 +194,8 @@ final class EngineFrameTests: XCTestCase {
             XCTAssertTrue(writes.isWhole, "\(chunking)")
             XCTAssertEqual(writes.requests, [
                 .init(incremental: false, x: 0, y: 0, width: 64, height: 64),
-                .init(incremental: true, x: 0, y: 0, width: 64, height: 64),
-                .init(incremental: true, x: 0, y: 0, width: 64, height: 64),
                 .init(incremental: false, x: 0, y: 0, width: 65, height: 64),
+                .init(incremental: true, x: 0, y: 0, width: 65, height: 64),
             ], "\(chunking)")
             XCTAssertEqual(run.sink.picturesAtEnd.last, [UInt32](repeating: ServerBytes.colour(ofUpdate: 2), count: 65 * 64),
                            "\(chunking)")
@@ -207,7 +207,8 @@ final class EngineFrameTests: XCTestCase {
         // A change of size before each of 2,000 rectangles of one pixel: a
         // surface each, since each is drawn on, but the owner, busy all the
         // while, hears the newest size once; and the requests stay within
-        // row 32: the start's two and one for the header.
+        // row 32: the start's request for everything and one for the last
+        // size when the update ends.
         var rectangles: [[UInt8]] = []
         for index in 0..<2_000 {
             rectangles.append(ServerBytes.desktopSize(width: 8 + index % 3, height: 8))
@@ -223,7 +224,8 @@ final class EngineFrameTests: XCTestCase {
             .state(.connecting), .size(width: 4, height: 4), .state(.connected), .size(width: 9, height: 8),
         ])
         let writes = ClientWrites(run.stream.written, after: ServerBytes.clientHandshake.count)
-        XCTAssertEqual(writes.requests.count, 3, "\(writes.requests)")
+        XCTAssertEqual(writes.requests, [.init(incremental: false, x: 0, y: 0, width: 4, height: 4),
+                                         .init(incremental: false, x: 0, y: 0, width: 9, height: 8)])
     }
 
     @MainActor

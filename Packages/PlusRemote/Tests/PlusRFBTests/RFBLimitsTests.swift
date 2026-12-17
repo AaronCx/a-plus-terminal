@@ -46,6 +46,7 @@ final class RFBLimitsTests: XCTestCase {
         XCTAssertEqual(limits.requestsOutstanding, 2)
         XCTAssertEqual(limits.updatesInPipeline, 2)
         XCTAssertEqual(limits.requestsPerSecond, 120)
+        XCTAssertEqual(limits.fullRequestRepeats, 3)
         XCTAssertEqual(limits.connectSeconds, 15)
         XCTAssertEqual(limits.handshakeSeconds, 20)
         XCTAssertEqual(limits.keepAliveIdleSeconds, 30)

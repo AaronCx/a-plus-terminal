@@ -166,8 +166,10 @@ final class LiveServerTests: XCTestCase {
     /// Twenty seconds at the balanced list, reading the frame marker at
     /// every end call: how many of the server's frames reached the screen,
     /// and none of them torn. On a second instance behind a slow link, when
-    /// there is one: Fast at 16 bits against Fast at 32 bits, and one
-    /// request outstanding against two.
+    /// there is one: Fast at 16 bits against Fast at 32 bits, and a limit of
+    /// one request outstanding against the standard two. Since the whole
+    /// picture comes first (docs/protocol/rfb.md 13.3) both keep one
+    /// request outstanding in ordinary running, and should measure alike.
     @MainActor
     func testFramesNotUpdates() throws {
         let server = try liveServer()
@@ -201,9 +203,9 @@ final class LiveServerTests: XCTestCase {
         }
         measure(link, "slow link, fast at 16 bits", quality: .fast, options: .live())
         measure(link, "slow link, fast at 32 bits", quality: .fast, options: .live(format: .bits32))
-        measure(link, "slow link, balanced, one request outstanding", quality: .balanced,
+        measure(link, "slow link, balanced, at most one request outstanding", quality: .balanced,
                 options: .live(requestsOutstanding: 1))
-        measure(link, "slow link, balanced, two requests outstanding", quality: .balanced,
+        measure(link, "slow link, balanced, at most two requests outstanding", quality: .balanced,
                 options: .live(requestsOutstanding: 2))
     }
 

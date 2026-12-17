@@ -116,6 +116,10 @@ package struct RFBLimits: Sendable, Equatable {
     var updatesInPipeline = 2
     /// Row 32: the most requests in a second.
     var requestsPerSecond = 120
+    /// Row 32: a request for everything is sent again at most this many
+    /// times for one picture, when an update that could answer it ends
+    /// without it (rfb.md 13.3).
+    var fullRequestRepeats = 3
     /// Row 33: seconds to connect.
     var connectSeconds = 15
     /// Row 34: seconds from the transport being ready to ServerInit. The

@@ -6,6 +6,27 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: the whole picture comes first. A Mac answers only the latest
+  update request it holds, and the incremental request the client sent
+  behind its first request for everything took that request's place: on a
+  Mac with macOS 27.3, in 5 of 6 logins no rectangle of the whole picture
+  came in 20 seconds, only the places that changed. With a draft of this
+  change the client got the whole picture in 8 of 8 logins on the same Mac,
+  2.2 to 3.0 seconds after it was connected. The client now sends the
+  request for everything alone, and after one it sends nothing but such a
+  request until the area of the pixel rectangles that arrive (CopyRect
+  included, pointer shapes not) reaches the area asked for; the request held
+  back goes out at the header of the rectangle that completes it. An update
+  that could answer the request and ends without the picture, such as the
+  pointer's shape alone, brings the request for everything again, at most 3
+  times for one picture, and what was counted stays counted. After a change
+  of size the count starts again, and the request for everything leaves when
+  the update that holds the change ends. In ordinary running one incremental
+  request goes out at every update header, as before, and one is outstanding
+  where there were two, until a change of size can make it two again
+  (`docs/protocol/rfb.md` 3.11, 5.3, 8.2, 13.3 and 19, row 32; what the Mac
+  showed is in 18.8). Against the test container, which
+  merges requests, the first whole picture came as fast as before.
 - `PlusRFB` live tests: one more, which connects to the test container 120
   times and times the first whole picture, from the first surface to the end
   call by which every pixel has come, also for the connections whose first
