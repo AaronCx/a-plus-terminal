@@ -5100,6 +5100,17 @@ that way. That is our inference: what the Mac did with the first request was
 not seen, and in one run of six the whole picture came all the same. Section
 3.11 says what follows for the order our client sends in. [inferred]
 
+**With the rule of section 13.3.** In the first hours of 2026-12-17 the same
+client, with that rule built in, logged in to the same Mac eight times: the
+first rectangle with pixels was the whole screen every time, 2.3 to 6.8
+seconds after the request for everything, and 8.3 MB came in 4 to 21 updates.
+The request for everything went out alone, and the first incremental request
+0.9 to 1.1 seconds later in the runs whose requests were looked at, at the
+header of the rectangle that was the whole screen. A draft of the rule had
+brought the same in eight logins of eight an hour before.
+[own observation, 2026-12-17, macOS 27.3 Screen Sharing, after a type 30
+login]
+
 **How far it goes.** One Mac, one account, one night, one list and one pixel
 format. Nobody changed the size, typed or moved the pointer, and nobody
 looked at the screen, so what it showed, and what changed near its top, is
@@ -5204,5 +5215,6 @@ None was taken from another project.
 
 Not confirmed against any server, and marked so where they stand: the
 gradient vectors G1 to G4, the reset vectors Z4 and Z5, ZRLE's plain
-run-length tile, the VNC authentication responses, the type 30 exchange, and
-the zlib pictures of section 7.9.
+run-length tile, the VNC authentication responses, and the zlib pictures of
+section 7.9. The type 30 exchange is made up too; one Mac has accepted every
+login our client made from the same rules (section 18.8).
