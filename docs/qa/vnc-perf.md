@@ -412,7 +412,9 @@ Tight, and the gate for replacing RoyalVNC is Aaron's device numbers
   of its runs.
 - **Runs:** 42 samples per run, one a second, the first 2 skipped. Each
   cell is two runs: one with RoyalVNC first, one with PlusRFB first. A cell
-  is the median of both runs' samples together (80 samples). The seed sets
+  is the median of both runs' samples together (80 samples), in every
+  column: a second in which no update arrived counts as zero in each time
+  column, present wait included. The seed sets
   `"frameMarker":true`, and `VNCPerfLiveUITests` checked that every sample
   came from the backend it asked for. One pair was run again at the end,
   on a new instance of the same server: 1920x1080, loopback, Sharp,
@@ -442,7 +444,7 @@ Load average (one minute) at the start and end of these runs: 8.0 to 57.5.
 | Backend | Quality | updates/s | presented fps | server frames/s | server frames/s, each run | whole run: updates/s, fps, server frames/s | decode ms | socket wait ms | callback ms | present wait ms | bytes/s | encodings | torn markers |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | RoyalVNC | Sharp | 5.0 | 5.0 | 3.0 | 3.0, 3.5 | 6.2, 6.2, 4.0 | 24.1 | 106.7 | 0.07 | 1.00 | 1.74 MB/s | tight 100% | 0 |
-| PlusRFB | Sharp | 2.0 | 2.0 | 2.0 | 2.0, 2.0 | 1.7, 1.7, 1.7 | 31.2 | 586.7 | 0.41 | 1.25 | 2.22 MB/s | zrle 100% | 0 |
+| PlusRFB | Sharp | 2.0 | 2.0 | 2.0 | 2.0, 2.0 | 1.7, 1.7, 1.7 | 31.2 | 586.7 | 0.41 | 1.23 | 2.22 MB/s | zrle 100% | 0 |
 | RoyalVNC | Balanced | 8.0 | 8.0 | 4.5 | 4.0, 5.0 | 8.2, 8.2, 5.6 | 20.0 | 41.9 | 0.07 | 1.11 | 1.49 MB/s | tight 100% | 0 |
 | PlusRFB | Balanced | 2.0 | 2.0 | 2.0 | 1.5, 2.0 | 1.7, 1.7, 1.7 | 28.7 | 591.9 | 0.34 | 1.10 | 2.29 MB/s | zrle 100% | 0 |
 | RoyalVNC | Fast | 10.0 | 10.0 | 6.0 | 6.0, 6.0 | 9.6, 9.5, 6.6 | 19.2 | 21.3 | 0.06 | 1.05 | 1.00 MB/s | tight 100% | 0 |
@@ -467,22 +469,25 @@ Load average (one minute) at the start and end of these runs: 22.1 to 95.3.
 
 | Backend | Quality | updates/s | presented fps | server frames/s | server frames/s, each run | whole run: updates/s, fps, server frames/s | decode ms | socket wait ms | callback ms | present wait ms | bytes/s | encodings | torn markers |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| RoyalVNC | Sharp | 1.0 | 1.0 | 1.0 | 1.0, 1.0 | 0.9, 0.9, 0.9 | 231.9 | 642.4 | 0.18 | 5.46 | 2.43 MB/s | tight 100% | 0 |
-| PlusRFB | Sharp | 0.0 | 0.0 | 0.0 | 0.0, 0.0 | 0.2, 0.2, 0.2 | 0.0 | 0.0 | 0.00 | 16.48 | 0 kB/s | zrle 100% | 0 |
+| RoyalVNC | Sharp | 1.0 | 1.0 | 1.0 | 1.0, 1.0 | 0.9, 0.9, 0.9 | 231.9 | 642.4 | 0.18 | 2.33 | 2.43 MB/s | tight 100% | 0 |
+| PlusRFB | Sharp | 0.0 | 0.0 | 0.0 | 0.0, 0.0 | 0.2, 0.2, 0.2 | 0.0 | 0.0 | 0.00 | 0.00 | 0 kB/s | zrle 100% | 0 |
 | RoyalVNC | Balanced | 2.0 | 2.0 | 2.0 | 2.0, 2.0 | 2.0, 2.0, 1.9 | 184.7 | 460.7 | 0.18 | 1.96 | 2.05 MB/s | tight 100% | 0 |
-| PlusRFB | Balanced | 0.0 | 0.0 | 0.0 | 0.0, 0.0 | 0.2, 0.2, 0.2 | 0.0 | 0.0 | 0.00 | 14.59 | 0 kB/s | zrle 100% | 0 |
+| PlusRFB | Balanced | 0.0 | 0.0 | 0.0 | 0.0, 0.0 | 0.2, 0.2, 0.2 | 0.0 | 0.0 | 0.00 | 0.00 | 0 kB/s | zrle 100% | 0 |
 | RoyalVNC | Fast | 4.0 | 4.0 | 4.0 | 4.0, 3.5 | 3.8, 3.8, 3.3 | 126.9 | 46.5 | 0.15 | 1.85 | 1.92 MB/s | tight 100% | 0 |
-| PlusRFB | Fast | 1.0 | 1.0 | 1.0 | 1.0, 1.0 | 0.6, 0.6, 0.6 | 144.7 | 971.0 | 0.80 | 9.64 | 3.21 MB/s | zrle 100% | 0 |
+| PlusRFB | Fast | 1.0 | 1.0 | 1.0 | 1.0, 1.0 | 0.6, 0.6, 0.6 | 144.7 | 971.0 | 0.80 | 5.56 | 3.21 MB/s | zrle 100% | 0 |
 
 Load average (one minute) at the start and end of these runs: 21.8 to 66.1.
 
 The 5120x2880 rows on the emulated link are too sparse for medians: an update
-there took seconds, so most one-second samples saw none and count as zero.
-Over the whole of both runs (simulator): PlusRFB received 18 updates at
-Sharp, 19 at Balanced and 49 at Fast, of 10.9, 10.0 and 4.1 MB each, decoded
-in 240, 233 and 244 ms per update, at 2.4 to 2.5 MB/s, which is the link's
-cap; RoyalVNC received 75, 162 and 305 updates of 2.5, 1.1 and 0.5 MB each,
-decoded in 235, 145 and 115 ms.
+there took seconds, so most one-second samples saw none and count as zero,
+in every time column. Over the whole of both runs (simulator): PlusRFB
+received 18 updates at Sharp, 19 at Balanced and 49 at Fast, of 10.9, 10.0
+and 4.1 MB each, decoded in 240, 233 and 244 ms per update, at 2.4 to
+2.5 MB/s, which is the link's cap; RoyalVNC received 75, 162 and 305 updates
+of 2.5, 1.1 and 0.5 MB each, decoded in 235, 145 and 115 ms. Over only the
+seconds in which an update was copied to the screen, the median present
+wait was 16.5, 14.6 and 9.6 ms for PlusRFB and 5.5, 2.0 and 1.9 ms for
+RoyalVNC.
 
 ### One pair optimised (simulator)
 
@@ -506,8 +511,15 @@ whole control clips were flagged 16 of 16 and 0 of 16 again).
 
 | Recording (simulator) | Frames checked | Torn |
 |---|---|---|
-| PlusRFB, 1920x1080, Balanced | 1727 (758 drag, 969 scroll), 728 distinct frames | 0 |
-| PlusRFB, 5120x2880, Balanced | 570 (373 drag, 197 scroll), 133 distinct frames | 0 |
+| PlusRFB, 1920x1080, Balanced | 1727 (758 drag, 969 scroll), 728 distinct frames (357 drag, 371 scroll) | 0 |
+| PlusRFB, 5120x2880, Balanced | 570 (373 drag, 197 scroll), 133 distinct frames (131 drag, 2 scroll) | 0 |
+
+At 5120x2880 the server's scroll phase moved through only 2 of its frames
+while the recording ran: the 197 scroll frames checked show two pictures, so
+nearly all of that row's evidence is the drag phase, and a tear while the
+page scrolls at that size is not covered by it. Why the scroll phase
+advanced so little was not measured (the server slows its animation rather
+than skip frames, section 1).
 
 In one 5120x2880 frame the stripe and the cells disagreed. It was checked by
 hand: it is a frame of the Monitor sliding up as it opens, before the first
