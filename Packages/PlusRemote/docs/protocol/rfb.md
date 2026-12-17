@@ -2646,6 +2646,15 @@ against a Mac.
 note of the first app, 2026-07-24, in the vendored copy's manifest, for the
 second: not repeated by us; needs our own observation]
 
+Inside Apple's encrypted sessions, after Apple's own login, one Mac did send
+this shape: 28 by 40 pixels, in the layout above, 4 bytes a pixel and a mask,
+and smaller at a smaller picture. It came once Apple's message for automatic
+updates had been sent, and not in about 14 seconds of a session without that
+message. Whether that Mac draws the pointer into the picture was not seen
+there, because nobody looked at a picture. In PlusRFB's plain RFB sessions
+with the same Mac, which listed Cursor, whether a shape came was not written
+down (section 18.8). [ard.md, sections 13.4 and 33.8; section 18.8]
+
 **To build the image.** For each pixel: convert the PIXEL to colour as for
 the framebuffer; opacity is full where the mask bit is set and none where it
 is clear. The mask is 1 bit, so edges are hard. [inferred]
@@ -2887,6 +2896,12 @@ a Mac's Screen Sharing showed that server never drawing a pointer into the
 framebuffer, sending no Cursor shape, and not supporting pointer position.
 [field note of the first app, 2026-07-24: not repeated by us; needs our own
 observation]
+
+Inside Apple's encrypted sessions, after Apple's own login, one Mac did send
+a Cursor shape (section 8.1), and it sent a place inside the framebuffer that
+seems to be the pointer's: a rectangle of an encoding of Apple's own, with
+no data, counted in the framebuffer's pixels. Neither -232 nor -225 was listed
+in those sessions. [ard.md, sections 13.3 and 13.4]
 
 The one pointer-position pseudo-encoding the community specification does
 define is VMware's (0x574d5666): x and y are the new position of the
@@ -4314,9 +4329,10 @@ was closed before ClientInit (sections 15.3 and 15.6). [ard.md, sections
 plain RFB: ServerInit and ZRLE updates came in the clear (sections 3.10, 3.11
 and 18.8). [own observation, 2026-12-16, macOS 27.3 Screen Sharing, after a
 type 30 login] Every statement in this file about what a Mac does after the
-security handshake either cites section 18.8 or `ard.md` and is one of those,
-or is marked as the vendored kit's, or is listed as open in section 15.6.
-[our choice]
+security handshake either cites section 18.8, for plain RFB, or `ard.md`,
+for Apple's sessions; or is a field note of the first app and says so
+(sections 8.1 and 8.5, and section 18.5, row 17); or is marked as the
+vendored kit's; or is listed as open in section 15.6. [our choice]
 
 ### 15.2 Security type 30, as the community specification gives it
 
@@ -4793,18 +4809,18 @@ looked. Every row is open for every server not named.
 | 9 | Does it use LastRect with 65,535? | For every update with pixels | Open | Open |
 | 10 | Does it answer the first request with ExtendedDesktopSize alone? | Yes | Open | Open |
 | 11 | Does it accept SetDesktopSize? With what statuses? Does the answer need a request? | Refuses with status 1 as configured; the answer came with the next request; success not seen | Open | Open |
-| 12 | Where in an update does DesktopSize stand, and do pixel rectangles share the update? | Not seen (the size cannot change) | Open | Open |
+| 12 | Where in an update does DesktopSize stand, and do pixel rectangles share the update? | Not seen (the size cannot change) | Open. Inside Apple's encrypted sessions DesktopSize came at the start and for a change of size, but where it stood in its update was not written down (ard.md, sections 17.3 and 33.9) | Open |
 | 13 | Does it announce Fence and continuous updates, and under what condition? | Both, and continuous updates only if Fence is listed | In part, in plain RFB after a type 30 login: neither within 3.1 seconds of a SetEncodings, sent a second time, that listed both (section 18.8) | Open |
 | 14 | Which fences does it send, and does it stop without answers? | Two per update, Request + BlockBefore; yes, it stops | Open | Open |
 | 15 | Does it merge outstanding requests? | Yes | Seemingly not, in plain RFB after a type 30 login: of a request for everything and an incremental one sent together, only the second seemed to be answered, in five logins of six (section 18.8) | Open |
-| 16 | Does it answer an incremental request when nothing changed? | Not testable on the test screen, which always changes. A request for an empty area got no answer in 1 second. | Open | Open |
-| 17 | Does it send a pointer-position rectangle, under which number, with data? | No | Open; the first app's field note of 2026-07-24 says it does not | Open |
-| 18 | Does it send an empty Cursor rectangle? What is the largest shape? | Empty, once; no other shape seen | Open | Open |
+| 16 | Does it answer an incremental request when nothing changed? | Not testable on the test screen, which always changes. A request for an empty area got no answer in 1 second. | Not seen to, inside Apple's encrypted sessions: on a still screen an incremental request had no answer in about 12 seconds (ard.md, sections 3.4 and 33.7) | Open |
+| 17 | Does it send a pointer-position rectangle, under which number, with data? | No | Open for -232 and -225, which no session listed; the first app's field note of 2026-07-24 says it does not. Inside Apple's encrypted sessions it sent a place that seems to be the pointer's in a rectangle of an encoding of Apple's own, with no data (ard.md, section 13.3) | Open |
+| 18 | Does it send an empty Cursor rectangle? What is the largest shape? | Empty, once; no other shape seen | In part, inside Apple's encrypted sessions: shapes of 28 by 40, and of 14 by 20 at half the size; whether an empty one comes was not seen (ard.md, sections 13.3 and 13.4) | Open |
 | 19 | Is cut text Latin-1 in both directions? What becomes of other characters? | Yes; question marks | Open | Open |
 | 20 | Does it support the extended clipboard? | Yes | Open | Open |
 | 21 | What do the quality and compression levels change? | Subsampling by quality level; sizes | Open | Open |
 
-[own observation, 2026-12-12, TigerVNC 1.13.1; field note of the first app, 2026-07-24, for the Mac's cell of row 17: not repeated by us; own observation, 2026-12-16, macOS 27.3 Screen Sharing, after a type 30 login, for the Mac's cells of rows 13 and 15; inferred, for row 15]
+[own observation, 2026-12-12, TigerVNC 1.13.1; field note of the first app, 2026-07-24, for the Mac's cell of row 17: not repeated by us; own observation, 2026-12-16, macOS 27.3 Screen Sharing, after a type 30 login, for the Mac's cells of rows 13 and 15; inferred, for row 15; ard.md, at the sections that the Mac's cells of rows 12 and 16 to 18 name]
 
 **Keys and the pointer.** The table above is about the picture and the
 extensions. For key and pointer events the one server observed is the X
