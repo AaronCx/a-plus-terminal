@@ -99,6 +99,9 @@ final class ScriptedStream: RemoteByteStream {
         /// The server says nothing more and does not close: a `receive` is
         /// never answered.
         case quiet
+        /// The script waits here until the test calls `release()`, so that
+        /// the test decides when the next step happens.
+        case held
         /// The server answers the update requests the client writes after
         /// the first `skipping` bytes, as a host with this memory does. It
         /// begins an update when it holds a request and the update before
@@ -134,6 +137,7 @@ final class ScriptedStream: RemoteByteStream {
         var matched = 0
         var receiveCalls = 0
         var cancelCalls = 0
+        var sendsAfterTheEnd = 0
         var piecesDelivered = 0
         var mismatch: String?
         /// For `.answer`: the update being delivered, the requests already
@@ -188,6 +192,9 @@ final class ScriptedStream: RemoteByteStream {
     var receiveCalls: Int { state.withLock { $0.receiveCalls } }
     /// How many times the client told the stream to stop.
     var cancelCalls: Int { state.withLock { $0.cancelCalls } }
+    /// How many times the client wrote after the stream had ended. Those
+    /// bytes are not in `written`.
+    var sendsAfterTheEnd: Int { state.withLock { $0.sendsAfterTheEnd } }
     /// How many pieces were delivered.
     var piecesDelivered: Int { state.withLock { $0.piecesDelivered } }
     /// Whether a `receive` waits for an answer.
@@ -229,7 +236,10 @@ final class ScriptedStream: RemoteByteStream {
     func send(_ bytes: Data) {
         let count = bytes.count
         pump { state in
-            guard !state.ended else { return [] }
+            guard !state.ended else {
+                state.sendsAfterTheEnd += 1
+                return []
+            }
             state.written.append(contentsOf: bytes)
             state.writeSizes.append(count)
             if state.acknowledgesSends { return [.sent(count)] }
@@ -337,7 +347,7 @@ final class ScriptedStream: RemoteByteStream {
                 state.ended = true
                 state.stepIndex += 1
                 events.append(.ended(end))
-            case .quiet:
+            case .quiet, .held:
                 return events
             case .answer(let memory, let skip, let answer):
                 let requests = ClientWrites(state.written, after: skip).requests
@@ -376,6 +386,18 @@ final class ScriptedStream: RemoteByteStream {
             }
         }
         return events
+    }
+
+    /// Lets a script that waits at `.held` go on, and plays what follows.
+    /// Does nothing when the script is not at such a step. May be called
+    /// from any thread.
+    func release() {
+        pump { state in
+            if state.stepIndex < state.steps.count, case .held = state.steps[state.stepIndex] {
+                Self.advance(&state)
+            }
+            return []
+        }
     }
 
     private static func advance(_ state: inout State) {
