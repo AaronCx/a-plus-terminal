@@ -63,6 +63,9 @@ enum TestSeed {
             ?? Server(name: seed.name, host: seed.host, port: seed.port, username: seed.username,
                       kind: .vncMonitor)
         server.vncAuthMethod = seed.auth ?? .ard
+        // The kind follows the seeded method, also for a monitor an earlier
+        // run or the form saved as another kind.
+        server.vncHostKind = nil
         server.vncQuality = seed.quality
         server.vncPointerMode = seed.pointer
         // The credential is read from a file inside this app's own container,
