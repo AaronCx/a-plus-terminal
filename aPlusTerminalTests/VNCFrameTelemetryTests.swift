@@ -594,10 +594,13 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
         XCTAssertEqual(object["encoding"] as? String, "tight")
         XCTAssertEqual(object["quality"] as? String, "fast", "the preset that ran")
         XCTAssertEqual(object["backend"] as? String, "plusrfb", "the backend that ran")
+        XCTAssertEqual(object["mode"] as? String, "", "a backend with one kind of session reports none")
+        XCTAssertEqual(object["lastNote"] as? String, "")
         XCTAssertEqual(object["encodings"] as? [String: Int], ["tight": 120, "copyRect": 11])
         XCTAssertEqual(object["totalEncodings"] as? [String: Int], ["tight": 2_900, "copyRect": 200])
         XCTAssertEqual(Set(object.keys),
-                       Set(numbers.keys).union(["encoding", "encodings", "totalEncodings", "quality", "backend"]),
+                       Set(numbers.keys).union(["encoding", "encodings", "totalEncodings", "quality", "backend",
+                                                "mode", "lastNote"]),
                        "every key is accounted for above")
         // Whole numbers of things are written as integers.
         for key in ["bytesPerSec", "fbWidth", "fbHeight", "totalUpdates", "totalRects", "totalFrames", "totalBytes",

@@ -125,7 +125,8 @@ final class VNCMonitorPillTests: XCTestCase {
                        [.close, .keyboard, .pointer, .quality])
         XCTAssertEqual(VNCPillItems.visible(state: .connected, controlEnabled: true, pipAvailable: true),
                        [.close, .keyboard, .pointer, .quality, .popOut])
-        XCTAssertEqual(VNCPillItems.visible(state: .connected, controlEnabled: true, pipAvailable: true),
+        XCTAssertEqual(VNCPillItems.visible(state: .connected, controlEnabled: true, pipAvailable: true,
+                                            displayChoice: true),
                        VNCPillItem.allCases, "every item, in the order the pill lays them out")
     }
 

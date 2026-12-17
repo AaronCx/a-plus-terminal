@@ -1,3 +1,4 @@
+import RemoteCore
 import SwiftUI
 import UIKit
 
@@ -51,6 +52,9 @@ enum VNCPillItem: String, CaseIterable, Sendable {
     /// The Control switch: "Enable Control" while view-only, a menu after.
     case pointer
     case quality
+    /// The host's displays, one or all: with a backend that can choose and
+    /// a host with two or more.
+    case displays
     case popOut
 }
 
@@ -60,7 +64,7 @@ enum VNCPillItems {
     /// the only way out of the Monitor. No keyboard item in the laptop pose:
     /// the system keyboard never comes up there.
     static func visible(state: VNCMonitorSessionState, controlEnabled: Bool, pipAvailable: Bool,
-                        laptopPose: Bool = false) -> [VNCPillItem] {
+                        laptopPose: Bool = false, displayChoice: Bool = false) -> [VNCPillItem] {
         let connected = state == .connected
         var items: [VNCPillItem] = [.close]
         if controlEnabled, !laptopPose, connected || state == .reconnecting {
@@ -69,6 +73,9 @@ enum VNCPillItems {
         if connected {
             items.append(.pointer)
             items.append(.quality)
+            if displayChoice {
+                items.append(.displays)
+            }
             if pipAvailable {
                 items.append(.popOut)
             }
@@ -142,6 +149,8 @@ enum VNCPillChoice: Equatable, Sendable {
     case viewOnly
     /// Trackpad or Touch, saved for this monitor.
     case pointerMode(VNCPointerMode)
+    /// One display of the host, or all of them (nil).
+    case display(UInt32?)
     case quality(VNCQuality)
 }
 
@@ -204,13 +213,37 @@ struct VNCPillMenu: Equatable {
 
     /// Quality: the first line is the active mode and the remote screen's
     /// size, and the preset in effect is ticked.
-    static func quality(current: VNCQuality, framebufferSize size: CGSize) -> VNCPillMenu {
-        let mode = size.width > 0 && size.height > 0
-            ? "VNC · \(Int(size.width)) × \(Int(size.height))"
-            : "VNC"
+    /// A backend that reports its session's mode (PlusARD) names it there,
+    /// encrypted or not, and the notice of what was given up stays under it.
+    static func quality(current: VNCQuality, framebufferSize size: CGSize,
+                        mode sessionMode: RemoteSessionMode? = nil) -> VNCPillMenu {
+        let name = sessionMode.map { "\($0.name), \($0.isEncrypted ? "encrypted" : "not encrypted")" } ?? "VNC"
+        var mode = size.width > 0 && size.height > 0
+            ? "\(name) · \(Int(size.width)) × \(Int(size.height))"
+            : name
+        if let notice = sessionMode?.notice {
+            mode += "\n\(notice)"
+        }
         return VNCPillMenu(title: mode, entries: VNCQuality.allCases.map { quality in
             Entry(title: quality.title, isOn: quality == current, choice: .quality(quality))
         })
+    }
+}
+
+extension VNCPillMenu {
+    /// The host's displays: all of them together first, then each by its
+    /// place in the host's list, the main one marked, with its size. The one
+    /// shown is ticked.
+    static func displays(_ displays: [RemoteDisplay], current: UInt32?) -> VNCPillMenu {
+        var entries = [Entry(title: "All Displays", symbol: "rectangle.on.rectangle", isOn: current == nil,
+                             choice: .display(nil))]
+        for (index, display) in displays.enumerated() {
+            let main = display.isMain ? " (main)" : ""
+            entries.append(Entry(title: "Display \(index + 1)\(main) · \(display.pixelSize.width) × \(display.pixelSize.height)",
+                                 isOn: current == display.id, afterDivider: index == 0,
+                                 choice: .display(display.id)))
+        }
+        return VNCPillMenu(title: "Displays", entries: entries)
     }
 }
 
@@ -272,7 +305,8 @@ struct VNCMonitorPill: View {
 
     var body: some View {
         let items = VNCPillItems.visible(state: session.state, controlEnabled: session.controlEnabled,
-                                         pipAvailable: pip.isAvailable, laptopPose: laptopPose)
+                                         pipAvailable: pip.isAvailable, laptopPose: laptopPose,
+                                         displayChoice: session.canChooseDisplay)
         let rest = VNCPillRest(connected: session.state == .connected,
                                assistiveTechnology: voiceOver || switchControl,
                                // Of an item that is still there.
@@ -433,8 +467,25 @@ struct VNCMonitorPill: View {
             }
         case .quality:
             let current = session.server.effectiveVNCQuality
-            menuItem(.quality, menu: .quality(current: current, framebufferSize: session.framebufferSize),
-                     symbol: "dial.medium", label: "Quality and Mode", value: current.title)
+            let encrypted = session.mode?.isEncrypted == true
+            menuItem(.quality, menu: .quality(current: current, framebufferSize: session.framebufferSize,
+                                              mode: session.mode),
+                     symbol: "dial.medium", label: "Quality and Mode",
+                     value: encrypted ? "\(current.title), encrypted" : current.title)
+                // The lock: the session is encrypted.
+                .overlay(alignment: .topTrailing) {
+                    if encrypted {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 8, weight: .bold))
+                            .padding(4)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+        case .displays:
+            menuItem(.displays, menu: .displays(session.displays, current: session.currentDisplay),
+                     symbol: "display.2", label: "Displays",
+                     value: session.currentDisplay == nil ? "All Displays" : "One Display")
         case .popOut:
             buttonItem(.popOut, symbol: "pip.enter", label: "Pop Out Monitor") {
                 pip.popOut(vnc: session)
@@ -499,6 +550,9 @@ struct VNCMonitorPill: View {
             // The one that is in effect already: nothing to let go of.
             guard mode != session.server.effectiveVNCPointerMode else { return }
             vncManager.setPointerMode(mode, for: session, in: servers)
+        case .display(let id):
+            guard id != session.currentDisplay else { return }
+            session.chooseDisplay(id)
         case .quality(let quality):
             // The one that is in effect already: nothing to reconnect for.
             guard quality != session.server.effectiveVNCQuality else { return }
