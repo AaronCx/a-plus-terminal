@@ -5670,7 +5670,7 @@ viewer in a Standard session]
 | Seconds | Sender | Where | Bytes | What |
 |---|---|---|---|---|
 | 1.846 | viewer | clear | 1 | ClientInit `c1` |
-| 1.913 | Mac | clear | 64 | ServerInit: 2880 by 1800, the format of section 7.1, a name field of 40 bytes |
+| 1.913 | Mac | clear | 24 + n | ServerInit: 2880 by 1800, the format of section 7.1, a name field of n bytes: the 22 bytes of section 7.1 and the Mac's name |
 | 1.914 | viewer | clear | 66 | the viewer description, the same 66 bytes as in section 33.6 |
 | 1.914 | viewer | clear | 12 | the encryption request |
 | 1.914 | viewer | clear | 4 | the control mode, control |
