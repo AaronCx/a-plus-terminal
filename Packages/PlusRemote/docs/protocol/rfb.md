@@ -92,9 +92,11 @@ vendored RoyalVNCKit described above, as the first app configured it. "The
 test container" is a TigerVNC 1.13.1 server in a container, showing a
 generated animation, with no password; it is the only server whose picture,
 updates and extensions have been observed in plain RFB after the handshake so
-far. Key and pointer events were observed on a server of the same program in
-another set-up, which section 1 cites by the program's own name, Xtigervnc
-1.13.1 (section 18.7).
+far. One Mac has also been seen there, in far less detail: what it sent
+PlusRFB after a login of type 30, ServerInit and ZRLE updates (section 18.8).
+Key and pointer events were observed on a server of the same program as the
+test container in another set-up, which section 1 cites by the program's own
+name, Xtigervnc 1.13.1 (section 18.7).
 
 ## 1. Key events carry X11 keysyms
 
@@ -866,10 +868,9 @@ TigerVNC's ServerInit for an 810 by 610 desktop: width `03 2a`, height
 16, 8, 0), and a 22-byte ASCII name with no terminator.
 [own observation, 2026-12-12, TigerVNC 1.13.1]
 
-**A Mac's ServerInit** differs in two ways from what this section leads one
-to expect. Both were seen on one Mac, in the clear, after Apple's own login
-(type 33); no ServerInit has been seen after a plain RFB login to a Mac.
-[ard.md, section 7.1]
+**A Mac's ServerInit after Apple's own login** (type 33) differs in two ways
+from what this section leads one to expect. Both were seen on one Mac, in the
+clear. [ard.md, section 7.1]
 
 - The size is in pixels, not the display's logical size: 2880 by 1800 on a
   display whose logical size is 1440 by 900. The pixel format was the 32-bit
@@ -878,12 +879,18 @@ to expect. Both were seen on one Mac, in the clear, after Apple's own login
   text, 16 of them zero and 6 not, and only then comes the Mac's name, in
   UTF-8 and with no zero byte after it, to the end of the field. The same six
   bytes were not zero on two days, with other values each day, so they are
-  not fixed. [ard.md, section 7.1] A client that decodes the whole field as
-  this section and section 2.2 say, as PlusRFB does, shows them in front of
-  the name as spaces and stray characters; and should the six not be valid
-  UTF-8, the whole field, the name included, is decoded as Latin-1.
-  `ard.md`, section 7.1, gives the rule PlusARD follows instead: the text
-  behind the field's last zero byte. [inferred, from section 2.2]
+  not fixed. `ard.md`, section 7.1, gives the rule PlusARD follows for such a
+  field: the text behind the field's last zero byte. [ard.md, section 7.1]
+
+**After a login of type 30** the same Mac sent PlusRFB the same size, 2880 by
+1800, and the 32-bit format of section 4.4, field by field. Its name field
+was 22 bytes shorter than after Apple's login on the same day. Unless the
+name had changed in between, the 22 bytes were not there, and the field held
+the name alone, as this section expects: PlusRFB, which decodes the whole
+field as section 2.2 says, had nothing in front of the name to show. [own
+observation, 2026-12-16, macOS 27.3 Screen Sharing, after a type 30 login;
+ard.md, section 33.8, for the session after Apple's login whose field it was
+compared with; inferred, from the two lengths]
 
 ### 3.11 What our client sends once ServerInit has arrived
 
@@ -907,6 +914,15 @@ update that holds no pixels when ExtendedDesktopSize is listed (section
 11.1): without it the client would hold no request the server could answer
 with the picture. Section 13.3 has the rule the two requests start.
 [our choice; own observation, 2026-12-12, TigerVNC 1.13.1]
+
+On one Mac this order cost the whole picture. In five logins of six no whole
+picture came within 20 seconds, only small changes: the second request seems
+to have taken the place of the first. With the incremental request held back
+until the first update began to arrive, the whole picture came in five logins
+of five (section 18.8). What the order becomes for a Mac is for a change of
+PlusRFB to settle; until then this section says what the client sends. [own
+observation, 2026-12-16, macOS 27.3 Screen Sharing, after a type 30 login;
+inferred, for the second request taking the first one's place; our choice]
 
 ### 3.12 Limits and failures during the handshake
 
@@ -4281,16 +4297,19 @@ What follows from the table:
 
 Nothing after the list was observed on that Mac. [own observation, as
 above, for where it stopped] All four things that were then unseen on any
-Mac have since been seen on a second one: the four fields of type 30 and a
-SecurityResult after a login of ours with type 30 (sections 15.3 and 15.6),
-and a ServerInit and many updates in sessions that began with Apple's own
-login, type 33 (sections 3.10, 7.5 and 7.7). Those sessions were not plain
-RFB: ServerInit came in the clear, but every update came inside Apple's
-encrypted records. No session after a type 30 login has been seen, because
-that login was closed before ClientInit. [ard.md, sections 6.3, 33.1 and
-33.6 to 33.9] Every statement in this file about what a Mac does after the
-security handshake either cites `ard.md` and is one of those, or is marked as
-the vendored kit's, or is listed as open in section 15.6. [our choice]
+Mac have since been seen on a second one: the four fields of type 30, a
+SecurityResult, ServerInit and updates. Many updates came in sessions that
+began with Apple's own login, type 33 (sections 3.10, 7.5 and 7.7). Those
+sessions were not plain RFB: ServerInit came in the clear, but every update
+came inside Apple's encrypted records. The first login of ours with type 30
+was closed before ClientInit (sections 15.3 and 15.6). [ard.md, sections
+6.3, 33.1 and 33.6 to 33.9] Eleven more, made by PlusRFB itself, went on in
+plain RFB: ServerInit and ZRLE updates came in the clear (sections 3.10, 3.11
+and 18.8). [own observation, 2026-12-16, macOS 27.3 Screen Sharing, after a
+type 30 login] Every statement in this file about what a Mac does after the
+security handshake either cites section 18.8 or `ard.md` and is one of those,
+or is marked as the vendored kit's, or is listed as open in section 15.6.
+[our choice]
 
 ### 15.2 Security type 30, as the community specification gives it
 
@@ -4448,13 +4467,13 @@ shown it, the row says so and cites `ard.md`.
 | # | Question | How to settle it |
 |---|---|---|
 | 1 | The key size and the generator a Mac sends, and whether the prime is the same on every connection | Settled for one Mac: a key size of 512 bytes, the generator 5, and the same prime on two connections (ard.md, section 33.1). For another Mac: choose type 30, read the four fields, close. No credential is sent |
-| 2 | That a Mac accepts our login at all | Settled for one Mac: it accepted one login of ours, made as section 15.3 says, with AES in ECB mode (ard.md, sections 6.3 and 33.6). For another Mac: one login with a real account, by the account's owner |
+| 2 | That a Mac accepts our login at all | Settled for one Mac: it accepted a login of a program of ours, made as section 15.3 says, with AES in ECB mode (ard.md, sections 6.3 and 33.6), and later eleven logins of PlusRFB itself, every one of them (section 18.8). For another Mac: one login with a real account, by the account's owner |
 | 3 | Whether a Mac wants the public value padded and the secret hashed at full length | Not needed for our client to work (15.3, row 7). One staged login with a secret that begins with a zero byte would record it |
 | 4 | The SecurityResult and the reason after a wrong password, and whether a Mac delays or locks out | One wrong password |
-| 5 | ServerInit: the pixel format a Mac announces, what its name is, the size with several or scaled displays | In part, on one Mac with one display whose logical size is half its size in pixels: the pixel format is the 32-bit format of section 4.4, the name has 22 bytes in front of it that are no text, and the size is in pixels (section 3.10). For several displays and for another Mac: any login |
-| 6 | Which encodings a Mac sends for our list, and whether it honours the 16-bit and 8-bit formats | In part, for lists other than ours and inside Apple's encrypted sessions: one Mac sent ZRLE for a list that began with 16, the zlib picture (6) for one that began with 6, and Raw for one with no other picture; after Apple's message for automatic updates the changes of a moving picture came in the same encoding by themselves; RFB's Cursor pseudo-encoding (-239) came, at 28 by 40, and DesktopSize (-223) answered a change of size (ard.md, sections 12.1, 13.4 and 17.3). It followed a change of the 32-bit format's shifts (ard.md, section 12.2). For our list in plain RFB and for the 16-bit and 8-bit formats: any session, at each quality preset |
-| 7 | Whether it sends a cursor shape, DesktopSize or ExtendedDesktopSize on a change of resolution, LastRect, CopyRect; whether it announces Fence and continuous updates | Any session |
-| 8 | Whether it answers a request at once or holds an incremental request until something changes, and whether it merges requests | In part, inside Apple's encrypted sessions: one Mac answered a request that was not incremental within a second, gave an incremental one behind it no answer on a still screen in about 12 seconds, and after a DesktopSize gave a request sent before it no answer at all (ard.md, sections 3.4, 17.3 and 33.7). For merged requests, and in plain RFB: any session |
+| 5 | ServerInit: the pixel format a Mac announces, what its name is, the size with several or scaled displays | In part, on one Mac with one display whose logical size is half its size in pixels: the pixel format is the 32-bit format of section 4.4 and the size is in pixels, after Apple's own login and after a type 30 login alike; the name has 22 bytes in front of it that are no text after Apple's login, and not after a type 30 login (section 3.10). For several displays and for another Mac: any login |
+| 6 | Which encodings a Mac sends for our list, and whether it honours the 16-bit and 8-bit formats | In part. In plain RFB after a type 30 login, for the list 1, 16, 5, 0, -239, -223, -224, -250 in the 32-bit format of section 4.4, every rectangle with pixels that one Mac sent was ZRLE (section 18.8). For lists other than ours and inside Apple's encrypted sessions: the same Mac sent ZRLE for a list that began with 16, the zlib picture (6) for one that began with 6, and Raw for one with no other picture; after Apple's message for automatic updates the changes of a moving picture came in the same encoding by themselves; RFB's Cursor pseudo-encoding (-239) came, at 28 by 40, and DesktopSize (-223) answered a change of size (ard.md, sections 12.1, 13.4 and 17.3). It followed a change of the 32-bit format's shifts (ard.md, section 12.2). For our lists with Tight and with the other numbers of section 16.1, and for the 16-bit and 8-bit formats: any session, at each quality preset |
+| 7 | Whether it sends a cursor shape, DesktopSize or ExtendedDesktopSize on a change of resolution, LastRect, CopyRect; whether it announces Fence and continuous updates | In part, in plain RFB after a type 30 login: a SetEncodings sent a second time, with Fence and ContinuousUpdates added, brought neither a fence nor the end of continuous updates within 3.1 seconds (section 18.8). For a first SetEncodings that lists them, and for the rest of the row: any session |
+| 8 | Whether it answers a request at once or holds an incremental request until something changes, and whether it merges requests | In part, inside Apple's encrypted sessions: one Mac answered a request that was not incremental within a second, gave an incremental one behind it no answer on a still screen in about 12 seconds, and after a DesktopSize gave a request sent before it no answer at all (ard.md, sections 3.4, 17.3 and 33.7). In plain RFB after a type 30 login, the same Mac did not seem to merge requests as the test container does: of a request for everything and an incremental one sent together, only the second seemed to be answered, in five logins of six (section 18.8). Whether it holds an incremental request on a still screen in plain RFB: any session |
 | 9 | Which of Alt, Meta, Super and Hyper a Mac's screen sharing takes for Option and for Command, with a key and with a click. `RemoteCore` sends Alt and Super (section 1.4). The vendored kit replaces them by Meta and Hyper for a host that greets as a Mac does, and our client does the same until this is settled (section 15.5, row 11): so the first thing to see is whether Meta and Hyper are Option and Command | Typing and clicking with those keys held |
 | 10 | Whether type 2 works with a mirrored DES key (section 3.7), and whether type 2 leaves the list when the Mac's option is off | In part: type 2 can be missing from a Mac's list. A second Mac listed 30, 33, 36 and 35 only, and as far as its owner knew its option for viewers with a VNC password was off; that the option is the reason is our inference (ard.md, sections 1.3 and 33.1). Whether type 2 works: a Mac with a VNC password set |
 | 11 | Whether a Mac sends its clipboard to a plain RFB client | Any session |
@@ -4464,7 +4483,7 @@ shown it, the row says so and cites `ard.md`.
 | 15 | Whether keys and buttons that are down are released when the client closes the connection, and when the connection drops | Close, and then cut the link, with a key and a button held |
 | 16 | Whether the bits for buttons 6 and 7 scroll sideways | The two masks of section 5.5 over something wider than its window |
 
-[needs our own observation, every row, as far as the row does not say it is settled; ard.md, at the sections that rows 1, 2, 5, 6, 8 and 10 name, for what one Mac has shown]
+[needs our own observation, every row, as far as the row does not say it is settled; ard.md, at the sections that rows 1, 2, 5, 6, 8 and 10 name, for what one Mac has shown; own observation, 2026-12-16, macOS 27.3 Screen Sharing, after a type 30 login, for what rows 2 and 5 to 8 say of plain RFB]
 
 Rows 9 and 12 to 16 are about keys and the pointer. Nothing in section 1 or
 in section 5.5 was observed on a Mac. Until it is, each rule there is a
@@ -4632,7 +4651,9 @@ of section 4.4. Each has a note that says what is in it, and the tests play
 all of them to the client. Section 18.7 is the capture that
 section 1 and the pointer observations of section 5.5 cite. It was made
 another way: its client was written from RFC 6143, and a program of ours at
-the server's end wrote down what arrived.
+the server's end wrote down what arrived. Section 18.8 is PlusRFB itself,
+logged in to a Mac with type 30 on 2026-12-16; nothing of it was captured to
+a file either.
 
 ### 18.1 macOS 27.2.1 Screen Sharing: the greeting and the type list only
 
@@ -4766,9 +4787,9 @@ looked. Every row is open for every server not named.
 | 10 | Does it answer the first request with ExtendedDesktopSize alone? | Yes | Open | Open |
 | 11 | Does it accept SetDesktopSize? With what statuses? Does the answer need a request? | Refuses with status 1 as configured; the answer came with the next request; success not seen | Open | Open |
 | 12 | Where in an update does DesktopSize stand, and do pixel rectangles share the update? | Not seen (the size cannot change) | Open | Open |
-| 13 | Does it announce Fence and continuous updates, and under what condition? | Both, and continuous updates only if Fence is listed | Open | Open |
+| 13 | Does it announce Fence and continuous updates, and under what condition? | Both, and continuous updates only if Fence is listed | In part, in plain RFB after a type 30 login: neither within 3.1 seconds of a SetEncodings, sent a second time, that listed both (section 18.8) | Open |
 | 14 | Which fences does it send, and does it stop without answers? | Two per update, Request + BlockBefore; yes, it stops | Open | Open |
-| 15 | Does it merge outstanding requests? | Yes | Open | Open |
+| 15 | Does it merge outstanding requests? | Yes | Seemingly not, in plain RFB after a type 30 login: of a request for everything and an incremental one sent together, only the second seemed to be answered, in five logins of six (section 18.8) | Open |
 | 16 | Does it answer an incremental request when nothing changed? | Not testable on the test screen, which always changes. A request for an empty area got no answer in 1 second. | Open | Open |
 | 17 | Does it send a pointer-position rectangle, under which number, with data? | No | Open; the first app's field note of 2026-07-24 says it does not | Open |
 | 18 | Does it send an empty Cursor rectangle? What is the largest shape? | Empty, once; no other shape seen | Open | Open |
@@ -4776,7 +4797,7 @@ looked. Every row is open for every server not named.
 | 20 | Does it support the extended clipboard? | Yes | Open | Open |
 | 21 | What do the quality and compression levels change? | Subsampling by quality level; sizes | Open | Open |
 
-[own observation, 2026-12-12, TigerVNC 1.13.1; field note of the first app, 2026-07-24, for the Mac's cell of row 17: not repeated by us]
+[own observation, 2026-12-12, TigerVNC 1.13.1; field note of the first app, 2026-07-24, for the Mac's cell of row 17: not repeated by us; own observation, 2026-12-16, macOS 27.3 Screen Sharing, after a type 30 login, for the Mac's cells of rows 13 and 15; inferred, for row 15]
 
 **Keys and the pointer.** The table above is about the picture and the
 extensions. For key and pointer events the one server observed is the X
@@ -4859,6 +4880,80 @@ observation of one real server, cited as
 - **How far it goes.** One server, one version, one day. It says nothing
   about a Mac, about Windows or about any other VNC server. Sections 15.6
   and 18.5 list what still needs those.
+
+### 18.8 macOS 27.3 Screen Sharing: PlusRFB after a type 30 login
+
+On the night of 2026-12-16 PlusRFB itself logged in to a Mac with type 30;
+eleven of those logins are written down. The Mac was the second one of
+`ard.md`, section 33.1, the Mac of all the sessions there: Apple silicon,
+macOS 27.3, one display of 2880 by 1800 pixels, 1440 by 900 logical. The
+client was a debug build of a version of PlusRFB that has the type 30 login
+of section 15.3, driven by a test through a forward from this machine's
+loopback address to the Mac's port 5900, with a real account of that Mac
+whose name and password were in a file that only the user who ran the test
+could read. Each run logged in, waited up to 20 seconds for a whole picture,
+then sent SetEncodings a second time with Fence (-312) and ContinuousUpdates
+(-313) added, waited 3 seconds more and closed. It sent no key, no pointer
+event and no clipboard text, and it printed what it saw, never the account,
+the password or the desktop's name. Every line was kept for the first two
+runs. For the other nine a line added for the trial also printed each request
+sent and the place and size of the first 90 rectangles with pixels, and only
+those lines and a summary of the run were kept. No pixel was looked at or
+kept. [own observation, 2026-12-16, macOS 27.3 Screen Sharing, after a type
+30 login]
+
+| What | What was seen |
+|---|---|
+| the list of logins, first two runs | 30, 33, 36, 35 |
+| type 30, first two runs | the generator 5, a key size of 512 bytes, a prime whose first byte is not zero, SecurityResult 0 |
+| the login | accepted in all eleven runs; from the moment the client asked its owner for the account to connected, 1.1 to 2.8 seconds, its own arithmetic included |
+| ServerInit, first two runs | 2880 by 1800; 32 bits a pixel, depth 24, little-endian, true colour, maxima 255, shifts 16, 8 and 0: the 32-bit format of section 4.4 field by field (its padding was not printed); a name field 22 bytes shorter than after Apple's own login on the same day (section 3.10) |
+| what the client sent then | SetPixelFormat with that 32-bit format, SetEncodings with 1, 16, 5, 0, -239, -223, -224 and -250 (the compression level 6), which are the numbers of section 16.1 that this build had a decoder or a handler for, and the requests below |
+| rectangles with pixels | ZRLE, every one, in all eleven runs |
+| Fence and continuous updates, first two runs | neither a fence nor EndOfContinuousUpdates within 3.1 seconds of the second SetEncodings |
+| the end | every run was closed by the test, none by the Mac or by an error |
+
+[own observation, 2026-12-16, macOS 27.3 Screen Sharing, after a type 30
+login]
+
+**Two requests at once, and one held back.** The first six runs sent, once
+ServerInit was in, what section 3.11 says: SetPixelFormat, SetEncodings, a
+request for the whole framebuffer that was not incremental and an incremental
+one, in one piece; and then one more incremental request for each update that
+came. In five of the six no whole picture came within 20 seconds. Those five
+got 66 to 101 rectangles with pixels in 66 to 102 updates, and in the four
+whose rectangles were written down, each one written down was at most 328 by
+60 pixels and lay within the top 80 rows of the screen. In the first of the
+six the whole picture came 5.3 seconds after connected. The last five runs
+differed in one thing, changed for the trial: the incremental request of the
+first piece was held back until the first update began to arrive. In all five
+the first rectangle with pixels was the whole screen, 2880 by 1800, in ZRLE,
+and each run received 8.3 MB in all, in 4 to 7 updates. The first update
+began 0.85 to 1.12 seconds after the request for everything went out, and
+the whole screen was in 2.0 to 5.7 seconds after that.
+[own observation, 2026-12-16, macOS 27.3 Screen Sharing, after a type 30
+login]
+
+So a second request that reaches this Mac before it has answered the first
+seems to take the first one's place, and a request for everything is lost
+that way. That is our inference: what the Mac did with the first request was
+not seen, and in one run of six the whole picture came all the same. Section
+3.11 says what follows for the order our client sends in. [inferred]
+
+**How far it goes.** One Mac, one account, one night, one list and one pixel
+format. Nobody changed the size, typed or moved the pointer, and nobody
+looked at the screen, so what it showed, and what changed near its top, is
+not known. The client counted only rectangles with pixels, so whether a
+cursor shape, DesktopSize or LastRect came was not written down. No login of
+type 2 was tried. [own observation, 2026-12-16, macOS 27.3 Screen Sharing,
+after a type 30 login; inferred]
+
+To see it again: a client with the type 30 login of section 15.3 and a real
+account of the Mac, with its owner's leave, through a forward from loopback
+to the Mac's port 5900. Write down every request sent and the place and size
+of every rectangle; then do it once more with the incremental request held
+back until the first update begins. Never write down the account, the
+password or the desktop's name. [inferred]
 
 ## 19. Limits our client sets
 
