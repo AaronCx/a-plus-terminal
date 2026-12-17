@@ -45,7 +45,9 @@ final class VNCMonitorManager {
         self.makeConnection = makeConnection ?? { server in
             #if MESHYY
             // Beta builds: the backend a tester chose in Settings, read
-            // anew for every connection (`VNCBackendChoice`).
+            // anew for every connect a person starts (`VNCBackendChoice`).
+            // The session's one quiet retry after a drop does not come
+            // here: it rebuilds the backend that dropped.
             return VNCBackendChoice.current.makeBackend(for: server)
             #else
             return RoyalVNCConnectionAdapter(server: server)
