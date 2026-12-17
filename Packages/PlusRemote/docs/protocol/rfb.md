@@ -76,6 +76,12 @@ opening sentence of a subsection and cover all of it (sections 1.5 and 1.7).
   not a protocol fact and can be changed without contradicting a source.
 - `[needs our own observation]`: nobody we may read says, and we have not
   seen it yet. Sections 15.6, 18.5 and 18.6 collect these.
+- `[ard.md, section N]`: a section of `ard.md` in this folder, the notes on
+  Apple Screen Sharing, which gives the fact's own source there. Nearly all
+  that is known of a Mac beyond its greeting and its list of logins was seen
+  in sessions of Apple's own protocol: after Apple's own login, and most of
+  it inside that protocol's encrypted records, not in plain RFB. A fact cited
+  this way says which, where it matters.
 
 Hexadecimal bytes are written in lower case, in the order they travel.
 "The server" is the remote desktop; "the client" is us. "The first version"
@@ -85,10 +91,10 @@ outside this package is needed to know it. "The shipped client" is the
 vendored RoyalVNCKit described above, as the first app configured it. "The
 test container" is a TigerVNC 1.13.1 server in a container, showing a
 generated animation, with no password; it is the only server whose picture,
-updates and extensions have been observed after the handshake so far. Key
-and pointer events were observed on a server of the same program in another
-set-up, which section 1 cites by the program's own name, Xtigervnc 1.13.1
-(section 18.7).
+updates and extensions have been observed in plain RFB after the handshake so
+far. Key and pointer events were observed on a server of the same program in
+another set-up, which section 1 cites by the program's own name, Xtigervnc
+1.13.1 (section 18.7).
 
 ## 1. Key events carry X11 keysyms
 
@@ -860,6 +866,25 @@ TigerVNC's ServerInit for an 810 by 610 desktop: width `03 2a`, height
 16, 8, 0), and a 22-byte ASCII name with no terminator.
 [own observation, 2026-12-12, TigerVNC 1.13.1]
 
+**A Mac's ServerInit** differs in two ways from what this section leads one
+to expect. Both were seen on one Mac, in the clear, after Apple's own login
+(type 33); no ServerInit has been seen after a plain RFB login to a Mac.
+[ard.md, section 7.1]
+
+- The size is in pixels, not the display's logical size: 2880 by 1800 on a
+  display whose logical size is 1440 by 900. The pixel format was the 32-bit
+  format of section 4.4, byte for byte. [ard.md, section 7.1]
+- The name field is not plain text. It begins with 22 bytes that are no
+  text, 16 of them zero and 6 not, and only then comes the Mac's name, in
+  UTF-8 and with no zero byte after it, to the end of the field. The same six
+  bytes were not zero on two days, with other values each day, so they are
+  not fixed. [ard.md, section 7.1] A client that decodes the whole field as
+  this section and section 2.2 say, as PlusRFB does, shows them in front of
+  the name as spaces and stray characters; and should the six not be valid
+  UTF-8, the whole field, the name included, is decoded as Latin-1.
+  `ard.md`, section 7.1, gives the rule PlusARD follows instead: the text
+  behind the field's last zero byte. [inferred, from section 2.2]
+
 ### 3.11 What our client sends once ServerInit has arrived
 
 In this order, with nothing in between:
@@ -1233,6 +1258,14 @@ seconds after the start, also in the 31 of them whose first answer was the
 pointer alone.
 [own observation, 2026-12-13, TigerVNC 1.13.1]
 
+**The answer can be larger than the area asked for.** Asked, not
+incrementally, for 16 by 16 pixels at 0, 0, one Mac sent one Raw rectangle
+of 18 by 18; where it lay was not written down. Asked for its whole screen,
+it sent a rectangle of exactly that size. Both were inside encrypted
+sessions of Apple's protocol. [ard.md, sections 3.5 and 33.7] So a client
+checks a rectangle against the framebuffer, as rule 1 of section 7.1 does,
+and never against the area it asked for. [our choice]
+
 One update may answer several requests. With more than one request
 outstanding the client cannot pair updates with requests, and cannot be sure
 from counting that it has received everything. Do not count.
@@ -1560,7 +1593,7 @@ Section 12 adds two such types, 150 for the end of continuous updates and
   [RFC 6143, section 7.6.2]
 - Never one message inside another (section 2.4). [inferred]
 
-## 7. Encodings: Raw, CopyRect, Hextile and ZRLE
+## 7. Encodings: Raw, CopyRect, Hextile, ZRLE and the zlib picture
 
 The numbers our decoders answer to:
 
@@ -1577,6 +1610,12 @@ TRLE (15) is described in section 7.8 only because the RFC defines ZRLE's
 tiles through it; we do not announce it either.
 [RFC 6143, sections 7.7 and 8.4; community RFB specification, "Encodings";
 our choice for what is left out]
+
+The zlib picture (6) is section 7.9. PlusRFB does not announce it either
+(section 16.1). It is described here because it is a plain RFB encoding,
+and the client of this package that announces it to Macs, PlusARD, is to
+read it with a decoder of PlusRFB's. [ard.md, sections 12.1 and 12.3; our
+choice]
 
 ### 7.1 Rules for every rectangle
 
@@ -1937,6 +1976,19 @@ it would break.
 [own observation, 2026-12-12, TigerVNC 1.13.1; RFC 6143, section 7.7.5;
 community RFB specification, "ZRLE Encoding"]
 
+**A Mac departs from it in the same way.** Apple's own viewer sends
+SetPixelFormat with 32 bits per pixel, the colours at 16, 8 and 0, and a
+depth of 32, where the Mac's ServerInit announces 24; by both
+specifications that depth gives a 4-byte CPIXEL. One Mac sent 3 bytes at
+both depths. In sessions of ours, 87 ZRLE rectangles, 59 at a depth of 24 and
+28 at a depth of 32, each ended exactly at its last byte when read with a
+3-byte CPIXEL; the program that read them had been checked on pictures of
+its own made with both sizes, and none of those could be read whole with the
+other size. All of it was inside encrypted sessions of Apple's protocol, on
+one Mac with macOS 27.3. [ard.md, sections 12.2 and 33.9] At the depth of 24
+that our 32-bit format has, both specifications, TigerVNC and that Mac agree.
+[inferred]
+
 ### 7.6 One ZRLE tile
 
 Each tile starts with one U8, the subencoding. Its top bit says the tile is
@@ -2159,6 +2211,12 @@ fail on the second one. Seen across 11,027 rectangles in 202 updates on one
 connection, whose final picture was identical to a fresh Raw fetch.
 [own observation, 2026-12-12, TigerVNC 1.13.1]
 
+A Mac keeps one stream too. In our sessions of Apple's protocol every ZRLE
+rectangle of a session, those of a picture that moved among them,
+decompressed in one zlib stream that the session's first ZRLE rectangle
+began. That was inside encrypted sessions, on one Mac. [ard.md, sections
+12.4 and 33.9]
+
 **Where a rectangle's data ends.** When a ZRLE rectangle is complete the
 server flushes its compressor, so that the compressed data stops on a whole
 byte; inside a rectangle, between tiles, it is free not to flush. What that buys the client (our reading): the n bytes are enough to
@@ -2352,6 +2410,147 @@ and those two values.
 "Encodings"]
 
 RRE (2) and CoRRE (4) are out of scope: not announced, no decoder.
+
+### 7.9 The zlib picture (6)
+
+**Standing.** RFC 6143 registers the number 6 as "zlib", a historic
+assignment, and does not describe it. The community specification describes
+it in a section of its own. PlusRFB does not announce it (section 16.1), so a
+server that keeps to the RFC never sends it to PlusRFB (section 2.4).
+[RFC 6143, sections 7.5.2 and 8.4; community RFB specification, "zlib
+Encoding"; our choice]
+
+**On the wire.**
+
+| Bytes | Type | Field | Source |
+|---|---|---|---|
+| 4 | U32 | length, n | [community RFB specification, "zlib Encoding"] |
+| n | bytes | compressed data | [community RFB specification, "zlib Encoding"] |
+
+Decompressed, the data is the rectangle as Raw sends it (section 7.2):
+`width * height` PIXELs in the format in force, row by row from the top, each
+row from the left. So its size is known from the header: `width * height *
+bytesPerPixel` bytes, 4 a pixel in our 32-bit format. [community RFB
+specification, "zlib Encoding"; RFC 6143, section 7.7.1; inferred for the
+size]
+
+**One zlib stream for the whole connection.** As for ZRLE (section 7.7):
+one decompressor for the connection, created when it starts and never reset;
+zlib pictures are decompressed strictly in the order they arrive, and only
+the first one of a connection begins with the zlib header. [community RFB
+specification, "zlib Encoding"; inferred for the header] Neither
+specification says whether this stream and ZRLE's are one and the same. Each
+describes the stream of its own encoding, so a client keeps one decompressor
+for each encoding. [both sources are silent; inferred; our choice]
+
+What one Mac did: with 6 first in the list, it sent a whole screen of 2880 by
+1800 as one zlib picture, and in a later session the changes of a moving
+picture as zlib pictures, 193 updates in 20 seconds, all of them decompressed
+in one zlib stream that the session's first zlib picture began. Those
+sessions listed no ZRLE, so whether a Mac would share one stream between the
+two encodings was not seen, and the pixels in them were not decoded. It was
+inside encrypted sessions of Apple's protocol. [ard.md, sections 12.3, 12.4
+and 33.8]
+
+**Where a rectangle's data ends.** The community specification says nothing
+about a flush. A client that reads the n bytes and nothing more needs all of
+the rectangle's pixels to come out of them, so it relies on the server
+flushing its compressor at the end of each rectangle, as the RFC asks for
+ZRLE; the Mac above did. [community RFB specification, "zlib Encoding", for
+its silence; RFC 6143, section 7.7.6; ard.md, section 12.4; inferred]
+
+**Decoding.** With the system's zlib, called as section 7.7 says, and the
+connection's own decompressor for this encoding. The steps for one
+rectangle:
+
+1. Read n. Check it against the limit below.
+2. Read the n bytes from the connection in bounded pieces, never all n at
+   once, hand each piece to the decompressor, and give what comes out to the
+   path that writes Raw's pixels into the surface row by row (section 7.2):
+   never one buffer the size of the rectangle.
+3. Exactly n bytes come off the connection and go into the decompressor, and
+   exactly `width * height * bytesPerPixel` bytes come out of it: not one
+   fewer, and not one more (section 19, row 13).
+
+[our choice; inferred from the layout, as in section 7.7]
+
+**Limits.**
+
+| What can go wrong | What the decoder does | Source |
+|---|---|---|
+| The rectangle leaves the framebuffer | protocol error, before n is read (rule 1 of section 7.1) | [our choice] |
+| n is absurd | protocol error if n is more than `8 * width * height + 1024`. This is a limit of ours, the one PlusARD sets for the encoding. At 4 bytes a pixel it is twice the decompressed size, at 2 and 1 bytes four and eight times, which leaves room for data that does not compress at all and is sent in stored blocks, 5 bytes in front of every 65,535 at most (section 7.7 shows the form). Never allocate n bytes | [our choice; ard.md, section 32, row 24; inferred for the room] |
+| The n bytes run out before the last pixel (an n of 0 among them, unless the rectangle has no pixels) | protocol error | [our choice] |
+| The decompressor reports `Z_STREAM_END` | protocol error: the one stream of the connection has ended. As for ZRLE, starting a new stream would be a guess about a server that breaks the rule of one stream | [our choice; both sources are silent] |
+| `Z_DATA_ERROR`, `Z_NEED_DICT`, a memory error | protocol error | [our choice] |
+| Decompressed bytes are left over after the last pixel, or come from what is left of the n bytes after it | protocol error. Output goes only into the room the rectangle has, so a stream built to expand without end costs time bounded by n and no memory | [our choice] |
+| Width or height is zero | no pixels; n and the n bytes are still read and still go through the decompressor, which has to give nothing | [inferred] |
+
+**State between rectangles.** The zlib stream, and nothing else.
+
+**Worked example: two rectangles on one connection,** in our 32-bit format,
+with the compressed data written by hand in stored deflate blocks, as in
+section 7.7.
+
+Update A, 48 bytes, the first zlib picture of the connection: x 0, y 0, 2
+wide, 2 high.
+
+```
+00 00 00 01                               FramebufferUpdate, 1 rectangle
+00 00 00 00 00 02 00 02 00 00 00 06       x 0, y 0, 2 by 2, zlib picture
+00 00 00 1c                               28 bytes of compressed data
+78 01                                     zlib header: once per connection
+00 10 00 ef ff                            stored block of 16 bytes
+00 00 ff 00  00 ff 00 00                  red, green
+ff 00 00 00  ff ff ff 00                  blue, white
+00 00 00 ff ff                            empty stored block: the flush
+```
+
+Update B, 42 bytes, the second zlib picture: x 1, y 2, 3 wide, 1 high.
+
+```
+00 00 00 01
+00 01 00 02 00 03 00 01 00 00 00 06       x 1, y 2, 3 by 1, zlib picture
+00 00 00 16                               22 bytes of compressed data
+00 0c 00 f3 ff                            stored block of 12 bytes: no zlib header
+00 00 00 00  80 80 80 00  ff ff ff 00     black, mid grey, white
+00 00 00 ff ff                            the flush
+```
+
+Result in a 4 by 3 framebuffer (`.` is untouched, R red, G green, B blue, W
+white, K black, M mid grey):
+
+```
+row 0  RG..
+row 1  BW..
+row 2  .KMW
+```
+
+What the pair proves when used as a test:
+
+| Input | Expected | Source |
+|---|---|---|
+| A, then B, through one decompressor | the pixels above | [scratch check, 2026-12-16] |
+| B alone, through a new decompressor | refused: `00 0c` is not a zlib header, `inflate` returns `Z_DATA_ERROR` | [scratch check, 2026-12-16] |
+| A with a stored block of 12 bytes, `00 0c 00 f3 ff`, holding the first three pixels, and its length field changed to match, 24 | refused: the data ends after three of the four pixels | [scratch check, 2026-12-16] |
+| A with a stored block of 20 bytes, `00 14 00 eb ff`, holding the four pixels and `00 00 00 00` after them, and its length field changed to match, 32 | refused: 4 decompressed bytes are left after the last pixel | [scratch check, 2026-12-16] |
+| A with the 27 bytes `78 01  01 10 00 ef ff`, the four pixels, `29 e6 05 fb` as its compressed data (its one stored block marked final, then its checksum) and its length field changed to match | the four pixels come, and `inflate` returns `Z_STREAM_END`: refused, the stream of the connection is over | [scratch check, 2026-12-16] |
+
+The same two rectangles' pixels, compressed for real by the system zlib
+(level 6, a sync flush after each rectangle), with their length fields
+`00 00 00 13` and `00 00 00 0c`. Any correct decompressor gives the same
+pixels as above:
+
+```
+A (19 bytes)  78 9c 62 60 f8 cf 00 45 0c ff ff ff 67 00 00 00 00 ff ff
+B (12 bytes)  02 81 86 86 06 30 1b 00 00 00 ff ff
+```
+
+[scratch check, 2026-12-16, the zlib 1.2.12 of macOS 27.2.1]
+
+These vectors are not confirmed against any server: no plain RFB server has
+been asked for the zlib picture, and the pixels of the Mac's were not
+decoded. [inferred, from section 18 and ard.md, section 12.2]
 
 ## 8. Pseudo-encodings
 
@@ -4080,11 +4279,18 @@ What follows from the table:
 - The order of the list is the server's. Nothing says a client has to follow
   it. [inferred]
 
-Nothing after the list has been observed on any Mac: not the four fields of
-type 30, not a SecurityResult, not ServerInit, not one update. Every
-statement in this file about what a Mac does after the security handshake is
-either marked as the vendored kit's or listed as open in section 15.6.
-[own observation, as above, for where it stopped]
+Nothing after the list was observed on that Mac. [own observation, as
+above, for where it stopped] All four things that were then unseen on any
+Mac have since been seen on a second one: the four fields of type 30 and a
+SecurityResult after a login of ours with type 30 (sections 15.3 and 15.6),
+and a ServerInit and many updates in sessions that began with Apple's own
+login, type 33 (sections 3.10, 7.5 and 7.7). Those sessions were not plain
+RFB: ServerInit came in the clear, but every update came inside Apple's
+encrypted records. No session after a type 30 login has been seen, because
+that login was closed before ClientInit. [ard.md, sections 6.3, 33.1 and
+33.6 to 33.9] Every statement in this file about what a Mac does after the
+security handshake either cites `ard.md` and is one of those, or is marked as
+the vendored kit's, or is listed as open in section 15.6. [our choice]
 
 ### 15.2 Security type 30, as the community specification gives it
 
@@ -4129,7 +4335,7 @@ What the section does not say, in the order a client meets the questions:
 | # | Point | What our client does | Source |
 |---|---|---|---|
 | 1 | Which type it takes | The first of 1, 30 and 2 that the server offers. A Mac that lists both 30 and 2 is therefore asked for an account name and a password. Type 2 is never a way round type 30: a build of the client that does not have type 30 yet takes nothing from a list that offers 30, and a login refused under 30 is not tried again under 2. Otherwise an account's password could be sent as a type 2 response, whose 8-byte DES key an eavesdropper can search for offline (section 3.7) | [our choice; it is the vendored kit's order with the two types we do not implement left out, section 15.5] |
-| 2 | Key size | Accepted from 16 to 512 bytes, checked when the 4 header bytes have arrived and before the prime is read. The cost of the arithmetic grows with the cube of the size and the server picks the size | [our choice] |
+| 2 | Key size | Accepted from 16 to 512 bytes, checked when the 4 header bytes have arrived and before the prime is read. The cost of the arithmetic grows with the cube of the size and the server picks the size. One Mac sends exactly 512 bytes, the most this accepts: the published group of 4,096 bits that RFC 5054, appendix A, prints, with the generator 5. A Mac that one day sends more is refused | [our choice; ard.md, sections 5.6, 6.3 and 33.1, for the Mac] |
 | 3 | The prime | Must be odd. A prime whose first byte is zero is accepted | [our choice] |
 | 4 | The generator | Must be above 1 and below the prime | [our choice] |
 | 5 | The server's public value | Must be above 1 and below the prime minus 1 | [our choice] |
@@ -4197,9 +4403,12 @@ it draws again. [scratch check, 2026-12-13]
 ### 15.4 What the login protects, in plain words
 
 - It hides the name and the password from someone who only listens, as
-  strongly as the server's prime is large. The size is the server's choice
-  and has not been observed. [community RFB specification, "Diffie-Hellman
-  Authentication"; inferred; needs our own observation]
+  strongly as the server's prime is large. The size is the server's choice.
+  [community RFB specification, "Diffie-Hellman Authentication"; inferred]
+  One Mac's prime has 4,096 bits, and it is the one that RFC 3526, section
+  5, and RFC 5054, appendix A, print, the same on two connections. What
+  other Macs send has not been seen. [ard.md, sections 5.6 and 33.1; needs
+  our own observation, for other Macs]
 - It does nothing against anyone who can answer in the server's place.
   Nothing in the exchange proves who the server is, so whoever completes it
   decrypts the 128 bytes. [inferred from the exchange]
@@ -4212,9 +4421,10 @@ it draws again. [scratch check, 2026-12-13]
 
 ### 15.5 What only the vendored kit says
 
-None of these is a verified protocol fact. Each is what the shipped client
-does, and each needs our own observation before these notes may state it as
-how a Mac behaves.
+Each of these is what the shipped client does, and needs our own
+observation before these notes may state it as how a Mac behaves. None was a
+verified protocol fact when it was written down; where one Mac has since
+shown it, the row says so and cites `ard.md`.
 
 | # | Subject | The vendored kit | What our client does | Source |
 |---|---|---|---|---|
@@ -4224,7 +4434,7 @@ how a Mac behaves.
 | 4 | The private value | A random integer below the prime, drawn again while it is zero | 15.3, row 6 | [the vendored RoyalVNCKit, ARDDiffieHellmanKeyAgreement.swift, lines 61-67: as the vendored kit has it, to be confirmed by our own observation] |
 | 5 | A public value shorter than the key size | The login is abandoned when the private or the public value does not serialise to exactly key-size bytes. If its serialiser gives the shortest form, as its name suggests (the library behind it was not read), about one login in 128 fails before anything is sent | 15.3, row 7 | [the vendored RoyalVNCKit, ARDDiffieHellmanKeyAgreement.swift, lines 78-82: as the vendored kit has it, to be confirmed by our own observation; inferred for the rate] |
 | 6 | The hashed secret | The serialised secret, with no padding of the kit's own: by the same inference, the shortest form | 15.3, row 7 | [the vendored RoyalVNCKit, ARDAuthenticationImpl.swift, line 26: as the vendored kit has it, to be confirmed by our own observation] |
-| 7 | The block | 128 random bytes; the name at offset 0 and the password at offset 64, as UTF-8, a zero byte after each; AES-128, ECB, no padding | The same | [the vendored RoyalVNCKit, ARDAuthenticationImpl.swift, lines 26-110: as the vendored kit has it, to be confirmed by our own observation] |
+| 7 | The block | 128 random bytes; the name at offset 0 and the password at offset 64, as UTF-8, a zero byte after each; AES-128, ECB, no padding | The same. One Mac has accepted a login of ours made this way, with AES in ECB mode (section 15.6, row 2) | [the vendored RoyalVNCKit, ARDAuthenticationImpl.swift, lines 26-110: as the vendored kit has it, to be confirmed by our own observation; ard.md, sections 6.3 and 33.6, for the Mac] |
 | 8 | A long name or password | Cut by characters and then copied by bytes, which can write past its half of the block | Refused (15.3, row 8) | [the vendored RoyalVNCKit, ARDAuthenticationImpl.swift, lines 51-99: as the vendored kit has it, read and not run] |
 | 9 | What is sent | The 128 encrypted bytes, then the public value | The same | [the vendored RoyalVNCKit, ARDAuthentication.swift, lines 56-75: as the vendored kit has it, to be confirmed by our own observation] |
 | 10 | After the result | A reason string is read after a failed result, because 3.8 was agreed | The same (section 3.8) | [the vendored RoyalVNCKit, VNCConnection+Handshake.swift, lines 204-233: as the vendored kit has it, to be confirmed by our own observation] |
@@ -4237,16 +4447,16 @@ how a Mac behaves.
 
 | # | Question | How to settle it |
 |---|---|---|
-| 1 | The key size and the generator a Mac sends, and whether the prime is the same on every connection | Choose type 30, read the four fields, close. No credential is sent |
-| 2 | That a Mac accepts our login at all | One login with a real account, by the account's owner |
+| 1 | The key size and the generator a Mac sends, and whether the prime is the same on every connection | Settled for one Mac: a key size of 512 bytes, the generator 5, and the same prime on two connections (ard.md, section 33.1). For another Mac: choose type 30, read the four fields, close. No credential is sent |
+| 2 | That a Mac accepts our login at all | Settled for one Mac: it accepted one login of ours, made as section 15.3 says, with AES in ECB mode (ard.md, sections 6.3 and 33.6). For another Mac: one login with a real account, by the account's owner |
 | 3 | Whether a Mac wants the public value padded and the secret hashed at full length | Not needed for our client to work (15.3, row 7). One staged login with a secret that begins with a zero byte would record it |
 | 4 | The SecurityResult and the reason after a wrong password, and whether a Mac delays or locks out | One wrong password |
-| 5 | ServerInit: the pixel format a Mac announces, what its name is, the size with several or scaled displays | Any login |
-| 6 | Which encodings a Mac sends for our list, and whether it honours the 16-bit and 8-bit formats | Any session, at each quality preset |
+| 5 | ServerInit: the pixel format a Mac announces, what its name is, the size with several or scaled displays | In part, on one Mac with one display whose logical size is half its size in pixels: the pixel format is the 32-bit format of section 4.4, the name has 22 bytes in front of it that are no text, and the size is in pixels (section 3.10). For several displays and for another Mac: any login |
+| 6 | Which encodings a Mac sends for our list, and whether it honours the 16-bit and 8-bit formats | In part, for lists other than ours and inside Apple's encrypted sessions: one Mac sent ZRLE for a list that began with 16, the zlib picture (6) for one that began with 6, and Raw for one with no other picture; after Apple's message for automatic updates the changes of a moving picture came in the same encoding by themselves; RFB's Cursor pseudo-encoding (-239) came, at 28 by 40, and DesktopSize (-223) answered a change of size (ard.md, sections 12.1, 13.4 and 17.3). It followed a change of the 32-bit format's shifts (ard.md, section 12.2). For our list in plain RFB and for the 16-bit and 8-bit formats: any session, at each quality preset |
 | 7 | Whether it sends a cursor shape, DesktopSize or ExtendedDesktopSize on a change of resolution, LastRect, CopyRect; whether it announces Fence and continuous updates | Any session |
-| 8 | Whether it answers a request at once or holds an incremental request until something changes, and whether it merges requests | Any session |
+| 8 | Whether it answers a request at once or holds an incremental request until something changes, and whether it merges requests | In part, inside Apple's encrypted sessions: one Mac answered a request that was not incremental within a second, gave an incremental one behind it no answer on a still screen in about 12 seconds, and after a DesktopSize gave a request sent before it no answer at all (ard.md, sections 3.4, 17.3 and 33.7). For merged requests, and in plain RFB: any session |
 | 9 | Which of Alt, Meta, Super and Hyper a Mac's screen sharing takes for Option and for Command, with a key and with a click. `RemoteCore` sends Alt and Super (section 1.4). The vendored kit replaces them by Meta and Hyper for a host that greets as a Mac does, and our client does the same until this is settled (section 15.5, row 11): so the first thing to see is whether Meta and Hyper are Option and Command | Typing and clicking with those keys held |
-| 10 | Whether type 2 works with a mirrored DES key (section 3.7), and whether type 2 leaves the list when the Mac's option is off | A Mac with a VNC password set |
+| 10 | Whether type 2 works with a mirrored DES key (section 3.7), and whether type 2 leaves the list when the Mac's option is off | In part: type 2 can be missing from a Mac's list. A second Mac listed 30, 33, 36 and 35 only, and as far as its owner knew its option for viewers with a VNC password was off; that the option is the reason is our inference (ard.md, sections 1.3 and 33.1). Whether type 2 works: a Mac with a VNC password set |
 | 11 | Whether a Mac sends its clipboard to a plain RFB client | Any session |
 | 12 | Whether a held key repeats by itself, and what more downs, or an up and a down, do while it is held. Section 5.4 has the two forms of a repeat | Hold a key with a text field in front; then send each of the two forms |
 | 13 | What a capital with no Shift, a small letter under Shift, and a Shift that the host's layout would not use (section 1.7, items 2 to 6) type, and what they do to its Caps Lock | The key events of section 1.7, items 2 to 6, with a text field in front |
@@ -4254,7 +4464,7 @@ how a Mac behaves.
 | 15 | Whether keys and buttons that are down are released when the client closes the connection, and when the connection drops | Close, and then cut the link, with a key and a button held |
 | 16 | Whether the bits for buttons 6 and 7 scroll sideways | The two masks of section 5.5 over something wider than its window |
 
-[needs our own observation, every row]
+[needs our own observation, every row, as far as the row does not say it is settled; ard.md, at the sections that rows 1, 2, 5, 6, 8 and 10 name, for what one Mac has shown]
 
 Rows 9 and 12 to 16 are about keys and the pointer. Nothing in section 1 or
 in section 5.5 was observed on a Mac. Until it is, each rule there is a
@@ -4726,6 +4936,7 @@ None was taken from another project.
 | 7.4 | Hextile, 70 by 2, five tiles, in the three formats; six inputs to survive |
 | 7.6 | Seven ZRLE tiles, one per kind; the raw tile in three more formats; eight run lengths; eleven tiles to refuse |
 | 7.7 | Two ZRLE rectangles on one zlib stream, with hand-written stored blocks and as real deflate output; four inputs to refuse; two inputs with damage after a tile |
+| 7.9 | Two zlib pictures on one zlib stream, with hand-written stored blocks and as real deflate output; four inputs to refuse |
 | 8.1 | Cursor, 3 by 2 |
 | 8.2 | DesktopSize to 1024 by 768; 4,001 changes of size in one update |
 | 8.3 | An update ended by LastRect |
@@ -4737,4 +4948,5 @@ None was taken from another project.
 
 Not confirmed against any server, and marked so where they stand: the
 gradient vectors G1 to G4, the reset vectors Z4 and Z5, ZRLE's plain
-run-length tile, the VNC authentication responses, and the type 30 exchange.
+run-length tile, the VNC authentication responses, the type 30 exchange, and
+the zlib pictures of section 7.9.
