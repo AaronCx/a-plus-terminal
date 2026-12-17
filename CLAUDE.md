@@ -29,8 +29,9 @@ Privacy-first iOS SSH terminal. Spec: `~/Documents/github/relay-ios-terminal-spe
   targets, never the widget. Never set `SWIFT_ACTIVE_COMPILATION_CONDITIONS`
   on the command line instead: it replaces `DEBUG`, `MESHYY` and
   `AGENT_NOTIFY`.
-- `make build`/`make test` (like `ci.yml`) and `scripts/ship-testflight.sh`
-  don't pass it, so their builds have no laptop mode. Build the gated path
+- `make build`/`make test` (like `ci.yml`) don't pass it, and
+  `scripts/ship-testflight.sh` passes it only with `--duo` (a test build), so
+  their other builds have no laptop mode. Build the gated path
   locally with
   `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal -destination 'platform=iOS Simulator,name=iPhone Duo' DUO_SDK_CONDITION=DUO_SDK build`
   (and `-scheme aPlusTerminalAppStore`).
