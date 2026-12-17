@@ -1,5 +1,5 @@
 #!/bin/bash
-# ship-testflight.sh <build-number> [--app-store] — one-command TestFlight pipeline.
+# ship-testflight.sh <build-number> [--app-store | --duo] — one-command TestFlight pipeline.
 #
 # Encodes the proven build 3-29 recipe: version-bump PR -> CI -> merge ->
 # manual-signed archive -> ITMS-90626 metadata gate -> single-step upload ->
@@ -15,22 +15,36 @@
 # TestFlight What to Test notes. The build Aaron tests is then the exact build
 # that gets submitted.
 #
+# --duo cuts a beta that a 1.0.5 candidate will resemble: the iPhone Duo
+# laptop mode compiled in (DUO_SDK_CONDITION=DUO_SDK; needs Xcode 27.1 or
+# later, which this Mac has) and agent notifications compiled out
+# (AGENT_NOTIFY_CONDITION empty, as 1.0.4 shipped and 1.0.5 will). Both are
+# passed to xcodebuild and leave project.yml alone, and the archived binary is
+# checked for both. It is a test build, never a candidate: meshyy and the
+# beta-only switches are in it.
+#
 # Machine-local prerequisites (this is Aaron's Mac Mini pipeline; runs nowhere
 # else): relay-ci.keychain + ~/.appstoreconnect key/pass files, full Xcode at
 # /Applications/Xcode.app, gh authed as AaronCx.
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin"
 
-USAGE="usage: ship-testflight.sh <build-number> [--app-store]"
+USAGE="usage: ship-testflight.sh <build-number> [--app-store | --duo]"
 BUILD_N="${1:?$USAGE}"
 [[ "$BUILD_N" =~ ^[0-9]+$ ]] || { echo "$USAGE" >&2; exit 2; }
 APP_STORE=0
+DUO=0
 for arg in "${@:2}"; do
   case "$arg" in
     --app-store) APP_STORE=1 ;;
+    --duo) DUO=1 ;;
     *) echo "unknown argument: $arg" >&2; echo "$USAGE" >&2; exit 2 ;;
   esac
 done
+[[ $APP_STORE -eq 1 && $DUO -eq 1 ]] && { echo "$USAGE" >&2; exit 2; }
+# An App Store candidate with laptop mode comes from CI (ship-ci-archive.sh).
+EXTRA_SETTINGS=()
+[[ $DUO -eq 1 ]] && EXTRA_SETTINGS=(DUO_SDK_CONDITION=DUO_SDK AGENT_NOTIFY_CONDITION=)
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_ID="6779393452"
 TEAM="P6VJJ7XQN9"
@@ -254,6 +268,7 @@ DEVELOPER_DIR="$DEV_DIR" xcodebuild -project aPlusTerminal.xcodeproj -scheme "$S
   APLUSTERMINAL_PROFILE_APP="aPlusTerminal App Store" \
   APLUSTERMINAL_PROFILE_WIDGET="aPlusTerminal Widgets App Store" \
   OTHER_CODE_SIGN_FLAGS="--keychain relay-ci.keychain" \
+  ${EXTRA_SETTINGS[@]+"${EXTRA_SETTINGS[@]}"} \
   >"$ARCHIVE_LOG" 2>&1 || { tail -20 "$ARCHIVE_LOG" >&2; die "xcodebuild archive of $SCHEME failed — see $ARCHIVE_LOG"; }
 tail -5 "$ARCHIVE_LOG"
 [[ -d "$ARCHIVE/Products" ]] || die "archive produced nothing (DEVELOPER_DIR? signing?)"
@@ -296,6 +311,23 @@ for car in "$app_dir/Assets.car" "$widget_dir/Assets.car"; do
   [[ -z "$missing" ]] || die "asset gate: $(basename "$(dirname "$car")")/Assets.car lacks agent icons: $missing"
 done
 echo "asset gate: Assets.car present in app and widget, $(wc -l <<<"$icons" | tr -d ' ') agent icons in each"
+
+if [[ $DUO -eq 1 ]]; then
+  # [5c2] Laptop mode is in: the binary imports the fold API that only
+  # `#if DUO_SDK` code calls. And agent notifications are out: none of
+  # their copy. Both are the checks of ship-ci-archive.sh; keep the texts in
+  # step with it.
+  imports=$(DEVELOPER_DIR="$DEV_DIR" xcrun nm -u "$app_bin") || die "nm -u failed on $app_bin"
+  grep -qF -- 'reservedRegions' <<<"$imports" \
+    || die "laptop-mode gate: $app_bin imports no reservedRegions; the archive was built without DUO_SDK"
+  texts=$(strings -a "$app_bin") || die "strings failed on $app_bin"
+  for needle in 'Send test notification' 'preferredNotifChannel' 'To get notified' \
+    'requestAuthorizationWithOptions:completionHandler:'; do
+    ! grep -qF -- "$needle" <<<"$texts" \
+      || die "notification gate: \"$needle\" is in $app_bin, so agent notifications are compiled in"
+  done
+  echo "duo gate: laptop mode in, agent notifications out"
+fi
 
 if [[ $APP_STORE -eq 1 ]]; then
   # [5d] App Store candidate: no @rpath dylib references at all. Every package

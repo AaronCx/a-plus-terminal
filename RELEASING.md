@@ -20,6 +20,10 @@ CI → merge → signed archive → metadata gate → upload → poll to VALID.
 
 ## App Store candidates
 
+`--duo` cuts a test build with the iPhone Duo laptop mode compiled in and agent
+notifications compiled out, as a 1.0.5 candidate will have them. It is never a
+candidate: meshyy and the beta-only switches are in it.
+
 App Store candidates are cut with `scripts/ship-testflight.sh <build> --app-store`.
 It archives the `aPlusTerminalAppStore` scheme, which is built without the
 `MESHYY` condition and without the Meshyy package, so meshyy, and the scroll
