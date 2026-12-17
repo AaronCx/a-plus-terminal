@@ -15,7 +15,7 @@ XCBUILD_APPSTORE := xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTer
 # with no Xcode project: the package has to keep working outside this repo.
 PLUSREMOTE := Packages/PlusRemote
 
-.PHONY: generate build test build-appstore test-appstore check-appstore check-deps check-plusremote test-plusremote test-plusremote-ios test-plusrfb-live bench-plusremote test-meshyy-live test-scroll-oracle clean
+.PHONY: generate build test build-appstore test-appstore check-appstore check-deps check-plusremote test-plusremote test-plusremote-ios test-plusremote-release test-plusrfb-live bench-plusremote test-meshyy-live test-scroll-oracle clean
 
 generate:
 	xcodegen generate
@@ -54,6 +54,13 @@ check-plusremote:
 # type-checked here, in the package's language mode.
 test-plusremote:
 	cd $(PLUSREMOTE) && swift build && swift test && xcrun swiftc -typecheck -swift-version 6 scripts/rfbcap.swift
+
+# The same tests in an optimised build, which is what ships. It is not the
+# same check: an overlapping access to memory stopped PlusRFB's client here
+# while every test of the debug build passed. CI runs it; `make test` runs the
+# debug build.
+test-plusremote-release:
+	cd $(PLUSREMOTE) && swift test -c release -Xswiftc -enable-testing
 
 # The package alone for the iOS simulator. `swift test` cannot run on a
 # simulator; xcodebuild inside the package folder builds the package's own

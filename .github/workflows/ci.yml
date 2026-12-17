@@ -19,7 +19,8 @@ concurrency:
 jobs:
   build-test:
     runs-on: macos-26
-    timeout-minutes: 60
+    # 45 minutes is usual; a slow runner has taken longer.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 
@@ -45,11 +46,13 @@ jobs:
       # Packages/PlusRemote alone, with no Xcode project and before the app
       # is built: it must keep building outside this repo, for macOS and for
       # the iOS simulator. The second step is the job's first simulator boot.
-      # Its own work takes seconds, so each step has a limit of its own: a
-      # stalled build or boot ends here and not at the job's 60 minutes.
-      - name: PlusRemote alone (swift build and swift test, macOS)
-        timeout-minutes: 10
-        run: make test-plusremote
+      # Its own work takes minutes, so each step has a limit of its own: a
+      # stalled build or boot ends here and not at the job's 90 minutes.
+      # The macOS run is optimised, as a shipped build is; the debug build's
+      # run is part of `make test` below.
+      - name: PlusRemote alone, optimised (swift test -c release, macOS)
+        timeout-minutes: 15
+        run: make test-plusremote-release
 
       - name: PlusRemote alone (build and test, iOS simulator)
         timeout-minutes: 20
