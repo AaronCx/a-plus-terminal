@@ -44,6 +44,20 @@ enum RFBNumbers {
         static let diffieHellman: UInt8 = 30
     }
 
+    /// Security type 30, the login with an account's name and password.
+    /// rfb.md 15.2.
+    enum AppleLogin {
+        /// The generator and the key size, two bytes each, before the prime.
+        static let headerLength = 4
+        /// The block that carries the name and the password, plain and
+        /// encrypted.
+        static let blockLength = 128
+        /// Where the password begins in the block; the name begins at 0.
+        static let passwordOffset = 64
+        /// The AES key: the MD5 digest of the shared secret.
+        static let keyLength = 16
+    }
+
     /// VNC authentication. rfb.md 3.7.
     enum VNCAuthentication {
         /// The challenge, and the response, in bytes.

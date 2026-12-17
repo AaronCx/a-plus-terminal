@@ -179,6 +179,35 @@ enum ServerBytes {
     /// What the client writes up to ClientInit in the first of the two.
     static let clientHandshake: [UInt8] = version38 + [1] + [1]
 
+    /// The four fields of the account login's worked example
+    /// (docs/protocol/rfb.md 15.3): generator 5, key size 16, the prime, the
+    /// host's public value.
+    static let loginFields = hex("""
+        00 05 00 10
+        e0 e5 f6 95 49 39 c2 d2 5a c3 ef e3 48 a2 be 19
+        9d a9 10 36 38 1e 5b 28 8a 70 eb ec e9 24 c5 2f
+        """)
+
+    /// What the client sends for them with the example's random bytes and
+    /// the name `ann` and the password `xyz`: the 128 encrypted bytes, then
+    /// its public value.
+    static let loginReply = hex("""
+        cb aa 75 9c bf 68 21 27 00 08 19 31 c3 4c b1 06 5f 71 9f 10 2e 00 36 a0 34 cf 9a 87 d9 df 98 df
+        c3 27 fc 60 c1 4e d8 28 8f 31 41 8c d7 6c af bb 53 50 1d 0f 30 19 2b d4 c0 53 f7 f8 2c 3d 49 96
+        b5 5b 80 8c 68 72 b5 37 62 09 59 2f a2 b0 24 d7 6e b7 79 b8 a1 03 9e c0 20 1a c7 df ca 0e 46 cd
+        47 f9 23 aa ea c7 cb c7 e6 ff ff 51 15 99 eb 3f 99 0d 99 d7 71 1f 93 8a 20 d2 9a 42 87 91 22 89
+        5d 5d 96 74 17 b9 60 db ba a1 0e 23 75 09 be 00
+        """)
+
+    /// Options whose random bytes are the example's: its private value, then
+    /// filler that counts up from 0. Each call makes a new source.
+    static func loginOptions() -> RFBOptions {
+        var options = RFBOptions.standard
+        options.random = TestRandom(script: [hex("01 23 45 67 89 ab cd ef 0f ed cb a9 87 65 43 21"),
+                                             (0..<128).map { UInt8($0) }]).source
+        return options
+    }
+
     /// One Raw rectangle of one colour, at 32 bits a pixel.
     static func painted(_ x: Int, _ y: Int, _ width: Int, _ height: Int, _ colour: UInt32) -> [UInt8] {
         let pixel = [UInt8(truncatingIfNeeded: colour), UInt8(truncatingIfNeeded: colour >> 8),

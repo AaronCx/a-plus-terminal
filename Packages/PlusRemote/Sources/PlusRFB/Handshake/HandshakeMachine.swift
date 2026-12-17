@@ -106,8 +106,12 @@ enum HostText {
 ///   is not looked at.
 /// - After `.askCredential` the machine waits. The rest of the piece, and
 ///   whatever arrives meanwhile, stays with the caller, which gives it to
-///   `consume` again once `credentialArrived` has returned. `consume` must
-///   not be called while the machine waits.
+///   `consume` again once the machine waits no more. `consume` must not be
+///   called while the machine waits.
+/// - `credentialArrived` takes the owner's answer. For the account login
+///   (type 30) it answers with `.computeLogin`: the caller computes the
+///   login, which wipes the answer's buffers, and hands the result to
+///   `loginComputed`. Until then the machine still waits.
 /// - After `.finished` the machine is done, and the rest of the piece
 ///   belongs to whoever reads the messages that follow.
 /// - A failure is thrown as an `RFBFailure`, and the same one is thrown by
@@ -120,6 +124,9 @@ struct HandshakeMachine {
         /// Ask the owner for a credential of this form. `used` bytes of the
         /// piece were taken.
         case askCredential(RemoteCredentialRequest.Form, used: Int)
+        /// Compute the account login from this job, with `AppleDHLogin.reply`,
+        /// and give the result to `loginComputed`.
+        case computeLogin(AppleDHLogin.Job)
         /// The handshake is over. `used` bytes of the piece were taken.
         case finished(ServerInit, used: Int)
     }
@@ -128,6 +135,7 @@ struct HandshakeMachine {
     /// it is here and in the options' order (rfb.md 3.4).
     static let builtSecurityTypes: [UInt8] = [
         RFBNumbers.SecurityType.none,
+        RFBNumbers.SecurityType.diffieHellman,
         RFBNumbers.SecurityType.vncAuthentication,
     ]
 
@@ -157,6 +165,14 @@ struct HandshakeMachine {
         case vncChallenge
         /// The owner's answer, for this challenge.
         case awaitPassword(challenge: [UInt8])
+        /// 4 bytes: the generator and the key size of type 30 (rfb.md 15.2).
+        case loginHeader
+        /// Twice the key size: the prime and the host's public value.
+        case loginBody(generator: [UInt8], keySize: Int)
+        /// The owner's name and password, for these values.
+        case awaitAccount(AppleDHLogin.Parameters)
+        /// The login is being computed from a job of this key size.
+        case computing(keySize: Int)
         /// 4 bytes (rfb.md 3.8).
         case securityResult
         /// 24 bytes: sizes, the pixel format, the name's length (rfb.md
@@ -201,9 +217,21 @@ struct HandshakeMachine {
     }
 
     /// Whether the machine waits for `credentialArrived`.
-    var isWaitingForCredential: Bool {
-        if case .awaitPassword = state { return true }
+    var isWaitingForCredential: Bool { requestedForm != nil }
+
+    /// Whether the machine waits for `loginComputed`.
+    var isComputingLogin: Bool {
+        if case .computing = state { return true }
         return false
+    }
+
+    /// The form of credential the machine waits for, if it waits for one.
+    private var requestedForm: RemoteCredentialRequest.Form? {
+        switch state {
+        case .awaitPassword: return .password
+        case .awaitAccount: return .usernameAndPassword
+        default: return nil
+        }
     }
 
     var isFinished: Bool { state == .finished }
@@ -221,7 +249,7 @@ struct HandshakeMachine {
         case .reasonLength(.result), .reason(.result, _), .securityResult:
             // With no credential in play the sign-in is still being agreed.
             return credentialSent ? .credential : .security
-        case .vncChallenge, .awaitPassword:
+        case .vncChallenge, .awaitPassword, .loginHeader, .loginBody, .awaitAccount, .computing:
             return .credential
         case .serverInitFixed, .serverName, .nameTail, .finished, .failed:
             return .serverInit
@@ -233,7 +261,7 @@ struct HandshakeMachine {
     /// Takes the next piece of what the server sent.
     mutating func consume(_ chunk: Data) throws(RFBFailure) -> [Action] {
         if case .failed(let failure) = state { throw failure }
-        guard !isFinished, !isWaitingForCredential else { throw fail(.internalError) }
+        guard !isFinished, !isWaitingForCredential, !isComputingLogin else { throw fail(.internalError) }
         var actions: [Action] = []
         var index = chunk.startIndex
         do {
@@ -251,8 +279,8 @@ struct HandshakeMachine {
                     if field.count == need { try fieldArrived(&actions) }
                 }
                 let used = index - chunk.startIndex
-                if case .awaitPassword = state {
-                    actions.append(.askCredential(.password, used: used))
+                if let form = requestedForm {
+                    actions.append(.askCredential(form, used: used))
                     return actions
                 }
                 if state == .finished, let done = partial {
@@ -268,19 +296,52 @@ struct HandshakeMachine {
 
     /// The owner's answer to `.askCredential`, or nil when there is none.
     /// The buffers of the answer are wiped before this returns, on every
-    /// path.
+    /// path but one: when it hands them on in `.computeLogin`, whose job
+    /// wipes them.
     mutating func credentialArrived(_ credential: CredentialBytes?) throws(RFBFailure) -> [Action] {
-        defer { credential?.wipe() }
+        var handedOn = false
+        defer { if !handedOn { credential?.wipe() } }
         if case .failed(let failure) = state { throw failure }
-        guard case .awaitPassword(let challenge) = state else { throw fail(.internalError) }
-        guard let credential else { throw fail(.credentialMissing) }
-        // A name that came with the password is not used: type 2 has none.
-        guard let response = VNCPasswordResponse.make(password: credential.password, challenge: challenge) else {
+        switch state {
+        case .awaitPassword(let challenge):
+            guard let credential else { throw fail(.credentialMissing) }
+            // A name that came with the password is not used: type 2 has
+            // none.
+            guard let response = VNCPasswordResponse.make(password: credential.password, challenge: challenge) else {
+                throw fail(.internalError)
+            }
+            credentialSent = true
+            wait(for: .securityResult, bytes: 4)
+            return [.send(response)]
+        case .awaitAccount(let parameters):
+            // Checked before anything is sent: no answer, a password with
+            // no name, or a name or a password the block cannot carry
+            // (rfb.md 15.3, row 8).
+            guard let credential else { throw fail(.credentialMissing) }
+            guard case .namePassword(let name, let password) = credential else { throw fail(.credentialWrongKind) }
+            do {
+                try AppleDHLogin.checkCredential(name: name, password: password, limit: limits.loginCredentialBytes)
+            } catch {
+                throw fail(error)
+            }
+            handedOn = true
+            wait(for: .computing(keySize: parameters.keySize), bytes: 0)
+            return [.computeLogin(AppleDHLogin.Job(parameters: parameters, name: name, password: password))]
+        default:
             throw fail(.internalError)
         }
+    }
+
+    /// The account login as computed for `.computeLogin`: the 128 encrypted
+    /// bytes and the client's public value, sent as one write (rfb.md 15.2,
+    /// row 7).
+    mutating func loginComputed(_ reply: AppleDHLogin.Reply) throws(RFBFailure) -> [Action] {
+        if case .failed(let failure) = state { throw failure }
+        guard case .computing(let keySize) = state, reply.encrypted.count == RFBNumbers.AppleLogin.blockLength,
+              reply.clientPublic.count == keySize else { throw fail(.internalError) }
         credentialSent = true
         wait(for: .securityResult, bytes: 4)
-        return [.send(response)]
+        return [.send(reply.encrypted + reply.clientPublic)]
     }
 
     /// What the stream ending means in the state the machine is in. The
@@ -373,6 +434,19 @@ struct HandshakeMachine {
             // more than the typing itself (rfb.md 3.12).
             wait(for: .awaitPassword(challenge: field), bytes: 0)
 
+        case .loginHeader:
+            // The key size is checked before the state that keeps twice as
+            // many bytes is entered (rfb.md 15.3, row 2).
+            let header = try AppleDHLogin.Parameters.header(field, limits: limits)
+            wait(for: .loginBody(generator: header.generator, keySize: header.keySize), bytes: 2 * header.keySize)
+
+        case .loginBody(let generator, let keySize):
+            // As for the challenge, the owner is asked only once the host's
+            // values are here and have passed their checks (rfb.md 15.3,
+            // rows 3 to 5; 15.5, row 3).
+            let parameters = try AppleDHLogin.Parameters(generator: generator, keySize: keySize, body: field)
+            wait(for: .awaitAccount(parameters), bytes: 0)
+
         case .securityResult:
             let status = try cursor.u32()
             if status == RFBNumbers.SecurityResult.accepted {
@@ -409,7 +483,7 @@ struct HandshakeMachine {
             partial?.name = HostText.decode(field, cut: dropped > 0)
             dropTail(dropped)
 
-        case .awaitPassword, .nameTail, .finished, .failed:
+        case .awaitPassword, .awaitAccount, .computing, .nameTail, .finished, .failed:
             throw .internalError
         }
     }
@@ -461,6 +535,8 @@ struct HandshakeMachine {
         actions.append(.send([choice]))
         if choice == RFBNumbers.SecurityType.vncAuthentication {
             wait(for: .vncChallenge, bytes: RFBNumbers.VNCAuthentication.challengeLength)
+        } else if choice == RFBNumbers.SecurityType.diffieHellman {
+            wait(for: .loginHeader, bytes: RFBNumbers.AppleLogin.headerLength)
         } else if agreedMinor == RFBNumbers.Version.minor8 {
             // After None only 3.8 sends a SecurityResult (rfb.md 3.6).
             wait(for: .securityResult, bytes: 4)

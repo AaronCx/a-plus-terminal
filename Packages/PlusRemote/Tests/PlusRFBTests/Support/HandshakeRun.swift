@@ -15,6 +15,8 @@ struct HandshakeRun: Equatable {
     var asked: [RemoteCredentialRequest.Form] = []
     /// How many bytes of the piece in hand were used at each request.
     var usedAtRequest: [Int] = []
+    /// The account logins computed, as they were sent.
+    var logins: [AppleDHLogin.Reply] = []
     /// The result, when the handshake finished.
     var serverInit: ServerInit?
     /// The server's bytes after the end of ServerInit.
@@ -32,14 +34,19 @@ struct HandshakeRun: Equatable {
     ///   - credential: the owner's answer to a request; nil is "none saved".
     ///   - thenEnds: the stream ends after the last byte, and the machine is
     ///     asked what that means.
+    ///   - random: where an account login's random bytes come from; a new
+    ///     seeded source for each run unless a test gives one.
     static func play(_ server: [UInt8], chunking: StreamChunking = .whole, options: RFBOptions = .standard,
-                     credential: RemoteCredential? = .password("plusrfb"), thenEnds: Bool = false) -> HandshakeRun {
+                     credential: RemoteCredential? = .password("plusrfb"), thenEnds: Bool = false,
+                     random: TestRandom = TestRandom()) -> HandshakeRun {
         var machine = HandshakeMachine(options: options)
-        return play(server, into: &machine, chunking: chunking, credential: credential, thenEnds: thenEnds)
+        return play(server, into: &machine, chunking: chunking, credential: credential, thenEnds: thenEnds,
+                    random: random)
     }
 
     static func play(_ server: [UInt8], into machine: inout HandshakeMachine, chunking: StreamChunking = .whole,
-                     credential: RemoteCredential? = .password("plusrfb"), thenEnds: Bool = false) -> HandshakeRun {
+                     credential: RemoteCredential? = .password("plusrfb"), thenEnds: Bool = false,
+                     random: TestRandom = TestRandom()) -> HandshakeRun {
         var run = HandshakeRun()
         var pieces = chunking.split(server)[...]
         do {
@@ -63,15 +70,37 @@ struct HandshakeRun: Equatable {
                             used = count
                             let answer = credential.map { CredentialBytes($0) }
                             for later in try machine.credentialArrived(answer) {
-                                guard case .send(let bytes) = later else {
+                                switch later {
+                                case .send(let bytes):
+                                    run.sends.append(bytes)
+                                case .computeLogin(let job):
+                                    // As the link does it, never stopped.
+                                    guard let reply = try AppleDHLogin.reply(job, random: random.source,
+                                                                             shouldStop: { false }) else {
+                                        run.failure = .internalError
+                                        return run
+                                    }
+                                    run.logins.append(reply)
+                                    for sent in try machine.loginComputed(reply) {
+                                        guard case .send(let bytes) = sent else {
+                                            run.failure = .internalError
+                                            return run
+                                        }
+                                        run.sends.append(bytes)
+                                    }
+                                case .askCredential, .finished:
                                     run.failure = .internalError
                                     return run
                                 }
-                                run.sends.append(bytes)
                             }
                         case .finished(let serverInit, let count):
                             run.serverInit = serverInit
                             used = count
+                        case .computeLogin(let job):
+                            // Only an answer of the owner's leads there.
+                            job.wipe()
+                            run.failure = .internalError
+                            return run
                         }
                     }
                     rest = rest.dropFirst(used)

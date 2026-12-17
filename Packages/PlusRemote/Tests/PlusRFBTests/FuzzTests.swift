@@ -40,8 +40,8 @@ final class FuzzTests: FuzzTestCase {
 
     private static func targets(_ name: String) -> [String] { formats.map { "\(name)-\($0.name)" } }
 
-    private static let all: [String] = ["handshake", "handshake-bytes", "framer", "framer-edges", "framer-bytes",
-                                        "framer-standard"]
+    private static let all: [String] = ["handshake", "handshake-bytes", "login-values", "framer", "framer-edges",
+                                        "framer-bytes", "framer-standard"]
         + targets("raw") + targets("copyrect") + targets("hextile") + targets("zrle") + targets("cursor") + targets("mixed")
         + ["recording", "zrle-tile", "hextile-length", "inflate", "cut-text", "client"]
 
@@ -58,16 +58,17 @@ final class FuzzTests: FuzzTestCase {
         var stream = FuzzStream()
         var order: [UInt8] = [1, 2]
         var highest = 8
-        var hasCredential = true
+        var answer = ReferenceHandshake.Answer.password
     }
 
-    /// The transcripts of docs/protocol/rfb.md 3.13, with the sizes, the
-    /// names and the reasons drawn anew.
+    /// The transcripts of docs/protocol/rfb.md 3.13, and the account login
+    /// of 15.3, with the sizes, the names, the reasons and the login's
+    /// values drawn anew.
     private static func handshake(using generator: inout SplitMix64) -> HandshakeBase {
         var base = HandshakeBase()
-        base.order = [[1, 2], [2, 1], [2], [1]][generator.below(4)]
+        base.order = [[1, 2], [2, 1], [2], [1], [1, 30, 2], [30, 2], [30], [2, 30]][generator.below(8)]
         base.highest = [8, 8, 7, 3][generator.below(4)]
-        base.hasCredential = generator.below(5) > 0
+        base.answer = [.none, .password, .account, .account, .account, .longAccount][generator.below(6)]
         func digit(_ value: Int) -> UInt8 { UInt8(48 + value) }
         // 3.3, 3.5, 3.7, 3.8, 3.889, 4.1.
         let minor = [[0, 0, 3], [0, 0, 5], [0, 0, 7], [0, 0, 8], [0, 0, 8], [8, 8, 9], [0, 0, 1]][generator.below(7)]
@@ -86,7 +87,9 @@ final class FuzzTests: FuzzTestCase {
                 : [UInt8](repeating: 0x61, count: length))
         }
         let refusesAtOnce = generator.below(8) == 0
-        let type = base.order[generator.below(base.order.count)]
+        // In 3.3 the host chooses, and only 1 or 2.
+        let choices = agreed == 3 ? base.order.filter { $0 != 30 } : base.order
+        let type = choices.isEmpty ? 1 : choices[generator.below(choices.count)]
         if refusesAtOnce {
             base.stream.number(0, size: agreed == 3 ? 4 : 1, bound: 2)
             reason(&base.stream)
@@ -98,12 +101,13 @@ final class FuzzTests: FuzzTestCase {
             // With numbers the client does not know around it, and now and
             // then one that keeps it from answering at all.
             var list: [UInt8] = [type] + FuzzStream.anyBytes(generator.below(5), using: &generator)
-            if generator.below(8) > 0 { list.removeAll { $0 == 30 } }
+            if type != 30, generator.below(8) > 0 { list.removeAll { $0 == 30 } }
             base.stream.number(list.count, size: 1, bound: list.count)
             for one in list.shuffled(using: &generator) { base.stream.control(one) }
         }
         if type == 2 { base.stream.append(FuzzStream.anyBytes(16, using: &generator)) }
-        if type == 2 || agreed == 8 {
+        if type == 30 { login(&base.stream, using: &generator) }
+        if type == 2 || type == 30 || agreed == 8 {
             let status = generator.below(6) == 0 ? 1 + generator.below(2) : 0
             base.stream.number(status, size: 4, bound: 2)
             if status > 0 {
@@ -122,6 +126,26 @@ final class FuzzTests: FuzzTestCase {
         return base
     }
 
+    /// The four fields of the account login (rfb.md 15.2), valid: a key
+    /// size the fuzz limits take, an odd prime with its top bit set or, now
+    /// and then, a zero byte in front, a generator and a host's value inside
+    /// their ranges.
+    private static func login(_ stream: inout FuzzStream, using generator: inout SplitMix64) {
+        let sizes = limits.loginKeyBytes
+        let keySize = sizes.lowerBound + generator.below(sizes.count)
+        var prime = FuzzStream.anyBytes(keySize, using: &generator)
+        prime[0] = generator.below(6) == 0 ? 0 : prime[0] | 0x80
+        prime[1] |= 0x80
+        prime[keySize - 1] |= 1
+        var server = FuzzStream.anyBytes(keySize, using: &generator)
+        server[0] = prime[0] == 0 ? 0 : server[0] & 0x7f
+        server[keySize - 1] |= 2
+        stream.number(2 + generator.below(250), size: 2, bound: 0xffff)
+        stream.number(keySize, size: 2, bound: sizes.upperBound)
+        stream.append(prime)
+        stream.append(server)
+    }
+
     func testTheHandshake() throws {
         try skipUnlessNamed(["handshake", "handshake-bytes"])
         let bases = FuzzBases<HandshakeBase>()
@@ -138,8 +162,89 @@ final class FuzzTests: FuzzTestCase {
             base.stream.append(one.generator.below(2) == 0 ? ServerBytes.version38 : [])
             base.stream.append(FuzzStream.anyBytes(one.generator.below(90), using: &one.generator))
             base.highest = [8, 7, 3][one.generator.below(3)]
+            base.order = [[1, 2], [1, 30, 2], [30]][one.generator.below(3)]
+            base.answer = [.none, .password, .account][one.generator.below(3)]
             one.about = "any bytes"
             checkHandshake(base, one)
+        }
+    }
+
+    /// The account login's four fields and the numbers in them, read by
+    /// `AppleDHLogin.Parameters` and `BigUInt`, against a reading of their
+    /// own that compares the bytes and needs no arithmetic: each value at
+    /// the edges of its range (0, 1, 2, the prime less 2, less 1, the prime,
+    /// one more, all ones), primes odd and even, with zero bytes in front,
+    /// and key sizes at and past the standard limits.
+    func testTheLoginsValues() throws {
+        try skipUnlessNamed(["login-values"])
+        fuzz("login-values", cases: 6_000) { one in
+            let sizes = RFBLimits.standard.loginKeyBytes
+            let keySize = FuzzStream.edge(bound: sizes.upperBound, largest: 0xffff, using: &one.generator)
+            let header = [UInt8(one.generator.below(256)), UInt8(one.generator.below(256))]
+                + FuzzStream.bigEndian(keySize, size: 2)
+            one.input = header
+            let read = thrownFailure { _ = try AppleDHLogin.Parameters.header(header, limits: .standard) }
+            guard sizes.contains(keySize) else {
+                one.wasAccepted = false
+                return one.check(read == .loginParameters(keySize: keySize), "key size \(keySize) taken")
+            }
+            one.check(read == nil, "key size \(keySize) refused")
+            var prime = FuzzStream.anyBytes(keySize, using: &one.generator)
+            let zeros = [0, 0, 1, keySize / 2, keySize - 1][one.generator.below(5)]
+            for index in 0..<zeros { prime[index] = 0 }
+            if one.generator.below(6) > 0 { prime[keySize - 1] |= 1 }
+            func edge() -> [UInt8] {
+                let last = keySize - 1
+                var value = [UInt8](repeating: 0, count: keySize)
+                switch one.generator.below(9) {
+                case 0: break
+                case 1: value[last] = 1
+                case 2: value[last] = 2
+                case 3: value = prime; value[last] &-= 2
+                case 4: value = prime; value[last] &-= 1
+                case 5: value = prime
+                case 6: value = prime; value[last] &+= 1
+                case 7: value = [UInt8](repeating: 0xff, count: keySize)
+                default: value = FuzzStream.anyBytes(keySize, using: &one.generator)
+                }
+                return value
+            }
+            let generatorValue = one.generator.below(3) == 0 ? Array(edge().suffix(2)) : Array(header[0..<2])
+            let server = edge()
+            one.input = header + prime + server
+            one.about = "key size \(keySize), \(zeros) zero bytes in front"
+            // The reference: by the bytes alone. A value written with a
+            // carry or a borrow that left its byte is not one of the edges
+            // above, and the comparison still holds for what was written.
+            func below(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+                let a = Array(a.drop { $0 == 0 })
+                let b = Array(b.drop { $0 == 0 })
+                if a.count != b.count { return a.count < b.count }
+                return a.lexicographicallyPrecedes(b)
+            }
+            var lessOne = prime
+            if let last = lessOne.lastIndex(where: { $0 != 0 }) {
+                lessOne[last] -= 1
+                for index in (last + 1)..<keySize { lessOne[index] = 0xff }
+            }
+            let odd = prime[keySize - 1] & 1 == 1
+            let expected = odd && below([1], generatorValue) && below(generatorValue, prime)
+                && below([1], server) && below(server, lessOne)
+            let got = thrownFailure {
+                _ = try AppleDHLogin.Parameters(generator: generatorValue, keySize: keySize, body: prime + server)
+            }
+            one.wasAccepted = got == nil
+            one.check(expected ? got == nil : got == .loginParameters(keySize: keySize),
+                      "expected \(expected ? "taken" : "refused"), got \(String(describing: got))")
+            // BigUInt reads each number back to its bytes, and orders the
+            // numbers as the bytes do.
+            for value in [prime, server, generatorValue] {
+                one.check(BigUInt(bigEndian: value)?.bigEndianBytes(count: value.count) == value, "a value read back")
+            }
+            if let p = BigUInt(bigEndian: prime), let y = BigUInt(bigEndian: server) {
+                one.check((y < p) == below(server, prime) && (p < y) == below(prime, server), "the order of two values")
+                one.check((p == y) == (!below(prime, server) && !below(server, prime)), "two equal values")
+            }
         }
     }
 
@@ -152,15 +257,25 @@ final class FuzzTests: FuzzTestCase {
         options.limits.memory = memory
         options.securityOrder = base.order
         options.highestVersion = base.highest
-        let credential: RemoteCredential? = base.hasCredential ? .password("plusrfb") : nil
+        let credential: RemoteCredential?
+        switch base.answer {
+        case .none: credential = nil
+        case .password: credential = .password("plusrfb")
+        case .account: credential = .usernamePassword(username: "ann", password: "xyz")
+        case .longAccount: credential = .usernamePassword(username: String(repeating: "n", count: 64), password: "xyz")
+        }
         let ends = one.generator.below(2) == 0
-        let whole = HandshakeRun.play(bytes, options: options, credential: credential, thenEnds: ends)
+        // The same random bytes for both runs, so that a login is the same
+        // in both.
+        let seed = one.generator.next()
+        let whole = HandshakeRun.play(bytes, options: options, credential: credential, thenEnds: ends,
+                                      random: TestRandom(seed: seed))
         let other = HandshakeRun.play(bytes, chunking: Self.chunking(for: bytes, one), options: options,
-                                      credential: credential, thenEnds: ends)
+                                      credential: credential, thenEnds: ends, random: TestRandom(seed: seed))
         // 2: no more writes, requests or fields than a handshake has steps.
         one.check(whole.sends.count <= 4 && whole.asked.count <= 1, "\(whole.sends.count) writes, \(whole.asked.count) requests")
         // 3.
-        let most = max(Self.limits.reasonKeptBytes, Self.limits.nameKeptBytes, 255)
+        let most = max(Self.limits.reasonKeptBytes, Self.limits.nameKeptBytes, 255, 2 * Self.limits.loginKeyBytes.upperBound)
         one.check(memory.peak <= most, "\(memory.peak) bytes were asked for, \(most) are the most")
         one.check(memory.retained == 0, "\(memory.retained) bytes are still held")
         // 4.
@@ -174,13 +289,13 @@ final class FuzzTests: FuzzTestCase {
         one.check(other.failure == whole.failure, "another chunking, another failure: \(String(describing: other.failure)), "
             + "\(String(describing: whole.failure))")
         // 8: what the client wrote and how it ended.
-        let expected = ReferenceHandshake(bytes, order: base.order, highest: base.highest, hasCredential: base.hasCredential,
+        let expected = ReferenceHandshake(bytes, order: base.order, highest: base.highest, answer: base.answer,
                                           limits: Self.limits)
         one.check(whole.asked.count == expected.asked, "\(whole.asked.count) requests, expected \(expected.asked)")
         for run in [whole, other] {
             let written = run.failure == nil ? expected.sends : Array(expected.sends.prefix(run.sends.count))
             one.check(run.sends.count == written.count && zip(run.sends, written).allSatisfy { got, want in
-                got == want || (want == ReferenceHandshake.response && got.count == want.count)
+                got == want || (ReferenceHandshake.isPlaceholder(want) && got.count == want.count)
             }, "wrote \(run.sends.map(hexString)), expected \(written.map(hexString))")
         }
         switch expected.end {

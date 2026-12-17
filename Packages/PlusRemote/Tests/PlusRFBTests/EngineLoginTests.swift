@@ -1,0 +1,92 @@
+import Foundation
+import RemoteCore
+import XCTest
+@testable import PlusRFB
+
+/// The account login of a Mac through the whole client: the real
+/// `PlusRFBBackend` with both of its lanes, a script in place of the host
+/// (docs/protocol/rfb.md 15.2, 15.3).
+final class EngineLoginTests: XCTestCase {
+    private let ann = RemoteCredential.usernamePassword(username: "ann", password: "xyz")
+    /// A Mac's greeting and list (rfb.md 15.1).
+    private let macOpening = ServerBytes.version889 + [5, 30, 33, 36, 2, 35]
+
+    @MainActor
+    func testAMacSignsInWithTheWorkedExampleOfTheNotes() {
+        for chunking in EngineRun.fourWays {
+            let run = EngineRun([.send(macOpening + ServerBytes.loginFields),
+                                 .expect(ServerBytes.version38 + [30] + ServerBytes.loginReply),
+                                 .send(ServerBytes.accepted + ServerBytes.serverInit(width: 4, height: 4)
+                                     + ServerBytes.wholeUpdate(1, width: 4, height: 4))],
+                                chunking: chunking, options: ServerBytes.loginOptions(), answer: .give(ann)).connected()
+            XCTAssertTrue(run.wait { run.sink.endCount >= 1 }, "\(chunking)")
+            XCTAssertNil(run.stream.mismatch, "\(chunking)")
+            XCTAssertEqual(run.delegate.events, [
+                .state(.connecting), .request(.usernameAndPassword), .size(width: 4, height: 4), .state(.connected),
+            ], "\(chunking)")
+            XCTAssertEqual(run.sink.picturesAtEnd.last, [UInt32](repeating: ServerBytes.colour(ofUpdate: 1), count: 16),
+                           "\(chunking)")
+            run.backend?.disconnect()
+            XCTAssertTrue(run.waitForEnd(), "\(chunking)")
+        }
+    }
+
+    @MainActor
+    func testADisconnectWhileTheLoginIsComputedEndsCleanly() {
+        // The owner answers and closes the connection in the same turn. The
+        // key is the largest the client takes, so that the arithmetic is
+        // still at its first power when the stop flag goes up, also in an
+        // optimised build: it stops at the next digit, nothing more is sent,
+        // and the end is the owner's.
+        var prime = [UInt8](repeating: 0xff, count: 512)
+        prime[511] = 0xc5
+        let fields: [UInt8] = [0, 2, 0x02, 0x00] + prime + [UInt8](repeating: 0, count: 511) + [2]
+        let run = EngineRun([.send(macOpening + fields), .quiet], answer: .later).connected()
+        XCTAssertTrue(run.wait { run.delegate.events.contains(.request(.usernameAndPassword)) })
+        run.delegate.complete(with: ann)
+        run.backend?.disconnect()
+        XCTAssertTrue(run.waitForEnd())
+        XCTAssertEqual(run.delegate.end, .some(nil))
+        XCTAssertEqual(run.stream.written, ServerBytes.version38 + [30])
+        run.turn(seconds: 0.01)
+        XCTAssertEqual(run.delegate.eventsAfterTheEnd, 0)
+    }
+
+    @MainActor
+    func testARefusedLoginIsAnAuthenticationFailureAndNoCredentialLeaks() throws {
+        // Made up for this test, and named so that a scan for credentials in
+        // the source does not take them for real ones.
+        let (name, word) = ("marked-account-2b7d", "marked-word-c41e")
+        let refusal: [UInt8] = [0, 0, 0, 1, 0, 0, 0, 6] + Array("denied".utf8)
+        // What the client sends for them with the example's random bytes,
+        // computed apart, so that the script can ask for exactly that.
+        let fields = Array(ServerBytes.loginFields.dropFirst(4))
+        let parameters = try AppleDHLogin.Parameters(generator: [0, 5], keySize: 16, body: fields)
+        let job = AppleDHLogin.Job(parameters: parameters, name: SecretBytes(utf8: name), password: SecretBytes(utf8: word))
+        let answer = try XCTUnwrap(try AppleDHLogin.reply(job, random: ServerBytes.loginOptions().random,
+                                                          shouldStop: { false }))
+        for chunking in EngineRun.fourWays {
+            let run = EngineRun([.send(macOpening + ServerBytes.loginFields),
+                                 .expect(ServerBytes.version38 + [30] + answer.encrypted + answer.clientPublic),
+                                 .send(refusal)],
+                                chunking: chunking, options: ServerBytes.loginOptions(),
+                                answer: .give(.usernamePassword(username: name, password: word))).connected()
+            let backend = run.backend
+            let link = run.backend?.link
+            XCTAssertTrue(run.waitForEnd(), "\(chunking)")
+            XCTAssertNil(run.stream.mismatch, "\(chunking)")
+            XCTAssertEqual(run.delegate.end, .some(RemoteBackendError(.authentication, message: "denied.")), "\(chunking)")
+            var said = String(describing: run.delegate.events)
+            dump(run.delegate.events, to: &said)
+            if let backend { dump(backend, to: &said) }
+            if let link { dump(link, to: &said) }
+            for mark in [name, word, "marked"] {
+                XCTAssertFalse(said.contains(mark), "\(chunking)")
+            }
+            // On the wire: the version, the type, 128 encrypted bytes and a
+            // public value of 16 bytes, and none of it the marks in clear.
+            XCTAssertEqual(run.stream.written.count, 12 + 1 + 128 + 16, "\(chunking)")
+            XCTAssertNil(String(bytes: run.stream.written, encoding: .isoLatin1)?.range(of: "marked"), "\(chunking)")
+        }
+    }
+}

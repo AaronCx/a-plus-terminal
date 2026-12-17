@@ -323,6 +323,10 @@ actor RFBLink {
                 delivery.post(.credentialNeeded(RemoteCredentialRequest(form: form), ticket: lastTicket))
             case .finished(let serverInit, let used):
                 try begin(serverInit, rest: bytes.sub(used..<bytes.count))
+            case .computeLogin(let job):
+                // Follows only an answer of the owner's.
+                job.wipe()
+                throw .internalError
             }
         }
     }
@@ -335,12 +339,25 @@ actor RFBLink {
             return
         }
         openTicket = nil
-        startHandshakeTimer()
         do throws(RFBFailure) {
             for action in try machine.credentialArrived(credential) {
-                guard case .send(let message) = action else { throw .internalError }
-                append(message)
+                switch action {
+                case .send(let message):
+                    append(message)
+                case .computeLogin(let job):
+                    guard let sent = try computeLogin(job) else {
+                        // The owner closed the connection meanwhile; its
+                        // stop is on its way, and this one is the same.
+                        return stop()
+                    }
+                    for message in sent { append(message) }
+                case .askCredential, .finished:
+                    throw .internalError
+                }
             }
+            // The time of the arithmetic is not the host's either (rfb.md
+            // 19, row 34).
+            startHandshakeTimer()
             // What arrived meanwhile, in order: the handshake may end inside
             // it, and then the rest belongs to the session.
             let kept = unread
@@ -351,6 +368,24 @@ actor RFBLink {
         }
         write()
         readOn()
+    }
+
+    /// The account login, computed here on the link's queue: nothing else
+    /// can arrive on this connection meanwhile, and the owner's stop flag,
+    /// read once for every 4 bits of each power, ends it within
+    /// milliseconds. The messages to send, or nil when the owner closed the
+    /// connection.
+    private func computeLogin(_ job: AppleDHLogin.Job) throws(RFBFailure) -> [[UInt8]]? {
+        let stop = delivery.stop
+        guard let reply = try AppleDHLogin.reply(job, random: options.random, shouldStop: { stop.isSet }) else {
+            return nil
+        }
+        var messages: [[UInt8]] = []
+        for action in try machine.loginComputed(reply) {
+            guard case .send(let message) = action else { throw .internalError }
+            messages.append(message)
+        }
+        return messages
     }
 
     private func startHandshakeTimer() {

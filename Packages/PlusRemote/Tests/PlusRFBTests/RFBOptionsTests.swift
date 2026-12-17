@@ -12,12 +12,22 @@ final class RFBOptionsTests: XCTestCase {
         XCTAssertEqual(options.limits, .standard)
     }
 
-    func testTypeThirtyIsNotTakenUntilItsLoginExists() {
-        // docs/protocol/rfb.md 15.3, row 1: until the login with an account's
-        // name is built, the client takes None and the VNC password and
-        // nothing else.
-        XCTAssertEqual(RFBOptions.standard.securityOrder, [1, 2])
-        XCTAssertFalse(RFBOptions.standard.securityOrder.contains(RFBNumbers.SecurityType.diffieHellman))
+    func testTheAccountLoginComesBeforeTheVNCPassword() {
+        // docs/protocol/rfb.md 15.3, row 1: None, then the login with an
+        // account's name, then the VNC password. So a Mac, which lists both
+        // logins, is never given an account's password as a type 2 answer.
+        XCTAssertEqual(RFBOptions.standard.securityOrder, [1, 30, 2])
+    }
+
+    func testTheLoginsRandomBytesAreTheSystems() {
+        // Two draws of 32 bytes from the system's generator: filled, and not
+        // the same.
+        var first = [UInt8](repeating: 0, count: 32)
+        var second = [UInt8](repeating: 0, count: 32)
+        XCTAssertTrue(first.withUnsafeMutableBytes { RFBOptions.standard.random($0) })
+        XCTAssertTrue(second.withUnsafeMutableBytes { RFBOptions.standard.random($0) })
+        XCTAssertNotEqual(first, second)
+        XCTAssertNotEqual(first, [UInt8](repeating: 0, count: 32))
     }
 
     func testTheClockNeverRunsBackwards() {
@@ -40,6 +50,10 @@ final class RFBOptionsTests: XCTestCase {
         options.requestRegion = PixelRect(x: 400, y: 0, width: 128, height: 64)
         options.limits.cursorSide = 8
         options.clock = { 42 }
+        options.random = { buffer in
+            for index in 0..<buffer.count { buffer[index] = 7 }
+            return true
+        }
         XCTAssertEqual(options.pixelFormat, .bits8)
         XCTAssertEqual(options.encodings, [5])
         XCTAssertEqual(options.securityOrder, [1])
@@ -47,6 +61,9 @@ final class RFBOptionsTests: XCTestCase {
         XCTAssertEqual(options.requestRegion, PixelRect(x: 400, y: 0, width: 128, height: 64))
         XCTAssertEqual(options.limits.cursorSide, 8)
         XCTAssertEqual(options.clock(), 42)
+        var drawn = [UInt8](repeating: 0, count: 3)
+        XCTAssertTrue(drawn.withUnsafeMutableBytes { options.random($0) })
+        XCTAssertEqual(drawn, [7, 7, 7])
         // The standard options are a value: changing a copy changes nothing
         // else.
         XCTAssertEqual(RFBOptions.standard.limits.cursorSide, 1_024)

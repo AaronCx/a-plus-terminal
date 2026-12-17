@@ -6,7 +6,7 @@ dependencies beyond Apple's system frameworks. MIT licensed.
 | Product | What it is | State |
 |---|---|---|
 | `RemoteCore` | The interface every backend is written against: connection state, input events, keysyms, the keyboard layer, frame surfaces, statistics. | In use by a+Terminal. |
-| `PlusRFB` | Our own RFB (VNC) client. | A whole client, written from `docs/protocol/rfb.md`, that no app uses yet. It has: no login or the VNC password; Raw, CopyRect, Hextile and ZRLE; pointer shapes; changes of size; the clipboard. Still to come: the account login of a Mac, Tight with JPEG, continuous updates, and asking a host for a size. |
+| `PlusRFB` | Our own RFB (VNC) client. | A whole client, written from `docs/protocol/rfb.md`, that no app uses yet. It has: no login, the VNC password, and the account login of a Mac (security type 30, with our own small integer arithmetic); Raw, CopyRect, Hextile and ZRLE; pointer shapes; changes of size; the clipboard. Still to come: Tight with JPEG, continuous updates, and asking a host for a size. |
 | `PlusARD` | Our own Apple Screen Sharing client. | Placeholder. Not started. |
 
 The package stands alone. It builds and tests with nothing else checked out,
@@ -31,11 +31,15 @@ xcodebuild -scheme PlusRemote-Package -destination 'platform=iOS Simulator,name=
 the allowed imports, this README's API list, no personal hosts, the recorded
 connections and their notes). Run it before every commit.
 
-Two kinds of test run only when asked. `LiveServerTests` connect to a VNC
+Three kinds of test run only when asked. `LiveServerTests` connect to a VNC
 server on this machine's loopback address that `PLUSRFB_LIVE_SERVER` names,
-and are skipped without it. `DecoderBenchmarks` time the decoders when
-`PLUSRFB_BENCH=1` is set, in an optimised build; `docs/benchmarks.md` has the
-last figures. `CLAUDE.md` gives both commands.
+and are skipped without it. `LiveMacLoginTests` sign in to a Mac through a
+forward to this machine's loopback address that `PLUSRFB_LIVE_MAC` names,
+with the account in an owner-only file that `PLUSRFB_LIVE_MAC_LOGIN` names,
+and are skipped without both; the same probe runs against a Mac played by
+the tests in every run. `DecoderBenchmarks` and the timings in
+`BigUIntTests` run when `PLUSRFB_BENCH=1` is set, in an optimised build;
+`docs/benchmarks.md` has the last figures. `CLAUDE.md` gives the commands.
 
 `scripts/rfbcap.swift` records a connection to a VNC server for the tests,
 and checks, scrubs and describes such recordings. Its first lines say how.
@@ -199,7 +203,10 @@ In the module `PlusRFB`:
   defaults, and `host`, `port` and `quality`. Its
   `PlusRFBConfiguration.Quality` is `sharp`, `balanced` or `fast`; its
   `rawValue` is a `String`, and `allCases` lists them. The credential is not
-  part of it: the delegate is asked for one when the host wants it.
+  part of it: the delegate is asked for one when the host wants it, a
+  password alone (`password`) for the VNC password, a name and a password
+  (`usernameAndPassword`) for the account login of a Mac. A host that offers
+  the account login is never answered with the VNC password.
 
 ## Where the protocol knowledge comes from
 

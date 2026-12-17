@@ -80,7 +80,8 @@ private final class LoopbackServer: Sendable {
 }
 
 /// `NetworkByteStream` against a listener of this test's own on loopback:
-/// the one place where the package's tests open a socket.
+/// with the live tests and the Mac the live login tests play (`FakeMac`),
+/// the places where the package's tests open a socket.
 final class NetworkByteStreamTests: XCTestCase {
     private let loopback = "127.0.0.1"
 

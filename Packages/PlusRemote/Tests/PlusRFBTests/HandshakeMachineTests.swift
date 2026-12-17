@@ -81,10 +81,11 @@ final class HandshakeMachineTests: XCTestCase {
     /// well can end with fewer.)
     private func assertFails(_ server: [UInt8], with expected: RFBFailure, client: [[UInt8]],
                              options: RFBOptions = .standard, credential: RemoteCredential? = .password("plusrfb"),
-                             thenEnds: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
+                             thenEnds: Bool = false, random: () -> TestRandom = { TestRandom() },
+                             file: StaticString = #filePath, line: UInt = #line) {
         for chunking in chunkings {
             let run = HandshakeRun.play(server, chunking: chunking, options: options, credential: credential,
-                                        thenEnds: thenEnds)
+                                        thenEnds: thenEnds, random: random())
             XCTAssertEqual(run.failure, expected, "\(chunking)", file: file, line: line)
             XCTAssertNil(run.serverInit, "\(chunking)", file: file, line: line)
             XCTAssertTrue(client.starts(with: run.sends), "\(chunking): wrote \(run.sends)", file: file, line: line)
@@ -224,37 +225,198 @@ final class HandshakeMachineTests: XCTestCase {
 
     // MARK: Choosing a security type (rfb.md 3.4, 3.5, 15.3)
 
-    func testAMacsListIsRefusedWhileTheAccountLoginIsNotBuilt() {
-        // A Mac lists 30, 33, 36, 2 and 35. This build has no type 30. It
+    func testAListThatOffersTheAccountLoginGivesNothingToAnOrderWithoutIt() {
+        // A Mac lists 30, 33, 36, 2 and 35. Options that leave type 30 out
         // must not take type 2 in its place: the password it would be given
         // may be an account's, and a type 2 response lets a listener search
-        // for its first 8 bytes.
+        // for its first 8 bytes (rfb.md 15.3, row 1).
         let list = hex("05 1e 21 24 02 23")
         let failure = RFBFailure.noUsableSecurity(offered: [30, 33, 36, 2, 35])
+        let withoutThirty = options { $0.securityOrder = [1, 2] }
         // Not one byte is written after the version.
-        assertFails(version889 + list, with: failure, client: [version38])
+        assertFails(version889 + list, with: failure, client: [version38], options: withoutThirty)
         XCTAssertEqual(failure.category, .connection)
         XCTAssertEqual(failure.message(host: host, port: 5900),
                        "The host offers only sign-in methods this app does not support (numbers 30, 33, 36, 2, 35).")
-
-        // The standard options do not list type 30 at all.
-        XCTAssertFalse(RFBOptions.standard.securityOrder.contains(30))
-        XCTAssertFalse(HandshakeMachine.builtSecurityTypes.contains(30))
-        // Naming it in the order does not help while the code is not there.
-        assertFails(version889 + list, with: failure, client: [version38],
-                    options: options { $0.securityOrder = [1, 30, 2] })
         // Answered as 3.7 the same list is refused the same way.
         assertFails(version889 + list, with: failure, client: [version37],
-                    options: options { $0.highestVersion = 7 })
+                    options: options { $0.securityOrder = [1, 2]; $0.highestVersion = 7 })
         // Nor is None taken from a list that offers the account login, nor
         // type 2 when 30 stands after it.
-        assertFails(version38 + hex("02 1e 01"), with: .noUsableSecurity(offered: [30, 1]), client: [version38])
-        assertFails(version38 + hex("02 02 1e"), with: .noUsableSecurity(offered: [2, 30]), client: [version38])
-
+        assertFails(version38 + hex("02 1e 01"), with: .noUsableSecurity(offered: [30, 1]), client: [version38],
+                    options: withoutThirty)
+        assertFails(version38 + hex("02 02 1e"), with: .noUsableSecurity(offered: [2, 30]), client: [version38],
+                    options: withoutThirty)
         // No credential was asked for on any of these.
-        let run = HandshakeRun.play(version889 + list, chunking: .byteByByte)
+        let run = HandshakeRun.play(version889 + list, chunking: .byteByByte, options: withoutThirty)
         XCTAssertEqual(run.asked, [])
         XCTAssertEqual(run.sent, version38)
+
+        // The build has the login, and the standard order takes it first.
+        XCTAssertTrue(HandshakeMachine.builtSecurityTypes.contains(30))
+        XCTAssertEqual(RFBOptions.standard.securityOrder, [1, 30, 2])
+        // A list with None and 30 takes None; with 30 and 2, 30.
+        assertSucceeds(version38 + hex("02 1e 01") + accepted + serverInit, client: [version38, [1], clientInit],
+                       expected: expectedInit(announced: (3, 8), agreed: 8))
+        let taken = HandshakeRun.play(version38 + hex("02 02 1e"), chunking: .byteByByte)
+        XCTAssertEqual(taken.sends, [version38, [30]])
+    }
+
+    // MARK: The account login (rfb.md 15.2, 15.3)
+
+    /// The worked example of rfb.md 15.3 after a Mac's greeting and list.
+    private let loginHeader = hex("00 05 00 10")
+    private let loginPrime = hex("e0 e5 f6 95 49 39 c2 d2 5a c3 ef e3 48 a2 be 19")
+    private let loginServerPublic = hex("9d a9 10 36 38 1e 5b 28 8a 70 eb ec e9 24 c5 2f")
+    private let loginPrivate = hex("01 23 45 67 89 ab cd ef 0f ed cb a9 87 65 43 21")
+    private let loginReply = hex("""
+        cb aa 75 9c bf 68 21 27 00 08 19 31 c3 4c b1 06 5f 71 9f 10 2e 00 36 a0 34 cf 9a 87 d9 df 98 df
+        c3 27 fc 60 c1 4e d8 28 8f 31 41 8c d7 6c af bb 53 50 1d 0f 30 19 2b d4 c0 53 f7 f8 2c 3d 49 96
+        b5 5b 80 8c 68 72 b5 37 62 09 59 2f a2 b0 24 d7 6e b7 79 b8 a1 03 9e c0 20 1a c7 df ca 0e 46 cd
+        47 f9 23 aa ea c7 cb c7 e6 ff ff 51 15 99 eb 3f 99 0d 99 d7 71 1f 93 8a 20 d2 9a 42 87 91 22 89
+        5d 5d 96 74 17 b9 60 db ba a1 0e 23 75 09 be 00
+        """)
+    private let account = RemoteCredential.usernamePassword(username: "ann", password: "xyz")
+
+    private var loginFields: [UInt8] { loginHeader + loginPrime + loginServerPublic }
+
+    /// The example's random bytes: the private value, then filler that
+    /// counts up from 0.
+    private func exampleRandom() -> TestRandom {
+        TestRandom(script: [loginPrivate, (0..<128).map { UInt8($0) }])
+    }
+
+    func testAMacsListTakesTheAccountLoginAndSendsTheExample() {
+        let server = version889 + hex("05 1e 21 24 02 23") + loginFields + accepted + serverInit
+        for chunking in chunkings {
+            let run = HandshakeRun.play(server, chunking: chunking, credential: account, random: exampleRandom())
+            XCTAssertNil(run.failure, "\(chunking)")
+            XCTAssertEqual(run.asked, [.usernameAndPassword], "\(chunking)")
+            // The version, the type, the 128 bytes with our public value in
+            // one write, and ClientInit.
+            XCTAssertEqual(run.sends, [version38, [30], loginReply, clientInit], "\(chunking)")
+            XCTAssertEqual(run.logins.count, 1, "\(chunking)")
+            XCTAssertEqual(run.serverInit, expectedInit(announced: (3, 889), agreed: 8), "\(chunking)")
+            XCTAssertEqual(run.serverInit?.isAppleHost, true)
+        }
+        // Answered as 3.7, the SecurityResult still follows the login.
+        let older = HandshakeRun.play(version37 + hex("01 1e") + loginFields + accepted + serverInit,
+                                      credential: account, random: exampleRandom())
+        XCTAssertEqual(older.sends, [version37, [30], loginReply, clientInit])
+        XCTAssertEqual(older.serverInit, expectedInit(announced: (3, 7), agreed: 7))
+    }
+
+    func testTheOwnerIsAskedOnlyOnceTheHostsValuesAreHere() {
+        var machine = HandshakeMachine()
+        XCTAssertEqual(thrownActions { try machine.consume(Data(self.version38 + hex("01 1e"))) },
+                       [.send(version38), .send([30])])
+        // Everything but the last byte of the host's value: nothing yet.
+        XCTAssertEqual(thrownActions { try machine.consume(Data(self.loginFields.dropLast())) }, [])
+        XCTAssertFalse(machine.isWaitingForCredential)
+        XCTAssertEqual(machine.awaiting, .credential)
+        // The last byte, with the host's next bytes behind it: those are not
+        // looked at.
+        let piece = Data([loginFields[loginFields.count - 1]] + accepted)
+        XCTAssertEqual(thrownActions { try machine.consume(piece) }, [.askCredential(.usernameAndPassword, used: 1)])
+        XCTAssertTrue(machine.isWaitingForCredential)
+
+        // The answer becomes a job that holds the very buffers given, and
+        // the machine waits for the result.
+        let name = SecretBytes(utf8: "ann")
+        let password = SecretBytes(utf8: "xyz")
+        let actions = thrownActions { try machine.credentialArrived(.namePassword(name: name, password: password)) }
+        guard case .computeLogin(let job)? = actions.first, actions.count == 1 else {
+            return XCTFail("\(actions)")
+        }
+        XCTAssertTrue(job.name === name && job.password === password)
+        XCTAssertEqual(job.parameters.keySize, 16)
+        XCTAssertEqual(job.parameters.prime, loginPrime)
+        XCTAssertTrue(machine.isComputingLogin)
+        XCTAssertFalse(machine.isWaitingForCredential)
+        // While it waits for the result, more bytes are a mistake of the
+        // caller's.
+        XCTAssertEqual(thrownFailure { _ = try machine.consume(Data([0])) }, .internalError)
+        job.wipe()
+    }
+
+    func testTheLoginsResultIsChecked() {
+        func computing() -> HandshakeMachine {
+            var machine = HandshakeMachine()
+            _ = thrownActions { try machine.consume(Data(self.version38 + hex("01 1e") + self.loginFields)) }
+            _ = thrownActions { try machine.credentialArrived(CredentialBytes(self.account)) }
+            XCTAssertTrue(machine.isComputingLogin)
+            return machine
+        }
+        let good = AppleDHLogin.Reply(encrypted: Array(loginReply.prefix(128)), clientPublic: Array(loginReply.suffix(16)))
+        var machine = computing()
+        XCTAssertEqual(thrownActions { try machine.loginComputed(good) }, [.send(loginReply)])
+        XCTAssertEqual(machine.awaiting, .credential)
+        // A result of another size is a fault of the client's own.
+        for wrong in [AppleDHLogin.Reply(encrypted: [UInt8](repeating: 0, count: 127), clientPublic: good.clientPublic),
+                      AppleDHLogin.Reply(encrypted: good.encrypted, clientPublic: [UInt8](repeating: 0, count: 15))] {
+            var machine = computing()
+            XCTAssertEqual(thrownFailure { _ = try machine.loginComputed(wrong) }, .internalError)
+        }
+        // Not asked for: the same.
+        var fresh = HandshakeMachine()
+        XCTAssertEqual(thrownFailure { _ = try fresh.loginComputed(good) }, .internalError)
+    }
+
+    func testWhatTheAccountLoginRefusesBeforeAnythingIsSent() {
+        let path = version38 + hex("01 1e")
+        // The key size, before the prime is read.
+        for size in [15, 513] {
+            assertFails(path + [0, 2, UInt8(size >> 8), UInt8(size & 0xff)], with: .loginParameters(keySize: size),
+                        client: [version38, [30]], credential: account)
+        }
+        // An even prime; a generator of 1; a host's value of 1.
+        let evenPrime = Array(loginPrime.dropLast()) + [0x18]
+        assertFails(path + loginHeader + evenPrime + loginServerPublic, with: .loginParameters(keySize: 16),
+                    client: [version38, [30]], credential: account)
+        assertFails(path + hex("00 01 00 10") + loginPrime + loginServerPublic, with: .loginParameters(keySize: 16),
+                    client: [version38, [30]], credential: account)
+        assertFails(path + loginHeader + loginPrime + [UInt8](repeating: 0, count: 15) + [1],
+                    with: .loginParameters(keySize: 16), client: [version38, [30]], credential: account)
+        // No answer; a password alone; a name the block cannot carry; a
+        // zero byte inside a password. Nothing is sent after the type.
+        let server = path + loginFields
+        assertFails(server, with: .credentialMissing, client: [version38, [30]], credential: nil)
+        assertFails(server, with: .credentialWrongKind, client: [version38, [30]], credential: .password("xyz"))
+        assertFails(server, with: .credentialUnusable, client: [version38, [30]],
+                    credential: .usernamePassword(username: String(repeating: "n", count: 64), password: "xyz"))
+        assertFails(server, with: .credentialUnusable, client: [version38, [30]],
+                    credential: .usernamePassword(username: "ann", password: "x\u{0}z"))
+        XCTAssertEqual(RFBFailure.credentialWrongKind.message(host: host, port: 5900),
+                       "This host asks for an account name as well as a password.")
+        XCTAssertEqual(RFBFailure.credentialWrongKind.category, .authentication)
+        // The options' own limit is the one held (rfb.md 19, row 4).
+        assertFails(server, with: .credentialUnusable, client: [version38, [30]],
+                    options: options { $0.limits.loginCredentialBytes = 2 }, credential: account)
+        // 63 bytes go.
+        let longest = HandshakeRun.play(server, credential: .usernamePassword(username: String(repeating: "n", count: 63),
+                                                                              password: String(repeating: "p", count: 63)))
+        XCTAssertNil(longest.failure)
+        XCTAssertEqual(longest.sends.map(\.count), [12, 1, 128 + 16])
+    }
+
+    func testARefusedAccountLogin() {
+        let server = version38 + hex("01 1e") + loginFields
+        let reason = hex("00 00 00 15") + authenticationFailed
+        assertFails(server + hex("00 00 00 01") + reason,
+                    with: .loginRejected(reason: "Authentication failed", tooMany: false),
+                    client: [version38, [30], loginReply], credential: account, random: exampleRandom)
+        // Never retried under another type: the machine has failed for good.
+        var machine = HandshakeMachine()
+        let run = HandshakeRun.play(server + hex("00 00 00 01") + reason, into: &machine, credential: account,
+                                    random: exampleRandom())
+        XCTAssertEqual(run.sends, [version38, [30], loginReply])
+        XCTAssertEqual(thrownFailure { _ = try machine.consume(Data([1])) },
+                       .loginRejected(reason: "Authentication failed", tooMany: false))
+        // The stream ending in place of the result: the password is the
+        // likeliest cause, as after type 2.
+        var ended = HandshakeMachine()
+        _ = HandshakeRun.play(server, into: &ended, credential: account)
+        XCTAssertEqual(ended.streamEnded(), .loginRejected(reason: nil, tooMany: false))
     }
 
     func testAHostThatOffersTheVNCPasswordAndNoAccountLoginIsAnswered() {
@@ -669,6 +831,10 @@ final class HandshakeMachineTests: XCTestCase {
             (version38 + hex("01 01") + accepted + Array(serverInit.prefix(20)) + hex("00 00 08 00")
                 + [UInt8](repeating: 0x41, count: 1_500), .serverInit, .closedDuringHandshake(.serverInit),
              [version38, [1], clientInit]),
+            // The account login: its header, its values, and the owner.
+            (version38 + hex("01 1e 00 05"), .credential, .closedDuringHandshake(.credential), [version38, [30]]),
+            (version38 + hex("01 1e") + loginHeader + Array(loginPrime.prefix(9)), .credential,
+             .closedDuringHandshake(.credential), [version38, [30]]),
             // 3.7 after None, and 3.3 after the word 1: ServerInit is next.
             (version37 + hex("01 01"), .serverInit, .closedDuringHandshake(.serverInit), [version37, [1], clientInit]),
             (version33 + hex("00 00 00 01"), .serverInit, .closedDuringHandshake(.serverInit), [version33, clientInit]),
