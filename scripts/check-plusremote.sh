@@ -273,14 +273,20 @@ done <<<"$rfb_importers"
 if [[ -f "$plusrfb_importer" ]]; then
     # Depth of `#if` blocks line by line: 1 from the first line on, back to 0
     # on the last line only, and never an `#else` or `#elseif` of the outer
-    # block, whose code would be compiled without MESHYY.
+    # block, whose code would be compiled without MESHYY. The first return
+    # to 0 has to be the last line: after an early `#endif` a second
+    # top-level block (`#if !MESHYY`, `#if DEBUG`) would hold its code at
+    # depth 1, which the depth alone does not tell from the first block.
     outside=$(awk '
         /^[[:space:]]*#if([[:space:]]|$)/ { depth++; if (NR == 1 && $0 !~ /^#if MESHYY[[:space:]]*$/) print NR": the first line is not #if MESHYY" ; next }
         /^[[:space:]]*#(else|elseif)([[:space:]]|$)/ { if (depth == 1) print NR": an #else of the outer #if MESHYY"; next }
-        /^[[:space:]]*#endif([[:space:]]|$)/ { depth--; if (depth == 0) closed = NR; next }
+        /^[[:space:]]*#endif([[:space:]]|$)/ { depth--; if (depth == 0) { closed = NR; if (!first_closed) first_closed = NR }; next }
         NR == 1 { print "1: the first line is not #if MESHYY" }
         depth == 0 && NF { print NR": outside #if MESHYY" }
-        END { if (closed != NR) print NR": the last line does not close #if MESHYY" }
+        END {
+            if (closed != NR) print NR": the last line does not close #if MESHYY"
+            else if (first_closed != NR) print first_closed": #if MESHYY closes here, before the last line"
+        }
     ' "$plusrfb_importer")
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
