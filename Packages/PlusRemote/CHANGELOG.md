@@ -6,6 +6,14 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFB`: `BigUInt`, our own small unsigned integer for the account login
+  of a Mac (`docs/protocol/rfb.md` 15), `package` and not public. It reads
+  and writes numbers of up to 512 bytes, compares them, and raises one to a
+  power modulo an odd number by Montgomery's method with a fixed window of 4
+  bits, reading the table under a mask; no division, no unsafe flag. A value
+  never shows its digits, and `wipe()` overwrites it where it lies. Checked
+  against Python's integers on 5,284 cases, 37 of which are in the tests;
+  `docs/benchmarks.md` has its timings. Nothing uses it yet.
 - `PlusRFB`: the whole picture comes first. A Mac answers only the latest
   update request it holds, and the incremental request the client sent
   behind its first request for everything took that request's place: on a
