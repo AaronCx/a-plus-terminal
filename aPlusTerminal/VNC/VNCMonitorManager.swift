@@ -43,7 +43,13 @@ final class VNCMonitorManager {
         self.passwords = passwords
         self.inputClock = inputClock
         self.makeConnection = makeConnection ?? { server in
-            RoyalVNCConnectionAdapter(server: server)
+            #if MESHYY
+            // Beta builds: the backend a tester chose in Settings, read
+            // anew for every connection (`VNCBackendChoice`).
+            return VNCBackendChoice.current.makeBackend(for: server)
+            #else
+            return RoyalVNCConnectionAdapter(server: server)
+            #endif
         }
         self.resolveServer = { [weak serverStore] id in serverStore?.server(for: id) }
         self.sshServers = sshServers ?? { [weak serverStore] in

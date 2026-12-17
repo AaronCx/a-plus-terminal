@@ -2,7 +2,8 @@ import XCTest
 
 /// Mirror of `AppStoreBuildSettingsUITests` against the BETA app (MESHYY set):
 /// the same form walk must find the meshyy toggle (and the Diagnostics rows:
-/// Scroll trace and the Monitor telemetry overlay toggle) here. This is what
+/// Scroll trace, the Monitor telemetry overlay toggle and the Monitor VNC
+/// backend picker) here. This is what
 /// makes the App Store test's "found nothing" mean something — a walk that
 /// cannot see the row would pass there for the wrong reason.
 ///
@@ -55,6 +56,12 @@ final class BetaBuildSettingsUITests: XCTestCase {
         XCTAssertTrue(texts.contains("settings.vncTelemetry"), "Monitor telemetry toggle identifier not found by the walk")
         XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Monitor telemetry overlay") },
                       "walk never saw the Monitor telemetry overlay row")
+        // The Monitor's VNC backend picker (RoyalVNC or PlusRFB, our own
+        // client) is the section's third beta-only row. The App Store test
+        // asserts that neither its identifier nor its label is there.
+        XCTAssertTrue(texts.contains("settings.vncBackend"), "Monitor VNC backend picker identifier not found by the walk")
+        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Monitor VNC backend") },
+                      "walk never saw the Monitor VNC backend row")
         // Same coverage landmarks as the App Store test.
         for landmark in ["Capture console output", "Customize key bar", "Third-Party Notices"] {
             XCTAssertTrue(texts.contains(landmark), "walk never reached \"\(landmark)\"")

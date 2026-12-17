@@ -158,10 +158,16 @@ struct SettingsScreen: View {
                     .accessibilityIdentifier("settings.scrollTrace")
                     Toggle("Monitor telemetry overlay", isOn: $settings.vncTelemetryOverlay)
                         .accessibilityIdentifier("settings.vncTelemetry")
+                    Picker("Monitor VNC backend", selection: $settings.vncBackend) {
+                        ForEach(VNCBackendChoice.allCases) { choice in
+                            Text(choice.label).tag(choice)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.vncBackend")
                 } header: {
                     Text("Diagnostics")
                 } footer: {
-                    Text("The overlay shows frame statistics on the Monitor screen: update rate, decode time, frames presented, data rate and encoding. They are measured on this phone and nothing leaves it.")
+                    Text("The overlay shows frame statistics on the Monitor screen: update rate, decode time, frames presented, data rate and encoding. They are measured on this phone and nothing leaves it. The backend applies the next time a Monitor connects. PlusRFB is our own VNC client, under test.")
                 }
                 #endif
 
