@@ -57,10 +57,10 @@ can change in any commit, and each change is listed here.
   screen. `DecoderBenchmarks` decode whole frames of 1920 by 1080 and 5120 by
   2880 through the real decoders into a real surface, and compare each with
   a yardstick timed in the same process: copying the bytes, moving the rows,
-  inflating the same zlib stream. An ordinary run decodes every case once at
-  64 by 64 and checks the picture; with `PLUSRFB_BENCH=1` in an optimised
-  build the ratios are held against limits. `docs/benchmarks.md` has the
-  figures. Neither changes the client.
+  inflating the same zlib stream and writing the picture once. An ordinary
+  run decodes every case once at 64 by 64 and checks the picture; with
+  `PLUSRFB_BENCH=1` in an optimised build the ratios are held against
+  limits. `docs/benchmarks.md` has the figures. Neither changes the client.
 - Recorded connections to a real server, and the tool that makes them.
   `scripts/rfbcap.swift` is one file run as a script: a relay on the loopback
   address that writes down every byte both ways, a scripted client that holds

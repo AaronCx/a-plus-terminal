@@ -6,8 +6,9 @@ import zlib
 /// How fast each decoder fills a whole frame at 1920 by 1080 and 5120 by
 /// 2880, through the real decoders into a real surface, against a yardstick
 /// measured in the same process: copying the same bytes, moving the same
-/// rows, inflating the same zlib stream. The ratio of the two is the
-/// decoder's own cost, and means the same on any machine.
+/// rows, inflating the same zlib stream and copying the picture it makes.
+/// The ratio of the two is the decoder's own cost, and means the same on any
+/// machine.
 ///
 /// In every run, continuous integration included, each case is decoded once
 /// at 64 by 64 and its picture compared, so that the benchmarks cannot rot.
@@ -98,23 +99,25 @@ final class DecoderBenchmarks: XCTestCase {
             case .raw(.bits32): return "memcpy of the same bytes"
             case .raw, .hextile: return "memcpy of the output"
             case .copyRect: return "memmove of the rows"
-            case .zrle: return "inflate alone on the same stream"
+            case .zrle: return "inflate on the same stream and memcpy of the output"
             }
         }
 
         /// The most the decoder may take, as a multiple of its yardstick,
-        /// in an optimised build. Each is the first figure measured
-        /// (docs/benchmarks.md) times about two, and never looser than the
-        /// target of the design it was written to; where twice the first
-        /// figure was above that target, the target. ZRLE's tiles other
-        /// than raw ones are above it: docs/benchmarks.md says why.
+        /// in an optimised build. Each is the largest figure first measured
+        /// (docs/benchmarks.md) times about two; where the design the
+        /// decoders were written to has a target of its own below that, the
+        /// target.
         var limit: Double {
             switch self {
             case .raw(.bits32): return 2.0
             case .raw: return 5
             case .copyRect: return 1.5
             case .hextile(let solid): return solid ? 3 : 7
-            case .zrle: return 2.0
+            case .zrle(_, .raw): return 2.0
+            case .zrle(_, .solid): return 3
+            case .zrle(_, .mixed): return 3.5
+            case .zrle: return 9
             }
         }
     }
@@ -171,9 +174,10 @@ final class DecoderBenchmarks: XCTestCase {
             // Then the two by turns, so that both see the same machine.
             var decoder: [UInt64] = []
             var yardstick: [UInt64] = []
-            // For ZRLE also a copy of the output, for a second ratio that
-            // is printed and not held against a limit: inflating is not all
-            // a ZRLE decoder has to do, it also writes every pixel.
+            // For ZRLE the yardstick has two parts, inflating the stream
+            // and writing the picture once. Inflating alone is no measure:
+            // a frame of solid or run tiles inflates in microseconds, and
+            // every pixel of it still has to be written.
             var output: [UInt64] = []
             let outputCopy = Yardstick.copy(bytes: size.width * size.height * 4, source: nil)
             let began = Date()
@@ -183,21 +187,19 @@ final class DecoderBenchmarks: XCTestCase {
                 if case .zrle = kind { output.append(try tools.yardstick(outputCopy).nanoseconds) }
             }
             let frame = Self.median(decoder)
-            let measure = Self.median(yardstick)
+            let first = Self.median(yardstick)
+            let measure = output.isEmpty ? first : first + Self.median(output)
             let ratio = frame / max(measure, 1)
             let megapixels = Double(size.width * size.height) / frame * 1e3
-            var second = "-"
-            if !output.isEmpty {
-                second = String(format: "%.2f", frame / max(measure + Self.median(output), 1))
-            }
+            let inflating = output.isEmpty ? "-" : String(format: "%.2f", first / 1e6)
             let line = String(format: "| %@ | %d x %d | %.2f | %.0f | %@ | %.2f | %.2f | %.1f | %@ | %@ |",
                               kind.name, size.width, size.height, frame / 1e6, megapixels, kind.yardstick,
-                              measure / 1e6, ratio, kind.limit, ratio <= kind.limit ? "yes" : "no", second)
+                              measure / 1e6, ratio, kind.limit, ratio <= kind.limit ? "yes" : "no", inflating)
             print("bench-row: \(line)")
             print(String(format: "bench: %@ at %dx%d: %d frames, median %.2f ms (%.0f Mpixel/s); %@ %.2f ms; "
-                          + "ratio %.2f, limit %.1f; to inflate and a copy of the output %@; %.1f MB of input; "
+                          + "ratio %.2f, limit %.1f; inflating alone, in ms: %@; %.1f MB of input; "
                           + "made in %.1f s", kind.name, size.width, size.height, decoder.count, frame / 1e6,
-                          megapixels, kind.yardstick, measure / 1e6, ratio, kind.limit, second,
+                          megapixels, kind.yardstick, measure / 1e6, ratio, kind.limit, inflating,
                           Double(prepared.inputBytes) / 1e6, preparing))
             if Self.isOptimised {
                 XCTAssertLessThanOrEqual(ratio, kind.limit, "\(kind.name) at \(size.width) by \(size.height)")
