@@ -16,6 +16,25 @@ enum VNCAuthMethod: String, Codable {
     case none
 }
 
+/// What kind of computer a VNC monitor shows: a Mac, or any other computer
+/// that speaks VNC. Saved beside `vncAuthMethod`, which stays: a build that
+/// predates the kind reads the monitor by its method, as it always did.
+enum VNCHostKind: String, Codable, CaseIterable {
+    case mac
+    case vnc
+}
+
+/// What the app has learnt about one Mac at one address, kept with its
+/// monitor: whether a sign-in there proved, with the Mac's own proof, that
+/// the Mac knows the account, and a digest of the Mac's key from that
+/// sign-in. No secret. Mapped to the client's own record in the beta-only
+/// switch (`VNCBackendChoice`).
+struct MacHostRecord: Codable, Equatable, Hashable {
+    var hasProvedAccount: Bool
+    /// SHA-256 of the Mac's public key, saved after such a proof.
+    var publicKeyDigest: Data?
+}
+
 /// How a VNC monitor trades picture quality against data: the per-monitor
 /// Quality setting. Lives here, not with the VNC code, because the widget
 /// compiles this file; the settings each preset sends are in
@@ -76,6 +95,18 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
     /// for this kind of host; read it through
     /// `effectiveVNCCommandSendsControl`.
     var vncCommandSendsControl: Bool?
+    /// VNC monitors only: a Mac or another computer. Nil for a monitor saved
+    /// before the kind existed; read it through `effectiveVNCHostKind`.
+    var vncHostKind: VNCHostKind?
+    /// Mac monitors only: what was learnt about the Mac at this address
+    /// (`MacHostRecord`). Written only by `ServerStore.saveMacHostRecord`,
+    /// which the Monitor calls the moment the client learns it, and kept by
+    /// every other save unless the monitor's kind, host or port changes.
+    var macHostRecord: MacHostRecord?
+    /// Mac monitors only, beta builds: the session mode the person pinned in
+    /// the edit form, the raw value of the client's own mode. Nil is
+    /// Automatic.
+    var macSessionMode: String?
     /// Optional list grouping (e.g. "Home", "Work"). Nil = ungrouped.
     var group: String?
     /// Reference into KeyStore. Contains no secret material.
@@ -116,10 +147,24 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
         set { vncQuality = newValue }
     }
 
-    /// Until saved hosts have a Mac and a VNC kind of their own: a monitor
-    /// that signs in the way a Mac does is treated as a Mac. A monitor with
-    /// no saved method counts as a Mac too, as the edit form reads it.
-    var vncLooksLikeMac: Bool { (vncAuthMethod ?? .ard) == .ard }
+    /// The monitor's kind. A monitor saved before the kind existed reads as
+    /// what its sign-in method says: a Mac for the Mac's sign-in or no saved
+    /// method (as the edit form reads it), another computer otherwise. That
+    /// is the whole migration: nothing is rewritten.
+    var effectiveVNCHostKind: VNCHostKind {
+        vncHostKind ?? ((vncAuthMethod ?? .ard) == .ard ? .mac : .vnc)
+    }
+
+    /// The monitor shows a Mac (`effectiveVNCHostKind`).
+    var vncLooksLikeMac: Bool { effectiveVNCHostKind == .mac }
+
+    /// Whether a host record learnt for `other` still belongs to this entry:
+    /// the same entry, kind and address. A record belongs to the Mac that
+    /// proved itself at that address.
+    func sharesMacAddress(with other: Server) -> Bool {
+        id == other.id && kind == other.kind && effectiveVNCHostKind == other.effectiveVNCHostKind
+            && host == other.host && port == other.port
+    }
 
     /// The monitor's pointer mode: Trackpad for a Mac and Touch for any
     /// other host when none was saved. The edit form's picker is bound to
@@ -190,6 +235,7 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
         case knownHostKey, macAddress, lastKnownAddress
         case kind, vncAuthMethod, cursorBridgeSSHServerID, vncQuality
         case vncPointerMode, vncCommandSendsControl
+        case vncHostKind, macHostRecord, macSessionMode
     }
 
     /// Read-only key from pre-refactor saved lists, consulted during migration.
@@ -248,6 +294,12 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
         // does not know, reads as nil, which is the default for the host.
         vncPointerMode = try? c.decodeIfPresent(VNCPointerMode.self, forKey: .vncPointerMode)
         vncCommandSendsControl = try? c.decodeIfPresent(Bool.self, forKey: .vncCommandSendsControl)
+        // The same for the kind and what is kept per Mac: absent, or saved by
+        // a newer build in a form this one does not know, reads as nil (the
+        // kind then follows the method), and never empties the list.
+        vncHostKind = try? c.decodeIfPresent(VNCHostKind.self, forKey: .vncHostKind)
+        macHostRecord = try? c.decodeIfPresent(MacHostRecord.self, forKey: .macHostRecord)
+        macSessionMode = try? c.decodeIfPresent(String.self, forKey: .macSessionMode)
         group = try c.decodeIfPresent(String.self, forKey: .group)
         keyID = try c.decodeIfPresent(UUID.self, forKey: .keyID)
         passwordRef = try c.decodeIfPresent(UUID.self, forKey: .passwordRef)

@@ -155,9 +155,13 @@ final class VNCMonitorManager {
     /// entry, then let an open monitor of it pick up a changed Quality or a
     /// changed input setting. One call, so the form cannot store an edit and
     /// skip the open monitor.
+    ///
+    /// The open monitor gets the entry as stored, not the edit: the store
+    /// keeps the Mac host record a connection learnt while the form was open
+    /// (`ServerStore.update`), and the next connection needs it.
     func saveEdited(_ server: Server, in store: ServerStore) {
         store.update(server)
-        monitorSaved(server)
+        monitorSaved(store.server(for: server.id) ?? server)
     }
 
     // MARK: Input that must be let go first
