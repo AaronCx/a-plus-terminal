@@ -33,6 +33,8 @@ struct VNCMonitorScreen: View {
     @State private var showDictation = false
     /// Why a text was not typed; the notice goes after a few seconds.
     @State private var notTyped: MonitorNotTypedNotice?
+    /// The serial of the last mode notice whose few seconds are over.
+    @State private var modeNoticeDone = 0
     /// Whether the pill has faded to its resting state (the pill reports it).
     @State private var pillResting = false
     /// One of the pill's menus is open (the pill reports it).
@@ -193,6 +195,28 @@ struct VNCMonitorScreen: View {
                 )
                 ZStack {
                     statusOverlay
+                    // What the session gave up to reach its mode, for six
+                    // seconds; the pill's Quality menu keeps it.
+                    if let notice = session.modeNotice, notice.serial > modeNoticeDone {
+                        Text(notice.text)
+                            .font(.footnote)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(.regularMaterial, in: Capsule())
+                            .environment(\.colorScheme, .dark)
+                            .frame(maxHeight: .infinity, alignment: .top)
+                            .padding(.top, 60)
+                            .padding(.horizontal, 12)
+                            .transition(.opacity)
+                            .allowsHitTesting(false)
+                            .accessibilityIdentifier("monitor.modeNotice")
+                            .task(id: notice) {
+                                try? await Task.sleep(for: .seconds(6))
+                                guard !Task.isCancelled else { return }
+                                modeNoticeDone = notice.serial
+                            }
+                    }
                     if let notTyped {
                         Text(notTyped.message)
                             .font(.footnote)
@@ -378,11 +402,23 @@ struct VNCMonitorScreen: View {
                 message: message,
                 primaryLabel: "Retry",
                 onPrimary: { session.retry() },
-                onClose: { closeSession() }
+                onClose: { closeSession() },
+                unencryptedRetry: unencryptedRetry
             )
         case .connected, .closed:
             EmptyView()
         }
+    }
+
+    /// The failure card's offer of a session that is not encrypted: only
+    /// when the backend's error carried it (PlusARD, beta builds).
+    private var unencryptedRetry: (() -> Void)? {
+        #if MESHYY
+        guard session.failureOffersUnencryptedRetry else { return nil }
+        return { session.retryWithoutEncryption() }
+        #else
+        return nil
+        #endif
     }
 
     private func statusCard(@ViewBuilder content: () -> some View) -> some View {
@@ -437,6 +473,8 @@ private struct VNCStateCard: View {
     let primaryLabel: String
     var onPrimary: () -> Void
     var onClose: () -> Void
+    /// Set: the card also offers one connection without encryption.
+    var unencryptedRetry: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 16) {
@@ -455,6 +493,19 @@ private struct VNCStateCard: View {
                 Button(primaryLabel, action: onPrimary)
                     .buttonStyle(.borderedProminent)
             }
+            #if MESHYY
+            if let unencryptedRetry {
+                VStack(spacing: 8) {
+                    Button("Try VNC without encryption", action: unencryptedRetry)
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("monitor.tryUnencrypted")
+                    Text("Once: the password and everything on the screen then travel without the encrypted session, to a computer that has not proved who it is. Nothing is saved.")
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            #endif
         }
         .padding(24)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))

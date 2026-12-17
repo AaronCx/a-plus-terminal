@@ -257,6 +257,12 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         /// The backend of the current connection, as the session named the
         /// object it built (`VNCBackendChoice.shortName`). Empty until then.
         var backend = ""
+        /// The current connection's session mode, as its backend reported
+        /// it (PlusARD). Empty for a backend with one kind.
+        var mode = ""
+        /// The backend's last diagnostic (`RemoteStatsSink.backendDidNote`),
+        /// "code: detail". Empty until one comes.
+        var lastNote = ""
         /// The frame-marker probe is on (`readsFrameMarker`).
         var readsFrameMarker = false
     }
@@ -268,6 +274,8 @@ final class VNCFrameTelemetry: @unchecked Sendable {
     private var framebufferHeight = 0
     private var quality = VNCQuality.balanced
     private var backend = ""
+    private var mode = ""
+    private var lastNote = ""
     private var probesFrameMarker = false
 
     /// `clock` is read under the collector's lock, so it must not call back
@@ -327,6 +335,24 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         backend = name
     }
 
+    /// The session mode of the connection being measured; empty for none.
+    /// Recorded by the session with the backend, and at each report.
+    func recordMode(_ name: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        mode = name
+        if name.isEmpty {
+            lastNote = ""
+        }
+    }
+
+    /// The backend's last diagnostic, on one of its own threads.
+    func recordNote(_ diagnostic: RemoteDiagnostic) {
+        lock.lock()
+        defer { lock.unlock() }
+        lastNote = "\(diagnostic.code): \(diagnostic.detail)"
+    }
+
     /// Perf runs against our own test server only (the seed's `frameMarker`):
     /// read the server's frame marker at the end of every update and count
     /// the distinct frames that reach the screen. Off by default; not
@@ -374,7 +400,8 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         let now = clock()
         return Report(snapshot: core.snapshot(at: now), totals: core.totals(at: now),
                       framebufferWidth: framebufferWidth, framebufferHeight: framebufferHeight,
-                      quality: quality, backend: backend, readsFrameMarker: probesFrameMarker)
+                      quality: quality, backend: backend, mode: mode, lastNote: lastNote,
+                      readsFrameMarker: probesFrameMarker)
     }
 
     /// Empties the window and zeroes the totals; elapsed time restarts.
@@ -494,6 +521,14 @@ extension VNCFrameTelemetry.Report {
             last += "  \(backend)"
         }
         lines.append(last)
+        // A backend with more than one kind of session says which runs, and
+        // what it noted last.
+        if !mode.isEmpty {
+            lines.append(mode)
+        }
+        if !lastNote.isEmpty {
+            lines.append(String(lastNote.prefix(80)))
+        }
         return lines
     }
 
@@ -533,6 +568,8 @@ extension VNCFrameTelemetry.Report {
         let fbHeight: Int
         let quality: String
         let backend: String
+        let mode: String
+        let lastNote: String
         let totalUpdates: Int
         let totalRects: Int
         let totalFrames: Int
@@ -570,6 +607,8 @@ extension VNCFrameTelemetry.Report {
             fbHeight = report.framebufferHeight
             quality = report.quality.rawValue
             backend = report.backend
+            mode = report.mode
+            lastNote = report.lastNote
             totalUpdates = totals.updates
             totalRects = totals.rectangles
             totalFrames = totals.framesPresented
@@ -654,6 +693,10 @@ extension VNCFrameTelemetry: RemoteStatsSink {
         if let size = stats.framebufferSize {
             recordFramebufferSize(width: size.width, height: size.height)
         }
+    }
+
+    func backendDidNote(_ diagnostic: RemoteDiagnostic) {
+        recordNote(diagnostic)
     }
 }
 #endif
