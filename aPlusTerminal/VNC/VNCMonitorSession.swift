@@ -669,6 +669,15 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// One automatic reconnect per unexpected drop (mirrors the SSH retry
     /// spirit without a full backoff loop); further failures surface.
     private var reconnectAttempted = false
+    #if MESHYY
+    /// Beta builds: the backend the one quiet retry connects with, a new one
+    /// of the kind that dropped (`VNCBackendChoice(builtAs:)`). So a Monitor
+    /// that is up never moves to another backend by itself, whatever Settings
+    /// has named since it connected; every connect a person starts (open,
+    /// Retry, Reconnect, a Quality save) asks the factory, which reads
+    /// Settings. Nil for a backend of a test's own: the factory builds that.
+    @ObservationIgnored private var quietRetryBackend: (any RemoteDesktopBackend)?
+    #endif
     private var suspending = false
 
     nonisolated static func == (lhs: VNCMonitorSession, rhs: VNCMonitorSession) -> Bool {
@@ -783,7 +792,12 @@ final class VNCMonitorSession: Identifiable, Hashable {
     private func openConnection(as newState: VNCMonitorSessionState) {
         connection?.delegate = nil
         connection?.disconnect()
+        #if MESHYY
+        let fresh = quietRetryBackend ?? makeConnection(server)
+        quietRetryBackend = nil
+        #else
         let fresh = makeConnection(server)
+        #endif
         // Before connect(): that is when the adapter makes itself the
         // renderer's source and installs the SDK's per-message handler.
         fresh.frameSink = framebufferRenderer
@@ -889,6 +903,13 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
                 // One quiet retry for a transport blip on an established
                 // monitor; a second failure lands on the failure card.
                 reconnectAttempted = true
+                #if MESHYY
+                // Beta builds: the same backend as the connection that
+                // dropped, not the one Settings may name by now.
+                quietRetryBackend = connection.flatMap { dropped in
+                    VNCBackendChoice(builtAs: dropped)?.makeBackend(for: server)
+                }
+                #endif
                 openConnection(as: .reconnecting)
             } else {
                 state = .failed(VNCErrorMapper.message(for: error))

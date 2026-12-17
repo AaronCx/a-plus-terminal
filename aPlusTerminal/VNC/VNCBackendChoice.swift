@@ -10,8 +10,11 @@ import RemoteCore
 
 /// Which client a Monitor connects with (Settings → Diagnostics → Monitor
 /// VNC backend): RoyalVNC unless a tester chooses PlusRFB. Read by the
-/// Monitor's factory for every new connection, so a change applies at the
-/// next connect or reconnect and never to a connection that is up.
+/// Monitor's factory for every connect a person starts (opening the Monitor,
+/// Retry, Reconnect, a Quality save), so a change applies there and never to
+/// a connection that is up, nor to the one quiet retry that replaces a
+/// connection that dropped: that retry rebuilds the backend that was running
+/// (`init(builtAs:)`, `VNCMonitorSession`).
 enum VNCBackendChoice: String, CaseIterable, Identifiable, Decodable {
     case royalVNC = "royalvnc"
     case plusRFB = "plusrfb"
@@ -40,15 +43,26 @@ enum VNCBackendChoice: String, CaseIterable, Identifiable, Decodable {
         stored(in: .standard)
     }
 
+    /// The choice that built `backend`, read from the object; nil for any
+    /// other backend (a test's).
+    @MainActor
+    init?(builtAs backend: any RemoteDesktopBackend) {
+        if backend is PlusRFBBackend {
+            self = .plusRFB
+        } else if backend is RoyalVNCConnectionAdapter {
+            self = .royalVNC
+        } else {
+            return nil
+        }
+    }
+
     /// The name of a backend that was built, for the overlay and a perf log:
     /// the choice's raw value, or the type's own name for any other backend
     /// (a test's). Read from the object, not from the setting, so the
     /// overlay cannot name a backend that is not the one running.
     @MainActor
     static func shortName(of backend: any RemoteDesktopBackend) -> String {
-        if backend is PlusRFBBackend { return VNCBackendChoice.plusRFB.rawValue }
-        if backend is RoyalVNCConnectionAdapter { return VNCBackendChoice.royalVNC.rawValue }
-        return String(describing: type(of: backend))
+        VNCBackendChoice(builtAs: backend)?.rawValue ?? String(describing: type(of: backend))
     }
 
     /// A new, unconnected backend for this monitor.
