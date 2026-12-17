@@ -28,8 +28,11 @@ enum AppleDHLogin {
 
     /// How many times the private value is drawn again because a public
     /// value or the shared secret began with a zero byte (rfb.md 15.3, row
-    /// 7).
-    static let redrawsAtMost = 16
+    /// 7). The host chooses the prime, the generator and its own value, and
+    /// can choose them so that nearly every value begins with zero, whatever
+    /// the prime's first byte is. This bounds what it can make a login
+    /// cost: 4 draws and 8 powers, where an ordinary login does 2.
+    static let redrawsAtMost = 3
     /// How many draws of a private value may fall outside its range before
     /// the login gives up. Each falls inside with a chance of at least a
     /// quarter for any prime that passes the checks.
