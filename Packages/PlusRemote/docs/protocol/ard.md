@@ -150,29 +150,31 @@ Four warnings hold for every statement that carries its name:
 
 What we have seen ourselves is little, and nearly all of it is from one Mac. Of
 two Macs we know the greeting and the list of logins (section 33.1). The second
-one also sent us its four values for type 30, and it accepted one type 30
-login, which was closed there. Apple's viewer logged in to it three times
-through relays of ours with type 33: once refused, once accepted with a
-recording that ends at the key change, and once accepted through a relay that
-ends the login on both sides and so wrote down a whole Standard session in the
-clear, 54 seconds of it, in which nobody typed or moved the pointer (section
-33.8). Programs of ours went through type 33 to an encrypted session 21
-times, that relay's own login to the Mac among them. The first session asked
+one also sent us its four values for type 30, and it accepted twelve type 30
+logins: one of a program of ours, which was closed there, and eleven of our own
+RFB client, PlusRFB, which went on in plain RFB and got ServerInit and ZRLE
+updates in the clear (rfb.md, section 18.8). Apple's viewer logged in to it
+three times through relays of ours with type 33: once refused, once accepted
+with a recording that ends at the key change, and once accepted through a relay
+that ends the login on both sides and so wrote down a whole Standard session in
+the clear, 54 seconds of it, in which nobody typed or moved the pointer
+(section 33.8). Programs of ours went through type 33 to an encrypted session
+21 times, that relay's own login to the Mac among them. The first session asked
 for 16 by 16 pixels and got them (section 33.6); two asked for the whole screen
-and got it (section 33.7); three started as Apple's viewer does and were
-sent a moving picture by themselves (section 33.8); and of fourteen more, nine
-started as our client is to start and five only read what the Mac sends by
-itself for a list (section 33.9). Pixels were decoded only in those nine
-starts, in memory and by arithmetic: nobody has looked at a picture of ours.
-No key, pointer event or clipboard has reached a Mac, from Apple's viewer or
-from us. [own observation, 2026-12-12, macOS 27.2.1 Screen Sharing, greeting
-only; own observation, 2026-12-13, macOS Screen Sharing on an Apple silicon
-Mac, version not read; own capture, 2026-12-13, Apple's viewer and a Mac; own
-capture, 2026-12-13, Apple's viewer logged in; own observation,
-2026-12-13, our first session; own observation, 2026-12-13, a whole screen; own
-observation, 2026-12-13, a type 30 login; own capture, 2026-12-16, Apple's
-viewer in a Standard session; own observation, 2026-12-16, our automatic
-updates; own observation, 2026-12-16, our start]
+and got it (section 33.7); three started as Apple's viewer does and were sent a
+moving picture by themselves (section 33.8); and of fourteen more, nine started
+as our client is to start and five only read what the Mac sends by itself for a
+list (section 33.9). Pixels were decoded only in those nine starts, in memory
+and by arithmetic: nobody has looked at a picture of ours. No key, pointer
+event or clipboard has reached a Mac, from Apple's viewer or from us. [own
+observation, 2026-12-12, macOS 27.2.1 Screen Sharing, greeting only; own
+observation, 2026-12-13, macOS Screen Sharing on an Apple silicon Mac, version
+not read; own capture, 2026-12-13, Apple's viewer and a Mac; own capture,
+2026-12-13, Apple's viewer logged in; own observation, 2026-12-13, our first
+session; own observation, 2026-12-13, a whole screen; own observation,
+2026-12-13, a type 30 login; own capture, 2026-12-16, Apple's viewer in a
+Standard session; own observation, 2026-12-16, our automatic updates; own
+observation, 2026-12-16, our start; rfb.md, section 18.8]
 
 ### 1.2 The words for how sure the write-up is
 
@@ -1603,8 +1605,9 @@ The exchange, our choices and a worked example are in rfb.md, sections 15.2 to
 15.4. Sections 6.2 to 6.4 say only what the write-up adds and where it
 differs. All of it is from reading the Mac's program; the authors have no
 recording of this login. (read) [write-up, section 4.2.3] One login of ours,
-made as rfb.md, section 15.3 says, was accepted by the second Mac. [own
-observation, 2026-12-13, a type 30 login]
+made as rfb.md, section 15.3 says, was accepted by the second Mac, and later
+eleven of PlusRFB's. [own observation, 2026-12-13, a type 30 login; rfb.md,
+section 18.8]
 
 | Point there | What the write-up says | Effect on our client |
 |---|---|---|
@@ -1677,12 +1680,20 @@ Type 30 need not mean an open session. The 16 bytes that encrypted the name
 and the password (MD5 over the secret) serve a second time, as the login key.
 A client that goes on with section 7 after a type 30 login gets a key change
 it can open with them, and records after that. (read) [write-up, sections
-4.2.3 and 6.2.2] We have not seen it: our one type 30 login was closed before
-ClientInit. (Q12, E7) [own observation, 2026-12-13, a type 30 login; needs our
-own observation]
+4.2.3 and 6.2.2] We have not seen it. Our first type 30 login was closed
+before ClientInit. Eleven of PlusRFB's, on 2026-12-16, went on to ClientInit,
+ServerInit and ZRLE updates, all in the clear; but PlusRFB sends none of the
+messages of step 8 and so never asks for encryption, and nothing of Apple's
+came by itself: each of the eleven sessions ended when its test closed it.
+Whether a key change comes when a client asks for one after type 30 was not
+tried. (Q12, E7) [own observation, 2026-12-13, a type 30 login; rfb.md,
+section 18.8; inferred, for nothing of Apple's, from rfb.md, sections 2.4 and
+6.5, which end a session at a message or a rectangle it does not know; needs
+our own observation]
 
 rfb.md, section 15.4 says that the session after type 30 is not encrypted.
-That stays true for PlusRFB, which never asks. PlusARD always asks. [inferred]
+That stays true for PlusRFB, which never asks, and the eleven sessions above
+bore it out. PlusARD always asks. [inferred; rfb.md, section 18.8]
 
 The protection of such a session is that of its login. Whoever answered in the
 Mac's place holds the key. [inferred]
@@ -1755,7 +1766,12 @@ not fixed for the Mac; whether they change with every connection or with a
 restart was not looked at. They travel in the clear like the name, and our
 client neither shows nor keeps them. [own capture, 2026-12-13, Apple's viewer
 logged in; own capture, 2026-12-16, Apple's viewer in a Standard session; our
-choice]
+choice] After a type 30 login the same Mac sent PlusRFB, on the same day as
+section 33.8, a name field 22 bytes shorter than the one there, with the same
+size and pixel format. So, unless the
+name had changed, the 22 bytes come with Apple's login and not with type 30,
+on that Mac. Our rule reads such a field as it is: with no zero byte in it,
+the whole field is the name. [rfb.md, sections 3.10 and 18.8; inferred]
 
 Then the four messages of step 8. Each starts with a type byte and one unused
 byte, which we send as zero. SetEncodings, the last of them, is RFB's own
