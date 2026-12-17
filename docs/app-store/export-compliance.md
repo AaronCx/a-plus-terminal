@@ -40,7 +40,7 @@ template of `project.yml`):
 | Where | What | Used for |
 |---|---|---|
 | Citadel 0.12.1, SwiftNIO SSH 0.3.6, swift-crypto 3.15.1 | On Apple platforms swift-crypto's `Crypto` module is Apple's CryptoKit. Its `_CryptoExtras` module, which Citadel links, compiles the BoringSSL copy that swift-crypto vendors into the app. Citadel imports that BoringSSL directly in 8 source files (RSA, AES, Diffie-Hellman group 14 with SHA-1 and with SHA-256, its Diffie-Hellman helpers, bcrypt, OpenSSH keys, certificates), has a C target of its own for bcrypt (`CCitadelBcrypt`), and uses the BigInt package (attaswift BigInt 5.7.0) in 6 source files | the SSH connections the user opens: key exchange, encryption of the session, keys and passwords |
-| RoyalVNCKit 1.1.0, vendored in `Vendor/royalvnc` | DES in C (its `d3des` target) for VNC password authentication; the CryptoSwift fork it depends on (pinned to revision `a59b4d91ebb22011656c830f874fe7152e183a57`) for MD5, AES-128 in ECB mode and big-integer arithmetic, used by its Apple Diffie-Hellman login (security type 30) and by UltraVNC's MS-Logon II login (Diffie-Hellman and DES) | signing in to the computer the Monitor watches. The VNC session itself is not encrypted |
+| RoyalVNCKit 1.1.0, vendored in `Vendor/royalvnc` | DES in C (its `d3des` target), used by VNC password authentication and by UltraVNC's MS-Logon II login; the CryptoSwift fork it depends on (pinned to revision `a59b4d91ebb22011656c830f874fe7152e183a57`) for MD5, AES-128 in ECB mode and big-integer arithmetic, used only by its Apple Diffie-Hellman login (security type 30); and a 64-bit Diffie-Hellman of the kit's own for MS-Logon II (`UltraVNCBigNum`: a modular multiplication and exponentiation the kit wrote itself, with no library behind it). So the app already contains a modular exponentiation that is not the operating system's | signing in to the computer the Monitor watches. The VNC session itself is not encrypted |
 | `Packages/PlusRemote`, product `RemoteCore` | none | the interface the Monitor talks to |
 
 **In the beta target only:** Meshyy (Aaron's own package) imports Apple's
@@ -56,10 +56,10 @@ own VNC client, PlusRFB):
   beside it), MD5 from
   CryptoKit (`Insecure.MD5`), AES-128 in ECB mode and the random bytes from
   CommonCrypto (`CCCrypt`, `CCRandomGenerateBytes`). It is a standard,
-  published algorithm, used only to sign in to the user's own computer with
-  the user's own account; it encrypts the name and the password for that one
-  message and nothing else. The session after it is not encrypted, and no
-  user data is.
+  published algorithm, used only to sign in to the VNC host the user names,
+  with the account the user enters; it encrypts the name and the password
+  for that one message and nothing else. The session after it is not
+  encrypted, and no user data is.
 - PlusRFB already had, from pull request 4b, the VNC password response,
   with DES from CommonCrypto.
 - **Where it ships.** On this branch no app target links PlusRFB:
@@ -67,9 +67,9 @@ own VNC client, PlusRFB):
   contains this code yet. Pull request 4c of the plan links PlusRFB into the
   beta target (TestFlight) behind a beta-only switch; the App Store target
   gets it only with step 5, when PlusRFB replaces RoyalVNCKit. At that point
-  RoyalVNCKit's own DES, MD5, AES and big-integer code (and CryptoSwift)
-  leave the app, and the system's DES, MD5 and AES plus our own
-  exponentiation take their place.
+  RoyalVNCKit's own DES and 64-bit exponentiation, and CryptoSwift's MD5,
+  AES and big-integer code, leave the app, and the system's DES, MD5 and AES
+  plus our own exponentiation take their place.
 
 **Open, for Aaron:** whether these facts change the answers in the table
 above, before PlusRFB reaches a TestFlight build and before step 5 reaches
