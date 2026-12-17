@@ -79,7 +79,10 @@ jobs:
       - name: Build
         run: make build
 
+      # The package's debug tests on macOS, the app's unit tests and its UI
+      # tests. About 30 minutes on a slow runner.
       - name: Test
+        timeout-minutes: 60
         run: make test
 
       # The App Store candidate: the same app built WITHOUT meshyy. A broken
