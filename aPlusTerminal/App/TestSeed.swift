@@ -26,6 +26,19 @@ enum TestSeed {
         /// (Trackpad for the Mac login, Touch otherwise), also for a monitor
         /// an earlier run left in another one.
         let pointer: VNCPointerMode?
+        #if MESHYY
+        /// VNC seeds only, beta builds: the Monitor's backend ("royalvnc" or
+        /// "plusrfb", Settings → Diagnostics → Monitor VNC backend), so a
+        /// perf run can measure either. Omitted = RoyalVNC, also when an
+        /// earlier run left PlusRFB chosen.
+        let backend: VNCBackendChoice?
+        /// VNC seeds only, beta builds: true only against our test server
+        /// (`scripts/vnc-perf`), whose picture carries a frame marker. The
+        /// monitor's telemetry then counts the distinct frames of the
+        /// server's animation that reach the screen (`serverFramesPerSec`).
+        /// Omitted = off.
+        let frameMarker: Bool?
+        #endif
     }
 
     /// VNC live QA: seed a monitor server (credentials via env, Keychain-
@@ -34,7 +47,8 @@ enum TestSeed {
     /// the harness SEE the cursor overlay and verify input against a real
     /// host before anything ships.
     @MainActor
-    static func applyVNCIfRequested(servers: ServerStore, passwords: PasswordStore, vncManager: VNCMonitorManager) {
+    static func applyVNCIfRequested(servers: ServerStore, passwords: PasswordStore, vncManager: VNCMonitorManager,
+                                    settings: AppSettings) {
         let env = ProcessInfo.processInfo.environment
         guard let json = env["APLUSTERMINAL_TEST_VNC_SERVER"],
               let seed = try? JSONDecoder().decode(SeedServer.self, from: Data(json.utf8)) else { return }
@@ -70,11 +84,23 @@ enum TestSeed {
             servers.update(server)
         }
         print("TESTSEED: vnc monitor seeded, quality \(server.effectiveVNCQuality.rawValue)")
+        #if MESHYY
+        // Both ways, as the quality above: a seed that names no backend gets
+        // RoyalVNC, whatever an earlier run left in this simulator's settings.
+        // Through the setting, so Settings shows what the monitor uses.
+        settings.vncBackend = seed.backend ?? .royalVNC
+        print("TESTSEED: vnc backend \(settings.vncBackend.rawValue)")
+        let readsFrameMarker = seed.frameMarker == true
+        #endif
         guard let openMS = env["APLUSTERMINAL_TEST_VNC_AUTOOPEN_MS"].flatMap(UInt64.init) else { return }
         let seededServer = server
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: openMS * 1_000_000)
             let session = vncManager.open(server: seededServer)
+            #if MESHYY
+            // Before the first frame: the connection has only just started.
+            session.frameTelemetry.readsFrameMarker = readsFrameMarker
+            #endif
             print("TESTSEED: vnc monitor opened")
             // "x,y,delayMs" — enable Control and tap once.
             if let tap = env["APLUSTERMINAL_TEST_VNC_AUTOTAP"] {

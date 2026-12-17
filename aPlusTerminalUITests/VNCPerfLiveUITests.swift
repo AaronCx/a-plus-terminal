@@ -44,7 +44,15 @@ import XCTest
 ///     APLUSTERMINAL_TEST_VNC_SERVER='{"name":"perf","host":"127.0.0.1","port":5901,"username":""}'
 /// Add `"quality":"sharp"` (or `"balanced"`, `"fast"`) to the seed to run the
 /// monitor at that Quality preset; omitted, it runs Balanced. Each sample's
-/// `quality` key says which preset ran.
+/// `quality` key says which preset ran. Add `"backend":"plusrfb"` to run the
+/// monitor on PlusRFB, our own client; omitted, it runs RoyalVNC. Each
+/// sample's `backend` key names the backend that was built, and the test
+/// fails unless every sample names the one it asked for: a mistake in the
+/// switch would otherwise measure RoyalVNC twice and look like a tie. Add
+/// `"frameMarker":true` against our test server (`scripts/vnc-perf`) only:
+/// `serverFramesPerSec` then counts the distinct frames of its animation
+/// that reach the screen, read from the frame marker in its picture, and
+/// `tornMarkers` the markers that were not whole.
 /// Every sample is printed as a `VNCPERF: {…}` line: grep the xcodebuild log
 /// for it. The whole series is also attached as `vnc-perf` (JSON), with one
 /// screenshot.
@@ -56,6 +64,8 @@ import XCTest
 final class VNCPerfLiveUITests: XCTestCase {
     private var app: XCUIApplication!
     private var sampleCount = 24
+    /// The backend the seed asks for, as the overlay names it.
+    private var expectedBackend = "royalvnc"
 
     override func setUpWithError() throws {
         let env = ProcessInfo.processInfo.environment
@@ -67,6 +77,9 @@ final class VNCPerfLiveUITests: XCTestCase {
         if let seconds = Int(env["APLUSTERMINAL_VNC_PERF_SECONDS"] ?? ""), seconds > 0 {
             sampleCount = seconds
         }
+        let seedObject = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(seed.utf8)) as? [String: Any],
+                                       "the seed is not a JSON object")
+        expectedBackend = seedObject["backend"] as? String ?? "royalvnc"
 
         app = XCUIApplication()
         app.launchEnvironment["APLUSTERMINAL_TEST_VNC_SERVER"] = seed
@@ -119,7 +132,11 @@ final class VNCPerfLiveUITests: XCTestCase {
 
         XCTAssertFalse(samples.isEmpty, "no telemetry sample could be read")
         let peak = samples.compactMap { ($0["updatesPerSec"] as? NSNumber)?.doubleValue }.max() ?? 0
-        print("VNCPERF: \(samples.count) samples, peak updatesPerSec \(peak)")
+        print("VNCPERF: \(samples.count) samples, backend \(expectedBackend), peak updatesPerSec \(peak)")
         XCTAssertGreaterThan(peak, 0, "the server sent no framebuffer update in any sample")
+        // Every sample from the backend the seed asked for.
+        let backends = samples.map { $0["backend"] as? String ?? "<none>" }
+        XCTAssertEqual(backends.filter { $0 != expectedBackend }, [],
+                       "samples from another backend than \(expectedBackend)")
     }
 }
