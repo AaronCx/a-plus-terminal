@@ -1,7 +1,9 @@
 import SwiftUI
 
 /// Add/edit form for a "Monitor (VNC)" entry: host, port (default 5900),
-/// auth method, credentials into the Keychain via the shared PasswordStore.
+/// what kind of computer it is (a Mac signs in with its account; another
+/// computer by a method chosen here), credentials into the Keychain via the
+/// shared PasswordStore.
 struct VNCMonitorEditView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(ServerStore.self) private var serverStore
@@ -11,6 +13,7 @@ struct VNCMonitorEditView: View {
     @State private var server: Server
     @State private var portText: String
     @State private var authMethod: VNCAuthMethod
+    @State private var hostKind: VNCHostKind
     @State private var passwordText = ""
     @State private var errorMessage: String?
 
@@ -23,7 +26,9 @@ struct VNCMonitorEditView: View {
         )
         _server = State(initialValue: initial)
         _portText = State(initialValue: String(initial.port))
-        _authMethod = State(initialValue: initial.vncAuthMethod ?? .ard)
+        // A Mac signs in with its account, whatever an older save says.
+        _authMethod = State(initialValue: initial.effectiveVNCHostKind == .mac ? .ard : (initial.vncAuthMethod ?? .ard))
+        _hostKind = State(initialValue: initial.effectiveVNCHostKind)
         isNew = server == nil
     }
 
@@ -46,18 +51,38 @@ struct VNCMonitorEditView: View {
                 }
 
                 Section {
-                    Picker("Method", selection: $authMethod) {
-                        Text("macOS (ARD)").tag(VNCAuthMethod.ard)
-                        Text("VNC Password").tag(VNCAuthMethod.vncPassword) // lastgate-ignore (UI label, not a credential)
-                        Text("None").tag(VNCAuthMethod.none)
+                    Picker("This computer is", selection: $hostKind) {
+                        Text("Mac").tag(VNCHostKind.mac)
+                        Text("Other computer (VNC)").tag(VNCHostKind.vnc)
                     }
                     .pickerStyle(.segmented)
-                    // The entry follows the picker at once (save() stores
-                    // the same value): until the user has chosen them, the
-                    // two rows under "Keyboard and Pointer" show the
-                    // defaults for the method picked here.
-                    .onChange(of: authMethod) { _, method in
-                        server.vncAuthMethod = method
+                    .accessibilityIdentifier("vnc.hostKind")
+                    // A Mac signs in with its account; another computer
+                    // starts from the VNC password. The entry follows at once,
+                    // like the method below, so the input rows show the
+                    // defaults for the kind picked here.
+                    .onChange(of: hostKind) { _, kind in
+                        server.vncHostKind = kind
+                        if kind == .mac {
+                            authMethod = .ard
+                        } else if authMethod == .ard {
+                            authMethod = .vncPassword
+                        }
+                    }
+                } header: {
+                    Text("This Computer Is")
+                }
+
+                Section {
+                    // A Mac has no method to choose: it signs in with its
+                    // account.
+                    if hostKind == .vnc {
+                        Picker("Method", selection: $authMethod) {
+                            Text("macOS (ARD)").tag(VNCAuthMethod.ard)
+                            Text("VNC Password").tag(VNCAuthMethod.vncPassword) // lastgate-ignore (UI label, not a credential)
+                            Text("None").tag(VNCAuthMethod.none)
+                        }
+                        .pickerStyle(.segmented)
                     }
 
                     if authMethod == .ard {
@@ -76,6 +101,26 @@ struct VNCMonitorEditView: View {
                 } footer: {
                     Text(footerText)
                 }
+
+                #if MESHYY
+                if hostKind == .mac {
+                    Section {
+                        Picker("Session", selection: Binding(
+                            get: { server.macSessionMode ?? VNCMacSessionMode.automatic.rawValue },
+                            set: { server.macSessionMode = $0 == VNCMacSessionMode.automatic.rawValue ? nil : $0 }
+                        )) {
+                            ForEach(VNCMacSessionMode.allCases) { mode in
+                                Text(mode.label).tag(mode.rawValue)
+                            }
+                        }
+                        .accessibilityIdentifier("vnc.sessionMode")
+                    } header: {
+                        Text("Session")
+                    } footer: {
+                        Text(sessionFooterText)
+                    }
+                }
+                #endif
 
                 Section {
                     Picker("Quality", selection: $server.effectiveVNCQuality) {
@@ -130,6 +175,12 @@ struct VNCMonitorEditView: View {
                     }
                 }
             }
+            // The entry follows the method at once (save() stores the same
+            // value): until the user has chosen them, the two rows under
+            // "Keyboard and Pointer" show the defaults for the method picked.
+            .onChange(of: authMethod) { _, method in
+                server.vncAuthMethod = method
+            }
             .navigationTitle(isNew ? "Add Monitor" : "Edit Monitor")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -157,6 +208,15 @@ struct VNCMonitorEditView: View {
     }
 
     private var footerText: String {
+        if hostKind == .mac {
+            var text = "Sign in with the Mac's user account — it lands straight on the desktop instead of a login screen. If the Mac's screen is locked you'll see its lock screen: enable Control in the monitor, tap the keyboard button, switch on Secure Typing (the lock on the last page of the key bar) and type the login password, just like sitting at the Mac. The password is stored in this device's Keychain."
+            #if MESHYY
+            if VNCMacBackendChoice.current == .plusARD {
+                text += " With PlusARD the session is encrypted, and the Mac proves that it knows the account before the session goes on; the password itself never leaves this phone."
+            }
+            #endif
+            return text
+        }
         switch authMethod {
         case .ard:
             return "Sign in with the Mac's user account — ARD authentication lands straight on the desktop instead of a login screen. If the Mac's screen is locked you'll see its lock screen: enable Control in the monitor, tap the keyboard button, switch on Secure Typing (the lock on the last page of the key bar) and type the login password, just like sitting at the Mac. The password is stored in this device's Keychain."
@@ -166,6 +226,15 @@ struct VNCMonitorEditView: View {
             return "For VNC servers that accept connections without authentication."
         }
     }
+
+    #if MESHYY
+    private var sessionFooterText: String {
+        if server.macSessionMode == VNCMacSessionMode.vnc.rawValue {
+            return "Your password then goes to this Mac without its proof of who it is, and the screen is not encrypted."
+        }
+        return "Automatic starts with the encrypted Standard session and steps down to the basic encrypted session when the Mac sends something this app cannot read. Applies when Settings › Diagnostics › Mac monitor backend is PlusARD."
+    }
+    #endif
 
     private var isValid: Bool {
         let hasHost = !server.name.trimmingCharacters(in: .whitespaces).isEmpty
@@ -187,7 +256,10 @@ struct VNCMonitorEditView: View {
     private func save() {
         server.port = Int(portText) ?? 5900
         server.kind = .vncMonitor
-        server.vncAuthMethod = authMethod
+        server.vncHostKind = hostKind
+        // A Mac is saved with the Mac sign-in as its method too, so that a
+        // build older than the kind reads it as it always did.
+        server.vncAuthMethod = hostKind == .mac ? .ard : authMethod
         server.keyID = nil
         if authMethod == .none {
             if let ref = server.passwordRef {

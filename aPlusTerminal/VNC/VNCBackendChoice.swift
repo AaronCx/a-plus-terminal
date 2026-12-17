@@ -171,7 +171,7 @@ enum VNCMacBackendChoice: String, CaseIterable, Identifiable {
             host: server.host, port: server.port,
             quality: server.effectiveVNCQuality.plusARDQuality,
             clipboard: .off,
-            mode: server.macSessionMode.flatMap(PlusARDConfiguration.Mode.init(rawValue:)) ?? .automatic,
+            mode: server.macSessionMode.flatMap(VNCMacSessionMode.init(rawValue:))?.plusARDMode ?? .automatic,
             hostRecord: server.macHostRecord.map(PlusARDConfiguration.HostRecord.init) ?? .init(),
             unencryptedFallback: .ifNeverProved)
     }
@@ -180,6 +180,36 @@ enum VNCMacBackendChoice: String, CaseIterable, Identifiable {
     @MainActor
     static func makePlusARD(for server: Server) -> any RemoteDesktopBackend {
         PlusARDBackend(configuration: configuration(for: server))
+    }
+}
+
+/// The edit form's Session picker for a Mac (beta builds): each mode PlusARD
+/// can be pinned to, saved as its raw value in `Server.macSessionMode`.
+enum VNCMacSessionMode: String, CaseIterable, Identifiable {
+    case automatic
+    case standard
+    case standardBasic
+    case vnc
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .automatic: return "Automatic"
+        case .standard: return "Standard"
+        case .standardBasic: return "Standard (basic)"
+        case .vnc: return "VNC, not encrypted"
+        }
+    }
+
+    /// The same mode in PlusARD's terms.
+    var plusARDMode: PlusARDConfiguration.Mode {
+        switch self {
+        case .automatic: return .automatic
+        case .standard: return .standard
+        case .standardBasic: return .standardBasic
+        case .vnc: return .vnc
+        }
     }
 }
 
