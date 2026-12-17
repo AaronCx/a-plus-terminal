@@ -21,8 +21,19 @@ another project's code.
   and real VNC servers.
 - Facts, and only facts, from the reverse-engineered protocol write-up
   `docs/apple_vnc_rfc.md` in the iShareScreen project, read as a document.
-  **Not yet:** this source is allowed only after Aaron has said yes to it.
-  Until he has, do not open it and do not start PlusARD.
+  **Read, and closed again:** Aaron said yes to this one file on 2026-12-13.
+  It was read for the notes in `docs/protocol/ard.md` and for nothing else.
+  PlusARD's code is written from those notes, and whoever writes it does not
+  open the write-up. If the notes lack something, stop and ask Aaron. The yes
+  covers no other file of that project.
+- These published standards, as prose, which Aaron allowed on 2026-12-13:
+  RFC 5054 and RFC 2945 (SRP), RFC 3526 (the groups for key exchange),
+  RFC 8017 and RFC 8018 (RSA padding and PBKDF2); and for High Performance
+  and sound RFC 3550, RFC 3551, RFC 3711, RFC 7714, RFC 4585, RFC 5104,
+  RFC 7798, RFC 4566 and RFC 3640. What PlusARD takes from them is written
+  in `docs/protocol/ard.md` first, like every other fact. Any other
+  standard is allowed only once Aaron has said yes to it;
+  `docs/protocol/ard.md`, section 36, lists the ones that wait.
 
 **You may not open, fetch, search for or copy from the implementation code of
 any other VNC or screen-sharing project.** By name:
@@ -55,9 +66,43 @@ Aaron.
 ## Every protocol fact has a written source
 
 Before code relies on a protocol fact, the fact is written in our own words
-in `docs/protocol/` (`rfb.md`, later `ard.md`) with where it came from: the
-RFC section, the section of the write-up, or our own capture. Test vectors
-are our own. `docs/protocol/README.md` says how to write a source note.
+in `docs/protocol/` (`rfb.md`, `ard.md`) with where it came from: the
+section of the RFC, the section of the write-up, or our own capture. Test
+vectors are our own. `docs/protocol/README.md` says how to write a source
+note.
+
+## PlusRFB files that follow `ard.md`
+
+PlusARD is to be built on PlusRFB: one link, one framer, one decoder and one
+input encoder for both clients, which PlusARD reaches through `package`
+declarations and fills with Apple's knowledge. No file of PlusRFB names an
+Apple message type, an Apple encoding number, login type 33 or the records'
+digest. Three Apple facts are in PlusRFB, and no others: the greeting
+3.889 (`HandshakeMachine.isAppleHost`), the four modifier keysyms
+(`AppleKeyMap`), and login type 30, whose number it knows and whose login it
+is to have. Beyond them, some mechanisms are to exist in PlusRFB only
+because Apple's protocol needs them, so a change to the section of
+`docs/protocol/ard.md` that one follows changes a PlusRFB file. A pull
+request that changes one of these sections of the notes is reviewed together
+with the PlusRFB file it moves.
+
+This table is a plan: the declarations it names come with the next pull
+request that changes PlusRFB for PlusARD, each with a comment that names its
+section of `ard.md`, and `scripts/check-package.sh` is then to check that
+`Sources/PlusRFB` holds none of Apple's encoding numbers. Until then, of
+the declarations in the table only `AppleKeyMap` exists, without that
+comment.
+
+| Section of `ard.md` | PlusRFB file that follows it |
+|---|---|
+| 3.2 rules 1 to 4 (where records begin), 5.2 (one piece) | `Sources/PlusRFB/Session/RFBLink.swift`: `finished`, `sendAlone` |
+| 9.5, 10.2, 10.3 (records and messages, skipping, misaligned messages) | `Sources/PlusRFB/Session/ServerMessageFramer.swift`: `consumeRecord` and its rules, `MessageShape.wholeRecord`, `Delivery.skip(fullRequestAfter:)` |
+| 11.2, 11.4 (automatic updates cannot be stopped; reading limits hold the Mac back) | `Sources/PlusRFB/Session/FlowController.swift`: `hostDrivesUpdates(canStop:)` |
+| 17.1 (the layout sets the framebuffer's size) | `Sources/PlusRFB/Session/ServerMessageFramer.swift`: `framebufferSize`, `ResizeCause.layout` |
+| 11.3 (every DesktopSize counts) | `Sources/PlusRFB/Session/ServerMessageFramer.swift`: `reportsEveryDesktopSize` |
+| 5.7, 32 row 87 (arithmetic off the link, its time not counted) | `Sources/PlusRFB/Session/RFBLink.swift`: the login queue |
+| 15.2 (pointer space) | `Sources/PlusRFB/Input/InputEncoder.swift`: `pointerSpace` |
+| 14.2 (modifier keysyms) | `Sources/PlusRFB/Input/InputEncoder.swift`: `AppleKeyMap` |
 
 ## Package rules
 

@@ -121,7 +121,7 @@ for target in $products $test_targets; do
 done
 
 # 2. Required files, and the clean-room rule.
-for file in LICENSE README.md CHANGELOG.md CLAUDE.md docs/protocol/README.md docs/protocol/rfb.md; do
+for file in LICENSE README.md CHANGELOG.md CLAUDE.md docs/protocol/README.md docs/protocol/rfb.md docs/protocol/ard.md; do
     [[ -s "$file" ]] || report "$file is missing or empty."
 done
 if [[ -f LICENSE ]]; then

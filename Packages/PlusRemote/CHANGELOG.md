@@ -6,6 +6,12 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `scripts/check-package.sh` requires `docs/protocol/ard.md`, the notes on
+  Apple Screen Sharing that PlusARD is to be written from, as it requires
+  `rfb.md`. `CLAUDE.md` says that the one write-up it names has been read
+  for those notes and is closed again, lists the published standards that
+  may be read, and has a table of the PlusRFB files that are to follow
+  sections of `ard.md`. No code changes.
 - `scripts/check-package.sh` checks the imports of the scripts in
   `scripts/` as well as those of the sources and tests. `CryptoKit`, which
   `scripts/rfbcap.swift` imports for its digests, joins the allowed list.
