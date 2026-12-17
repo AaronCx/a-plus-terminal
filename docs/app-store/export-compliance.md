@@ -1,38 +1,58 @@
 # Export compliance (encryption)
 
-a+Terminal uses only **standard, widely-available encryption**: SSH via SwiftNIO
-SSH / Citadel and Apple's OS-provided CryptoKit. It implements no proprietary or
-non-standard cryptography of its own. On that basis it qualifies for the
-encryption exemption in Category 5, Part 2 — the app calls standard protocols
-(SSH/TLS) and the operating system's crypto rather than supplying its own.
-No export license, no Encryption Registration Number (ERN), and no annual
-self-classification report is required.
+a+Terminal uses only **standard, published encryption algorithms**: for SSH,
+and for signing in to the computer the Monitor watches. It contains no
+proprietary algorithm. Part of that cryptography is not the operating
+system's: the SSH library brings a copy of BoringSSL, and the VNC library has
+DES and AES of its own. The fact sheet below lists it.
+
+## What Apple asks for
+
+Apple's table ([Export compliance documentation for encryption](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption/),
+read on 2026-12-17):
+
+| Encryption in use | Document to upload |
+|---|---|
+| Only what the operating system has | none |
+| An industry standard algorithm that the operating system does not provide | a French encryption declaration, only if the app is distributed in France |
+| A proprietary algorithm that no international standard body accepts | a US classification (CCATS), and the French declaration under the same condition |
+
+The app is in the second row. **It is not distributed in France since
+2026-12-17**, by Aaron's decision, so there is no document to upload. People
+who got it there before keep it: they go on receiving updates and can
+download it again
+([Manage availability](https://developer.apple.com/help/app-store-connect/manage-your-apps-availability/manage-availability-for-your-app-on-the-app-store/)).
+
+`ITSAppUsesNonExemptEncryption` stays `NO` in the Info.plist (see
+`project.yml`). Apple's rule for `NO` is that the app "only uses forms of
+encryption that are exempt from export compliance documentation
+requirements"
+([Complying with Encryption Export Regulations](https://developer.apple.com/documentation/security/complying-with-encryption-export-regulations)).
+**That holds only while the app is not distributed in France.** Before France
+is switched on again, the French declaration has to be filed and accepted.
 
 ## App Store Connect answers
 
 | Question | Answer |
 |---|---|
 | Does your app use encryption? | **Yes** |
-| Does your app qualify for any of the exemptions provided in Category 5, Part 2? | **Yes** — it only uses encryption within standard protocols (SSH/TLS) and Apple's OS crypto |
-| Is your app going to be available in France? | Yes (standard exemption covers it) |
+| Which kind? | Standard algorithms, in addition to those of Apple's operating system. Nothing proprietary |
+| Is your app available in France? | **No**, since 2026-12-17 |
 
-`ITSAppUsesNonExemptEncryption` is already set to `NO` in the Info.plist
-(see `project.yml`), so App Store Connect won't re-ask per build. Because the
-app qualifies for the exemption, there is nothing further to file.
+## Not settled
+
+Apple's page says that an app with exempt encryption "might alternatively be
+required to submit a year-end self-classification report to the U.S.
+government". An earlier version of this file said that none is needed. That
+was never checked against the rules, so it is open. Where one is due, it has
+to arrive by 1 February for the year before
+([BIS, annual self-classification](https://www.bis.gov/learn-support/encryption/annual-self-classification)),
+so for 2026 by 1 February 2027.
 
 ## What cryptography the app contains (fact sheet, 2026-12-16)
 
-This section records facts for the export question. It changes no answer
-above and nothing in `project.yml`: `ITSAppUsesNonExemptEncryption` stays
-`NO`, and the App Store Connect answers stay as they are. Whether the
-exemption still holds is Aaron's decision, and it is under review; until he
-has decided, nothing here is a new answer.
-
-Read literally, the first paragraph of this file ("the operating system's
-crypto rather than supplying its own") is already not the whole picture:
-both app targets compile cryptographic code that is not the operating
-system's. All of it is standard, published algorithms, used for
-authentication and for SSH; none of it is proprietary.
+All of it is standard, published algorithms, used for authentication and for
+SSH; none of it is proprietary.
 
 **In both app targets today** (beta and App Store candidate, the shared
 template of `project.yml`):
@@ -71,11 +91,9 @@ own VNC client, PlusRFB):
   AES and big-integer code, leave the app, and the system's DES, MD5 and AES
   plus our own exponentiation take their place.
 
-**Open, for Aaron:** whether these facts change the answers in the table
-above, before PlusRFB reaches a TestFlight build and before step 5 reaches
-the App Store. The plan's default is that PlusRFB may ship to TestFlight
-under the present answer, and that step 5 does not ship without his
-decision.
+**What this changes:** nothing in the answers above. Our own exponentiation
+is a standard, published algorithm that the operating system does not offer,
+so it belongs to the same row of Apple's table as what is there already.
 
 ## Note: open-source basis (optional, not required)
 
@@ -84,5 +102,4 @@ a+Terminal's source is published under the MIT License at
 is ever wanted, publicly-available encryption source code can be notified to BIS
 under 15 CFR §740.13(e) — a **one-time** email (not an annual report) to
 `crypt@bis.doc.gov` and `enc@nsa.gov` with the repository URL. This is
-optional; the standard-protocol / OS-crypto exemption above already covers the
-shipped app.
+described here as an option only; whether it is needed was not checked.
