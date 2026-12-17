@@ -36,14 +36,18 @@ final class PlusRFBBackendTests: XCTestCase {
                 .send(ServerBytes.accepted),
                 .expect([1]),
                 .send(ServerBytes.serverInit(width: 6, height: 4)),
-                .expect(ClientMessage.setPixelFormat(format) + list + whole + changes),
-                // The header alone brings the next request, before any
-                // rectangle has been read.
+                // The request for everything, alone (rfb.md 13.3).
+                .expect(ClientMessage.setPixelFormat(format) + list + whole),
+                // Its picture is one rectangle: that rectangle's header
+                // brings the next request, before its pixels are read.
+                .send([0, 0, 0, 1] + rectHeader(0, 0, 6, 4, RFBNumbers.Encoding.raw)),
+                .expect(changes),
+                .send(Array(ServerBytes.painted(0, 0, 6, 4, 0x55).dropFirst(12))),
+                // From then on the header alone brings the next request,
+                // before any rectangle has been read.
                 .send([0, 0, 0, 1]),
                 .expect(changes),
-                .send(ServerBytes.painted(0, 0, 6, 4, 0x55)),
-                .send(update([ServerBytes.painted(0, 0, 1, 1, 0x66)])),
-                .expect(changes),
+                .send(ServerBytes.painted(0, 0, 1, 1, 0x66)),
                 .end(.closedByPeer),
             ], chunking: chunking, quality: .balanced).connected()
             XCTAssertTrue(run.waitForEnd(), "\(chunking)")
@@ -53,7 +57,7 @@ final class PlusRFBBackendTests: XCTestCase {
                 .state(.connecting), .size(width: 6, height: 4), .state(.connected), .state(.disconnected(nil)),
             ], "\(chunking)")
             // The first writes after ServerInit leave as one.
-            XCTAssertTrue(run.stream.writes.contains(ClientMessage.setPixelFormat(format) + list + whole + changes), "\(chunking)")
+            XCTAssertTrue(run.stream.writes.contains(ClientMessage.setPixelFormat(format) + list + whole), "\(chunking)")
         }
     }
 
@@ -68,8 +72,7 @@ final class PlusRFBBackendTests: XCTestCase {
             return Array(run.stream.written.dropFirst(ServerBytes.clientHandshake.count))
         }
         func message(_ format: RFBPixelFormat, _ encodings: [Int32], area: String = "00 00 00 00 03 20 02 58") throws -> [UInt8] {
-            ClientMessage.setPixelFormat(format) + (try XCTUnwrap(ClientMessage.setEncodings(encodings)))
-                + hex("03 00 " + area) + hex("03 01 " + area)
+            ClientMessage.setPixelFormat(format) + (try XCTUnwrap(ClientMessage.setEncodings(encodings))) + hex("03 00 " + area)
         }
         XCTAssertEqual(try setup(.sharp), try message(.bits32, [1, 16, 5, 0, -239, -223, -224, -254]))
         XCTAssertEqual(try setup(.fast), try message(.bits16, [1, 16, 5, 0, -239, -223, -224, -247]))
@@ -81,26 +84,26 @@ final class PlusRFBBackendTests: XCTestCase {
     @MainActor
     func testAChangeOfSizeAsksForEverythingAgain() {
         // rfb.md 8.2, step 5: the next request is for everything, once,
-        // although the host repeats itself. Two requests are outstanding
-        // after the header, so it is the next header's (row 32). The clock
-        // jumps a second at each look, so that the ceiling on requests
-        // plays no part.
+        // although the host repeats itself, and it leaves when the update
+        // that holds the change ends. Its picture, the next update, sends
+        // the incremental request at the header of its last rectangle
+        // (rfb.md 13.3); and then one for the third header, unless the brake
+        // of two updates not yet on screen held both back and one request
+        // went out for the two. The clock jumps a second at each look, so
+        // that the ceiling on requests plays no part.
         let old = "00 00 00 00 00 06 00 04", new = "00 00 00 00 00 07 00 05"
         let first = [ServerBytes.handshake(width: 6, height: 4),
                      update([ServerBytes.desktopSize(width: 7, height: 5), ServerBytes.desktopSize(width: 7, height: 5)])]
         for chunking in EngineRun.fourWays {
-            let run = EngineRun(first.map { .send($0) } + [.send(update([])), .send(update([])), .quiet],
+            let run = EngineRun(first.map { .send($0) }
+                                    + [.send(ServerBytes.wholeUpdate(2, width: 7, height: 5)), .send(update([])), .quiet],
                                 chunking: chunking, options: SteppingClock.options()).connected()
             XCTAssertTrue(run.wait { run.sink.endCount == 3 }, "\(chunking)")
             run.settle()
-            // The two of the start, the one for the first header; everything
-            // at the new size at the second; and after that, as before, one
-            // incremental request if the third header found room for it.
             let written = Array(run.stream.written.dropFirst(ServerBytes.clientHandshake.count + 20 + 4 + 4 * 8))
-            XCTAssertEqual(Array(written.prefix(40)),
-                           hex("03 00 \(old)") + hex("03 01 \(old)") + hex("03 01 \(old)") + hex("03 00 \(new)"),
+            XCTAssertEqual(Array(written.prefix(30)), hex("03 00 \(old)") + hex("03 00 \(new)") + hex("03 01 \(new)"),
                            "\(chunking)")
-            XCTAssertTrue(written.count == 40 || Array(written.dropFirst(40)) == hex("03 01 \(new)"), "\(chunking)")
+            XCTAssertTrue(written.count == 30 || Array(written.dropFirst(30)) == hex("03 01 \(new)"), "\(chunking)")
         }
     }
 
@@ -119,7 +122,8 @@ final class PlusRFBBackendTests: XCTestCase {
             XCTAssertTrue(run.wait { run.stream.hasOutstandingReceive && run.stream.isPlayedOut }, "\(chunking)")
             run.settleLink()
             let before = run.stream.written
-            XCTAssertEqual(Array(before.suffix(20)), changes + changes, "\(chunking): the start's and the first header's")
+            XCTAssertEqual(Array(before.suffix(20)), hex("03 00 00 00 00 00 00 04 00 04") + changes,
+                           "\(chunking): the start's request for everything and the one its picture sent")
             gate.open()
             XCTAssertTrue(run.wait { sink.endCount == 2 }, "\(chunking)")
             run.settle()

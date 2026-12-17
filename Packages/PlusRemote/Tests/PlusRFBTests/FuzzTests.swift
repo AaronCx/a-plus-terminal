@@ -965,9 +965,10 @@ final class FuzzTests: FuzzTestCase {
             // 7.
             one.check(run.sink.endCount == expected.updates, "\(run.sink.endCount) end calls, \(expected.updates) updates are whole")
             // What the client wrote in answer: its two opening messages and
-            // then update requests only, never more of them than the two of
-            // the start and one for each update header it read (rfb.md 19,
-            // row 32), however often the host changed the size. Nothing, when
+            // then update requests only, never more of them than two and one
+            // for each update header it read (rfb.md 19, row 32: at most two
+            // outstanding by its own count), however often the host changed
+            // the size and however its pictures came. Nothing, when
             // the first piece already ended the connection: what waited to
             // be written is dropped then.
             let writes = ClientWrites(run.stream.written, after: ServerBytes.clientHandshake.count)

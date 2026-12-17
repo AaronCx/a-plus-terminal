@@ -25,8 +25,10 @@ opening sentence of a subsection and cover all of it (sections 1.5 and 1.7).
 - `[community RFB specification, "Section title"]`: the community-maintained
   RFB protocol specification, read as prose.
 - `[own observation, date, kind of host and version]`: something a client of
-  ours saw a real server do, over loopback, without a capture being kept.
-  Section 18 says how each one was made and how to see it again.
+  ours saw a real server do, without a capture being kept. The client always
+  connects to a loopback address: the test container listens there, and a
+  Mac is reached through a forward to it. Section 18 says how each one was
+  made and how to see it again.
 - `[own capture, date, kind of host and version]`: something a client of
   ours sent to a real server while a program of ours at the server's end
   wrote down what arrived. Section 1 and the pointer observations of section
@@ -900,7 +902,6 @@ In this order, with nothing in between:
 2. SetEncodings (section 5.2), with the list of section 16.
 3. FramebufferUpdateRequest (section 5.3) for the whole framebuffer, not
    incremental.
-4. A second FramebufferUpdateRequest for the whole framebuffer, incremental.
 
 The order matters. The server may not send an update before the first
 request, so by sending the pixel format before the first request we are
@@ -909,20 +910,18 @@ decoded in the server's.
 [RFC 6143, section 3 (no update without a request) and section 7.5.1;
 community RFB specification, "SetPixelFormat"; our choice]
 
-The second request is there because one server answers the first with an
-update that holds no pixels when ExtendedDesktopSize is listed (section
-11.1): without it the client would hold no request the server could answer
-with the picture. Section 13.3 has the rule the two requests start.
-[our choice; own observation, 2026-12-12, TigerVNC 1.13.1]
-
-On one Mac this order cost the whole picture. In five logins of six no whole
-picture came within 20 seconds, only small changes: the second request seems
-to have taken the place of the first. With the incremental request held back
-until the first update began to arrive, the whole picture came in five logins
-of five (section 18.8). What the order becomes for a Mac is for a change of
-PlusRFB to settle; until then this section says what the client sends. [own
-observation, 2026-12-16, macOS 27.3 Screen Sharing, after a type 30 login;
-inferred, for the second request taking the first one's place; our choice]
+Nothing follows the request for everything until its picture has come. A
+Mac answers only the latest request it holds: an incremental request sent
+with the first took its place, and the whole picture did not come in 5 of 6
+logins (section 18.8). Until 2026-12-17 such a second request went out at
+the start, for a server that answers the first with an update that holds no
+pixel: the pointer's shape alone (section 5.3), or, when ExtendedDesktopSize
+is listed, that rectangle alone (section 11.1). The client now meets an
+update with the pointer's shape alone by asking for everything again when it
+ends; for ExtendedDesktopSize, which it does not list yet, that would be
+wrong. Section 13.3 has the rule for both.
+[our choice; own observation, 2026-12-16, macOS 27.3 Screen Sharing; own
+observation, 2026-12-12 and 2026-12-13, TigerVNC 1.13.1]
 
 ### 3.12 Limits and failures during the handshake
 
@@ -1268,11 +1267,37 @@ themselves: not in 5 seconds after a single request, and in 6 of 7 such
 connections not in the 0.6 seconds watched when an incremental request had
 been sent together with the first. The next request, incremental or not,
 brought the whole area, the parts that had not changed since included. So a
-client asks again at every update, whatever the update held: with the rule of
-section 13.3 the whole area came in all of 120 connections, at most 0.2
-seconds after the start, also in the 31 of them whose first answer was the
-pointer alone.
-[own observation, 2026-12-13, TigerVNC 1.13.1]
+client that has not got the picture asks again when such an update ends.
+With the rule of section 13.3 the whole area came in all of 360 connections
+(three runs of 120), at most 0.15 seconds after the request for everything,
+also in the 33 of them whose first answer was the pointer alone; the median
+of a run was 53 to 83 milliseconds. Runs of the rule before it (an
+incremental request sent with the first, and one at every update header),
+made between those, gave the same: all of 360, at most 0.19 seconds, medians
+of 57 to 82 milliseconds, 45 first answers of the pointer alone. On
+2026-12-13 that rule had brought the whole area in all of 120 connections,
+at most 0.2 seconds after the start, also in the 31 whose first answer was
+the pointer alone (section 18.2). On a busier Mac the tail grew. Two more
+runs of each rule, alternating at a load average of 17 to 23, stayed level
+(medians of 55 to 84 milliseconds), except one connection of today's rule
+that took 0.76 seconds; and in a run of today's rule at a load of 32 the
+longest of 120 took 4.0 seconds. The rule before was not run at that load,
+so whether such a tail is the load's alone is not settled. 2,220 more
+connections with today's rule, at a load of 4 to 12, took at most 0.17
+seconds; in the last 360 of them each asked for everything once, or twice
+where the first answer was the pointer alone (44 times).
+[own observation, 2026-12-13 and 2026-12-17, TigerVNC 1.13.1]
+
+**A Mac keeps only the latest request.** A request that reaches a Mac before
+it has begun to answer the one before takes that one's place. With a request
+for everything and an incremental request sent together, the whole picture
+did not come in 20 seconds in 5 of 6 logins: only the places that changed
+came. With the request for everything alone, the first rectangle with pixels
+was the whole screen in 5 of 5 (section 18.8). So no request may follow a
+request for everything before its picture has come. That the Mac drops the
+earlier request is inferred: its side was not seen.
+[own observation, 2026-12-16, macOS 27.3 Screen Sharing; inferred for the
+dropped request]
 
 **The answer can be larger than the area asked for.** Asked, not
 incrementally, for 16 by 16 pixels at 0, 0, one Mac sent one Raw rectangle
@@ -1284,7 +1309,9 @@ and never against the area it asked for. [our choice]
 
 One update may answer several requests. With more than one request
 outstanding the client cannot pair updates with requests, and cannot be sure
-from counting that it has received everything. Do not count.
+from counting that it has received everything. Do not count updates against
+requests. (What section 13.3 counts is the area of pixel rectangles, which
+says nothing about which request an update answered.)
 [RFC 6143, sections 3 and 7.5.3; community RFB specification,
 "FramebufferUpdate"]
 
@@ -2753,15 +2780,27 @@ A server can send the rectangle many times over, also in one update, which
 both specifications advise against. What a change of size costs the client
 is therefore bounded as follows. [our choice]
 
-- The request of step 5 obeys the limits of section 19, row 32, like every
-  request: it leaves at once if they allow, and otherwise with the next
-  request they allow. Until it has left, a further change asks for nothing
-  more. When two requests are outstanding by our count it waits for the
-  next update header. The server that sent the change holds a request then,
-  and by both specifications sends everything again in answer to whatever
-  request comes next (the list above), so the picture does not wait on it.
-  The price is that such a server may send the whole framebuffer twice. A
-  thousand changes in one update cost one request, not a thousand.
+- The request of step 5 leaves when the update that holds the change ends,
+  and not before: neither a request a brake was holding back nor the new
+  picture coming in the same update sends it sooner. So a run of changes in
+  one update asks once, for the last size. Then it obeys the limits of
+  section 19, row 32, like every request: it leaves
+  at once if they allow, and otherwise with the next request they allow.
+  Until it has left, a further change asks for nothing more. When two
+  requests are outstanding by our count it waits for the next update header.
+  The server that sent the change holds a request then, and by both
+  specifications sends everything again in answer to whatever request comes
+  next (the list above), so the picture does not wait on it. The price is
+  that such a server may send the whole framebuffer twice. A thousand
+  changes in one update cost one request, not a thousand. Until 2026-12-17
+  the request left at the change itself when the limits allowed; the
+  incremental request of the update's header then filled the count. That
+  request now waits for the picture (section 13.3), and a run of changes
+  could have asked twice.
+- From the change on, the client waits for the picture of the new size as
+  it waits for the first (section 13.3): it counts the pixels that arrive
+  from zero again, also when the old picture was still on its way, and sends
+  no incremental request until they cover the new size.
 - Changes of size with no pixel rectangle between them (a pointer shape
   does not count, a rectangle of no area does) make one surface, of the last
   size, when the next pixel rectangle begins or the update ends. Of the old
@@ -2777,9 +2816,9 @@ rectangles left out): from 64 by 64, the rectangles
 `00 00 00 00 00 41 00 40 ff ff ff 21` and
 `00 00 00 00 00 40 00 40 ff ff ff 21` repeated 2,000 times, then the first
 once more, leave a framebuffer of 65 by 64 made once, the left 64 columns of
-the old picture in it, and one request for everything, which leaves with
-the next request row 32 allows: `03 00 00 00 00 00 00 41 00 40`.
-[section layout; scratch check, 2026-12-16: section 18.4]
+the old picture in it, and one request for everything, which leaves when
+that update ends: `03 00 00 00 00 00 00 41 00 40`.
+[section layout; scratch check, 2026-12-16 and 2026-12-17: section 18.4]
 
 Not seen from a live server yet. The test container's server is started with
 resizing turned off. ExtendedDesktopSize (-308) and the client's own request
@@ -3690,8 +3729,9 @@ the second one harmless.
 
 So on this server a non-incremental request is used up by an update without
 pixels, and the pixels come with the request after it. A client that waited
-for pixels before asking again would wait for ever. Ours asks again on every
-update (section 13).
+for pixels before asking again would wait for ever. Ours does not list
+ExtendedDesktopSize yet; section 13.3 says what the change that lists it has
+to do: the request after an update that held this rectangle is incremental.
 [inferred from the observation]
 
 ### 11.2 SetDesktopSize (client message 251)
@@ -3918,9 +3958,9 @@ Observed on TigerVNC 1.13.1:
 
 **What our client does.**
 
-1. At the start it sends SetPixelFormat, SetEncodings, one non-incremental
-   request and one incremental request (section 3.11), and goes on by
-   requests (section 13).
+1. At the start it sends SetPixelFormat, SetEncodings and one
+   non-incremental request, alone (section 3.11), and goes on by requests
+   (section 13).
    [our choice]
 2. When the announcement (message 150) arrives and a fence has arrived too,
    it sends Enable with flag 1 for the whole framebuffer and stops sending
@@ -4121,13 +4161,68 @@ outstanding. So asking early, with two requests outstanding, is allowed.
    sent in answer to such a rectangle (section 11.1).
    [community RFB specification, "ExtendedDesktopSize Pseudo-encoding"]
 
-### 13.3 Our rule, and what one server does with it
+### 13.3 Our rule, and what two servers do with it
 
-The rule: when the 4-byte header of an update message arrives (type,
-padding, number of rectangles), send one incremental request, before reading
-any rectangle. At the start send one request more. By our count there are
-then never more than two outstanding.
+The rule in ordinary running: when the 4-byte header of an update message
+arrives (type, padding, number of rectangles), send one incremental request,
+before reading any rectangle.
 [our choice: it is the rule the first version was asked to have]
+
+The whole picture comes first. At the start the client sends the request for
+everything alone (section 3.11), and from a request for everything on it
+sends nothing but such a request until that picture has come, as far as it
+can tell:
+
+1. It counts the area, width times height, of the pixel rectangles that
+   arrive from then on: Raw, CopyRect, Hextile, ZRLE. A pointer shape and
+   every other pseudo-encoding do not count. When the sum reaches the area
+   the request asked for, the picture is there: the request the update's
+   header held back goes out at once, at the header of the rectangle that
+   completed the sum, under the brakes below.
+2. When an update ends without the picture (no pixel, as in section 5.3, or
+   only a part), and it began after the latest request for everything left,
+   so that it could be that request's answer, the client asks for
+   everything again, under the same brakes, at most 3 times for one picture
+   (section 19, row 32). What was counted stays counted. After the third
+   time it goes on with incremental requests, so that a host that never
+   covers the area can neither stall the client nor be asked for everything
+   without end. The end of an update that began before the request left
+   asks for nothing: the server holds that request.
+3. After a change of size (section 8.2) the count starts again for the new
+   size, and so do the repeats, also when the old picture was still on its
+   way. That request for everything leaves when the update that holds the
+   change ends, and nothing leaves before it.
+
+In ordinary running one request is outstanding by our count, or two, for the
+rest of the connection, after a change of size whose two requests (the one
+of the update's header and the one for everything) the server answered with
+one update. Never more than two.
+[our choice; own observation, 2026-12-16, macOS 27.3 Screen Sharing, and
+2026-12-13, TigerVNC 1.13.1, for why: sections 5.3 and 18.8]
+
+Why: a Mac answers only the latest request it holds, so a second request
+sent before it has begun to answer the request for everything costs the
+picture (section 5.3). And the test container can answer the request for
+everything with the pointer's shape alone, which uses the request up (section
+5.3); rule 2 is for that. The count tells the picture only as far as the
+client can see it: rectangles that overlap add more than they cover, and a
+server that covers the area in pieces over several updates needs one request
+for each. Neither has been seen. A request for a part of the framebuffer,
+which only a test makes, counts that part's area.
+[inferred]
+
+For the change that lists ExtendedDesktopSize: a server answers every
+request for everything with an update that holds that rectangle and no pixel
+(section 11.1). Rule 2 must not answer such an update with another request
+for everything: the server would send the same update back (section 13.2,
+item 4), three times for nothing before the repeats run out. The request
+that follows it is incremental, which the test container answered with the
+whole framebuffer (section 11.1). When the rectangle gives the size the
+framebuffer has already, the count of the picture goes on. When it gives
+another size, the count starts again with the new area, still without a
+request for everything: kept at the old area, it would never be reached after
+the screen had shrunk, and be reached too early after it had grown.
+[inferred from section 11.1; our choice]
 
 Two brakes are added to the rule, each from an observation below. A request
 is held back while two updates are received and not yet on screen, and sent
@@ -4136,39 +4231,56 @@ behind only fills memory. And requests go out at most 120 times a second,
 which matters only for a server that answers every request at once.
 [our choice; section 19, row 32]
 
-It cannot stall: every update triggers a request, so the server always holds
-a request that was made after its latest update began.
-[inferred]
+It cannot stall. Every update header leads to a request: at once, owed to a
+brake, or held back for the picture. One held back for the picture goes out
+at the rectangle that completes the picture or when the update ends, unless
+a request for everything left during the update, and then the server holds
+that one, made after the update began. So after any sequence of events the
+server holds a request made after its latest update began, or a wake-up is
+armed, or an update is still to end.
+[inferred; the flow controller's tests play it against a server that merges
+requests and one that keeps only the latest]
 
 Observed on TigerVNC 1.13.1:
 
 | Observation | Detail |
 |---|---|
 | Requests are merged, not queued. | Five incremental requests sent at once were answered by one update. So "two outstanding" is our count, never the server's; a second request that arrives before the server answers the first buys nothing. |
-| The first request may be answered without pixels. | Section 11.1. The rule above covers it. |
+| The first request may be answered without pixels. | With ExtendedDesktopSize listed, that rectangle alone (section 11.1); with Cursor listed, now and then the pointer's shape alone (section 5.3, seen on 2026-12-13). Rule 2 above covers the second; the paragraph on ExtendedDesktopSize says what the first will need. |
 | An incremental request for an empty area got no answer in 1 second. | The server had nothing to say. |
 | Without Fence in the list the server answers a request as soon as anything has changed. | On loopback with one request per update: 369 updates a second, of which 84% covered less than 1% of the framebuffer and 58 a second were large. The client's request rate decides how finely the server cuts its output. |
 | With Fence in the list | 105 updates a second in the same test, 57 a second large. |
 
 [own observation, 2026-12-12, TigerVNC 1.13.1]
 
+Observed on macOS 27.3 Screen Sharing:
+
+| Observation | Detail |
+|---|---|
+| Requests are not merged: the latest takes the place of the one before. | A request for everything with an incremental request behind it brought only the places that changed, in 5 of 6 logins; alone, it brought the whole screen in 5 of 5 (section 18.8). That the earlier request is dropped is inferred. |
+
+[own observation, 2026-12-16, macOS 27.3 Screen Sharing]
+
 Consequences for the client:
 
 - "Asking at the header" is the part that can pay, by saving one round trip
-  per update; the one measurement of it is weak (section 12.6). "Two
-  outstanding" can pay only on a server that queues requests, and none has
-  been observed.
+  per update; the one measurement of it is weak (section 12.6). A second
+  outstanding request can pay only on a server that queues requests, and
+  none has been observed; on a server that keeps only the latest it can
+  cost the request before it. The client keeps one outstanding in ordinary
+  running.
   [inferred]
 - A server that answers every request at once, even with tiny updates, turns
   our rule into a loop that runs as fast as the link allows. The rate of
   requests needs a ceiling for that case. The specifications leave the
   ceiling to the client.
   [inferred; RFC 6143, section 7.5.3]
-- Non-incremental requests are sent in two cases only: at the start, and
-  as the next request after a plain DesktopSize that changed the size,
-  under the same two brakes and the same count as every other request. A
-  decoding failure ends the connection, so it never leaves stale pixels to
-  ask for again.
+- Non-incremental requests are sent in three cases only: at the start; as
+  the next request after a plain DesktopSize that changed the size; and
+  again, at most 3 times for one picture, when an update that could answer
+  one ends without its picture. Each goes under the same two brakes and the
+  same count as every other request. A decoding failure ends the connection,
+  so it never leaves stale pixels to ask for again.
   [our choice; section 8.2]
 
 ## 14. The clipboard
@@ -4287,7 +4399,7 @@ show us.
 
 ### 15.1 What our own observation has shown
 
-Everything here was seen on one Mac (macOS 27.2.1) over loopback. The client
+The first table was seen on one Mac (macOS 27.2.1) over loopback. The client
 read the greeting, sent one version reply, read what came next, and closed.
 It chose no security type and sent no credential.
 
@@ -4662,7 +4774,9 @@ sections 7 and 8. The rest:
 ## 18. Our own observations
 
 Sections 18.1 to 18.6 are all from scratch clients written from these notes,
-over loopback, on 2026-12-12 unless a row says otherwise. Nothing was
+over loopback, on 2026-12-12 unless a row says otherwise: the runs of
+2026-12-17 in 18.2 were made with our own client, and the cells of 18.5 for
+a Mac come from section 18.8, which says how that was observed. Nothing was
 captured to a file. To turn any of these into a committed test, record it
 again with the relay of this package's capture tool (the script in its
 `scripts` folder), and scrub the recording as the package's rule for
@@ -4734,6 +4848,19 @@ of it, not incremental, in 168 of them with an incremental request right
 behind it. Section 5.3 has what came: one first answer in five held the
 pointer's shape and no pixel. [own observation, 2026-12-13, TigerVNC 1.13.1]
 
+And on 2026-12-17, with our own client and the test of the package's live
+suite that times the whole picture: six runs of 120 new connections to a
+container of the same image at 800 by 600, at the balanced list, each held
+until every pixel of the screen had come, timed from the first surface,
+which the client makes as it sends the request for everything, to the end of
+the update that brought the last missing pixel. Three ran with the rule of
+section 13.3 and, between them, three with the rule before it (an
+incremental request sent with the first, and one at every update header),
+built from the commit before the change; later, more runs of today's rule
+alone, some on a much busier Mac. Section 5.3 has the figures. The Mac was
+busy with other work throughout, so the times are indicative only.
+[own observation, 2026-12-17, TigerVNC 1.13.1]
+
 ### 18.3 TigerVNC 1.13.1 (the test container): Tight and the extensions
 
 Made on 2026-12-12 with a second scratch client, written from the two
@@ -4785,7 +4912,7 @@ DesktopSize or ExtendedDesktopSize caused by a real change of size.
 | The longest valid form of a ZRLE tile, for every tile size and CPIXEL size, and the rectangle limit of section 7.7 against the most its tiles can decompress to, for every rectangle up to 400 by 400 (2026-12-13) | section 7.6: the larger of two figures; the limit is never below it, by at least 525 bytes |
 | Whether a slice of a received piece of bytes keeps the whole piece alive: 2,000 pieces of 256 KiB, one byte of each kept (2026-12-13) | it does: 503 MiB stayed in memory for 2,000 kept bytes. With each piece counted at its whole size and reading stopped at 8 MiB, the same input stayed within 8.25 MiB (section 19, row 24) |
 | The cleaning of section 2.2, on its example and on a zero-width space, an isolate and its end, a byte-order mark and a soft hyphen (`61 e2 80 8b 62 e2 81 a6 63 e2 81 a9 ef bb bf 64 c2 ad 65`), with the Unicode 16.0 categories of Python's own tables (2026-12-16) | "Wrong  drowssap" and "a b c  d e", as our client gives them |
-| The example of section 8.2, 4,001 changes of size in one update, played to our own client from a script, cut four ways (2026-12-16) | one surface of 65 by 64, the left 64 columns of the old picture in it, and one request for everything, at the next update header. Before section 8.2 bounded it, the same update cost 4,001 surfaces, 4,001 sizes for the owner and 4,001 requests in a quarter of a second |
+| The example of section 8.2, 4,001 changes of size in one update, played to our own client from a script, cut four ways (2026-12-16, and again 2026-12-17) | one surface of 65 by 64, the left 64 columns of the old picture in it, and one request for everything: at the next update header on 2026-12-16, and when that update ended on 2026-12-17, after section 13.3 had changed. Before section 8.2 bounded it, the same update cost 4,001 surfaces, 4,001 sizes for the owner and 4,001 requests in a quarter of a second |
 
 A check that does not read this file cannot vouch for it. Whoever changes a
 byte string here runs the third checker again, or one like it, on the file as
@@ -4940,7 +5067,7 @@ kept. [own observation, 2026-12-16, macOS 27.3 Screen Sharing, after a type
 login]
 
 **Two requests at once, and one held back.** The first six runs sent, once
-ServerInit was in, what section 3.11 says: SetPixelFormat, SetEncodings, a
+ServerInit was in, what section 3.11 then said: SetPixelFormat, SetEncodings, a
 request for the whole framebuffer that was not incremental and an incremental
 one, in one piece; and then one more incremental request for each update that
 came. In five of the six no whole picture came within 20 seconds. Those five
@@ -5026,7 +5153,7 @@ What the client itself never exceeds:
 |---|---|---|
 | 30 | ClientCutText | 1 MiB after conversion; a longer text is refused and nothing is sent |
 | 31 | wheel steps per call of `scroll` | 64 on each axis |
-| 32 | update requests, the non-incremental one after a change of size (section 8.2) included | two outstanding by our own count; none while two updates are received and not yet on screen; at most 120 a second |
+| 32 | update requests, the non-incremental ones of sections 8.2 and 13.3 included | two outstanding by our own count; none while two updates are received and not yet on screen; at most 120 a second. After a request for everything, none but such a request until its picture has come (section 13.3); and that request again at most 3 times for one picture, when an update that could answer it ends without it |
 | 33 | time to connect | 15 seconds |
 | 34 | time from the transport being ready to ServerInit | 20 seconds, not counting the time the owner takes to supply a credential nor the login's arithmetic |
 | 35 | an idle connection | no limit of the protocol's: an incremental request may rightly go unanswered for ever (section 5.3). TCP keep-alive is on with three figures set, because the system's own would leave a dead path unnoticed for about ten minutes: the first probe after 30 seconds without traffic, then one every 5 seconds, and the connection fails after 3 unanswered probes, about 45 seconds after the path went silent |
@@ -5061,6 +5188,7 @@ None was taken from another project.
 | 9.8 | Nine compact lengths, and one written longer than it needs to be |
 | 9.14 | Tight: fill F1 to F6, copy C1 to C3, palette P1 to P5, gradient G1 to G5, carried streams Z1 to Z5, refusals X1 to X4 |
 | 12.2 | Three fence exchanges as one server answered them |
+| 13.3 | Hosts that answer the client's requests as they come, and the requests it writes to each: one that keeps only the latest request; one whose first answer is the pointer alone; one that answers with a part first; a change of size in the middle of the picture; a request for a part of the screen |
 | 14.1 | Five clipboard texts as one server treated them |
 | 15.3 | One type 30 exchange, both ends, and one shared secret that begins with a zero byte |
 
