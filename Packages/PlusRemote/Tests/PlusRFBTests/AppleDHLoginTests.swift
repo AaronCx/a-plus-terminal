@@ -248,13 +248,50 @@ final class AppleDHLoginTests: XCTestCase {
             XCTAssertNotNil(try host.open(answer))
         }
 
-        // Sixteen more draws at most: the seventeenth value is sent, in its
-        // padded form, when every one begins with a zero byte.
-        let random = TestRandom(script: [[UInt8]](repeating: try XCTUnwrap(publicLeads), count: 17))
+        // Three more draws at most: the fourth value is sent, in its padded
+        // form, when every one begins with a zero byte.
+        let random = TestRandom(script: [[UInt8]](repeating: try XCTUnwrap(publicLeads), count: 4))
         let answer = try XCTUnwrap(reply(job(try host.parameters), random))
-        XCTAssertEqual(random.asked, [Int](repeating: 16, count: 17) + [128])
+        XCTAssertEqual(random.asked, [16, 16, 16, 16, 128])
         XCTAssertEqual(answer.clientPublic.first, 0)
         XCTAssertNotNil(try host.open(answer))
+    }
+
+    func testAHostCannotMakeALoginCostMoreThanEightPowers() throws {
+        // The host chooses the prime, the generator and its own value, and
+        // can choose them so that nearly every value begins with a zero byte
+        // (rfb.md 15.3, row 7). The powers are counted by the stop flag,
+        // which each asks once for every 4 bits of a private value of 16
+        // bytes: 32 times. An ordinary login does 2 powers; at most 4 draws
+        // make 8.
+        let two = [UInt8](repeating: 0, count: 15) + [2]
+
+        // The prime 2^120 + 1: every value below it but one, the prime less
+        // 1, begins with a zero byte in 16 bytes. A power of 2 is that one
+        // only for a private value 120 more than a multiple of 240, which
+        // this seed does not draw.
+        var low = [UInt8](repeating: 0, count: 16)
+        low[0] = 1
+        low[15] = 1
+        var asked = 0
+        let first = try AppleDHLogin.reply(job(try AppleDHLogin.Parameters(generator: [0, 2], keySize: 16, body: low + two)),
+                                           random: TestRandom(seed: 9).source,
+                                           shouldStop: { asked += 1; return false })
+        XCTAssertEqual(asked, 8 * 32)
+        XCTAssertEqual(first?.clientPublic.first, 0, "the last draw is sent, padded")
+
+        // The prime 2^127 - 1, whose first byte is 0x7f, with 2 as the
+        // generator and as the host's value: every value is a power of two,
+        // and most of them are small. The first byte alone does not show it.
+        let high = [0x7f] + [UInt8](repeating: 0xff, count: 15)
+        let small = (3...6).map { [UInt8](repeating: 0, count: 15) + [UInt8($0)] }
+        let random = TestRandom(script: small)
+        asked = 0
+        let second = try AppleDHLogin.reply(job(try AppleDHLogin.Parameters(generator: [0, 2], keySize: 16, body: high + two)),
+                                            random: random.source, shouldStop: { asked += 1; return false })
+        XCTAssertEqual(asked, 8 * 32)
+        XCTAssertEqual(random.asked, [16, 16, 16, 16, 128])
+        XCTAssertEqual(second?.clientPublic, [UInt8](repeating: 0, count: 15) + [64], "2 to the sixth")
     }
 
     // MARK: What is checked before anything is sent

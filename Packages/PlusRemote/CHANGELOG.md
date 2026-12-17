@@ -24,8 +24,10 @@ can change in any commit, and each change is listed here.
   the random bytes are CommonCrypto's. Wiped after use: the name, the
   password, the private value, the secret, the key and the plain block. The
   private value is drawn again while a value it gives begins with a zero
-  byte, up to 16 times, so that the two open questions of the specification
-  about padding cannot matter. Tested against the worked example of the
+  byte, up to 3 times, so that the two open questions of the specification
+  about padding cannot matter; the limit also bounds what a host can make a
+  login cost, since its values can make nearly every draw begin with zero:
+  8 powers where an ordinary login does 2. Tested against the worked example of the
   notes byte for byte, both ends in the tests, every refusal, through the
   whole client, by fuzzing (the handshake target takes the login; a new
   target, `login-values`, reads its values at their edges), and against a
