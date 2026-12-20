@@ -6,6 +6,7 @@ import SwiftUI
 struct SettingsScreen: View {
     @Environment(ThemeStore.self) private var theme
     @Environment(AppSettings.self) private var settings
+    @Environment(SessionManager.self) private var sessions
     @Environment(TipStore.self) private var tipStore
     @Environment(ProfileStore.self) private var profiles
     @Environment(BackgroundExitDiagnostics.self) private var exitDiagnostics
@@ -80,6 +81,8 @@ struct SettingsScreen: View {
                 } footer: {
                     Text("a+Terminal is agent-agnostic. Auto-detect names whichever CLI agent it sees (Claude Code, Codex, aider, Gemini CLI, Hermes…). Set a default here or per server. Agents: add your own CLI tool with its own icon, or change a built-in agent's icon. Agent icons: sessions and the Live Activity show the detected agent's icon instead of the terminal glyph. Agent names, icons and mascots are trademarks or artwork of their respective owners; a+Terminal is independent and not affiliated with, sponsored by, or endorsed by any of them.")
                 }
+
+                ClaudeUsageActivitySection(hasUsage: sessions.sessions.contains { $0.claudeUsage.sample != nil })
 
                 #if AGENT_NOTIFY
                 NotificationSettingsSection()
@@ -239,6 +242,25 @@ struct SettingsScreen: View {
                 if tipStore.loadState != .loaded {
                     await tipStore.load()
                 }
+            }
+        }
+    }
+}
+
+struct ClaudeUsageActivitySection: View {
+    @Environment(AppSettings.self) private var settings
+    let hasUsage: Bool
+
+    var body: some View {
+        @Bindable var settings = settings
+        // Offer opt-in only after a terminal has supplied usage. Revocation
+        // stays available even after the last sample expires or disconnects.
+        if hasUsage || settings.showClaudeUsageInLiveActivity {
+            Section {
+                Toggle("Usage warnings in Live Activity", isOn: $settings.showClaudeUsageInLiveActivity)
+                    .accessibilityIdentifier("settings.claudeUsageLiveActivity")
+            } footer: {
+                Text("When the first open terminal nears a Claude Code usage limit, the compact Dynamic Island can show a warning icon. Usage details stay in the terminal.")
             }
         }
     }

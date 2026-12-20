@@ -28,13 +28,16 @@ struct APlusTerminalApp: App {
     @State private var vncMonitors: VNCMonitorManager
 
     init() {
-        let theme = ThemeStore()
         let servers = ServerStore()
         let keys = KeyStore()
-        let settings = AppSettings()
         #if DEBUG
+        let theme = ClaudeUsageTestScreen.testTheme ?? ThemeStore()
+        let settings = AppSettings(defaults: ClaudeUsageTestScreen.testDefaults ?? .standard)
         // Before the store loads, so seeded agents read like a normal launch.
         TestSeed.prepareAgentsIfRequested()
+        #else
+        let theme = ThemeStore()
+        let settings = AppSettings()
         #endif
         let profiles = ProfileStore()
         // User icons never leave the device, including icons saved before
@@ -127,7 +130,7 @@ struct APlusTerminalApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootTabView()
+            rootView
             .environment(theme)
             .environment(servers)
             .environment(keys)
@@ -144,9 +147,12 @@ struct APlusTerminalApp: App {
             .environment(pip)
             .environment(vncMonitors)
             .preferredColorScheme(theme.theme.colorScheme)
-            .dynamicTypeSize(theme.appTypeSize)
+            .modifier(AppTypeSize(appSize: theme.appTypeSize))
             .onOpenURL { url in
                 router.handle(url)
+            }
+            .onChange(of: settings.showClaudeUsageInLiveActivity) {
+                sessions.refreshClaudeUsageActivity()
             }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -173,6 +179,32 @@ struct APlusTerminalApp: App {
                 break
             }
         }
+    }
+
+    @ViewBuilder
+    private var rootView: some View {
+        #if DEBUG
+        if ClaudeUsageTestScreen.testDefaults != nil {
+            ClaudeUsageTestScreen()
+        } else {
+            RootTabView()
+        }
+        #else
+        RootTabView()
+        #endif
+    }
+}
+
+/// Read the window's Dynamic Type category before applying the in-app
+/// font preference. Only the usage chip opts into the accessibility sizes.
+private struct AppTypeSize: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var systemSize
+    let appSize: DynamicTypeSize
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.usageAccessibilityTypeSize, systemSize.isAccessibilitySize ? systemSize : nil)
+            .dynamicTypeSize(appSize)
     }
 }
 

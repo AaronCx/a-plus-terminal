@@ -21,6 +21,15 @@ import UIKit
 ///   Activity is an orphan nobody updates.
 @MainActor
 final class SessionActivityController {
+    typealias Update = @MainActor (
+        Activity<SessionActivityAttributes>, ActivityContent<SessionActivityAttributes.ContentState>
+    ) async -> Void
+
+    /// The manager resolves both consent and the connected session at the
+    /// point of use. A controller without a source never shows a warning.
+    var usageWarningForSession: (UUID) -> Date? = { _ in nil }
+    private let submitUpdate: Update
+
     static let graceWindow: TimeInterval = 300
     /// Force-killing the app leaves the Activity orphaned with no way to end
     /// it (iOS gives no on-kill hook). Content older than this renders as
@@ -69,11 +78,35 @@ final class SessionActivityController {
     /// Chaining each mutation behind the previous one guarantees FIFO ordering.
     private var applyTask: Task<Void, Never>?
 
-    private func enqueue(_ op: @escaping () async -> Void) {
+    private func enqueue(_ op: @escaping @MainActor () async -> Void) {
         let previous = applyTask
         applyTask = Task { @MainActor in
             await previous?.value
             await op()
+        }
+    }
+
+    private func enqueueUpdate(
+        _ content: ActivityContent<SessionActivityAttributes.ContentState>,
+        to activity: Activity<SessionActivityAttributes>
+    ) {
+        let submit = submitUpdate
+        enqueue { [weak self] in
+            // Consent may have changed while an earlier ActivityKit update
+            // was in flight. Never add or extend a warning on a queued write.
+            guard let deadline = content.state.usageWarningUntil else {
+                await submit(activity, content)
+                return
+            }
+            var state = content.state
+            state.updateUsageWarning(at: .now) { id in
+                guard let self, self.activity?.id == activity.id,
+                      self.lastPushedState?.usageWarningTarget == id,
+                      let current = self.usageWarningForSession(id) else { return nil }
+                return min(deadline, current)
+            }
+            await submit(activity, ActivityContent(state: state, staleDate: content.staleDate,
+                                                    relevanceScore: content.relevanceScore))
         }
     }
 
@@ -84,12 +117,15 @@ final class SessionActivityController {
     /// elapses for genuine death — force-quit detection is preserved.
     private let heartbeatInterval: TimeInterval
     private var heartbeatTask: Task<Void, Never>?
+    private var nextHeartbeatAt: Date?
     /// Retained so it can be deregistered; otherwise the block-based observer
     /// outlives the controller with no way to remove it.
     private var terminateObserver: NSObjectProtocol?
 
-    init(heartbeatInterval: TimeInterval = 240) {
+    init(heartbeatInterval: TimeInterval = 240,
+         submitUpdate: @escaping Update = { activity, content in await activity.update(content) }) {
         self.heartbeatInterval = heartbeatInterval
+        self.submitUpdate = submitUpdate
         let survivors = Activity<SessionActivityAttributes>.activities
         track(survivors.first)
         for orphan in survivors.dropFirst() {
@@ -188,8 +224,24 @@ final class SessionActivityController {
     }
 
     func update(with summaries: [SessionActivityAttributes.SessionSummary]) {
-        let state = SessionActivityAttributes.ContentState.make(from: summaries)
+        var state = SessionActivityAttributes.ContentState.make(from: summaries)
+        state.updateUsageWarning(at: .now, using: usageWarningForSession)
+        apply(state)
+    }
 
+    func refreshUsageWarning() {
+        guard var state = lastPushedState else { return }
+        state.updateUsageWarning(at: .now, using: usageWarningForSession)
+        // Consent and expiry update an existing Activity. They must not
+        // resurrect one the user dismissed while the terminal stayed open.
+        guard activity != nil else {
+            lastPushedState = state
+            return
+        }
+        apply(state)
+    }
+
+    private func apply(_ state: SessionActivityAttributes.ContentState) {
         // Coalesce no-ops: refreshActivity fires on every session/agent event,
         // many of which produce byte-identical content. Re-pushing the same
         // state wastes ActivityKit's update budget and can throttle later real
@@ -197,14 +249,23 @@ final class SessionActivityController {
         // be (re)started — otherwise a failed first request would never retry.
         let needsStart = state.activeCount > 0 && activity == nil
         if state == lastPushedState && !needsStart { return }
-        lastPushedState = state
 
+        // A steady stream of identical readings slides the warning's expiry.
+        // Carry just the latest extension on the existing heartbeat if the
+        // published warning lasts that long. All other changes push now.
+        if let nextHeartbeatAt, nextHeartbeatAt > .now,
+           var previous = lastPushedState, let published = previous.usageWarningUntil,
+           published > nextHeartbeatAt, let extended = state.usageWarningUntil, extended > published {
+            previous.usageWarningUntil = extended
+            if previous == state { return }
+        }
         let content = makeContent(for: state)
+        lastPushedState = content.state
 
         if state.activeCount > 0 {
             if let activity {
                 pushCount += 1
-                enqueue { await activity.update(content) }
+                enqueueUpdate(content, to: activity)
             } else if ActivityAuthorizationInfo().areActivitiesEnabled {
                 // Sweep anything still on screen (an ended-but-undismissed
                 // zero state, an orphan from a previous launch) so exactly one
@@ -259,6 +320,8 @@ final class SessionActivityController {
     private func makeContent(
         for state: SessionActivityAttributes.ContentState
     ) -> ActivityContent<SessionActivityAttributes.ContentState> {
+        var state = state
+        if !state.showsUsageWarning(isStale: false, at: .now) { state.usageWarningUntil = nil }
         let window = state.allPaused ? Self.pausedStaleWindow : Self.staleWindow
         let staleDate = Date(timeIntervalSinceNow: window)
         lastPushedStaleDate = staleDate
@@ -272,16 +335,13 @@ final class SessionActivityController {
     private func startHeartbeat() {
         heartbeatTask?.cancel()
         let interval = heartbeatInterval
+        nextHeartbeatAt = Date(timeIntervalSinceNow: interval)
         heartbeatTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
-                guard !Task.isCancelled, let self,
-                      let activity = self.activity,
-                      let state = self.lastPushedState, state.activeCount > 0
-                else { return }
-                let content = self.makeContent(for: state)
-                self.pushCount += 1
-                self.enqueue { await activity.update(content) }
+                guard !Task.isCancelled, let self, self.activity != nil else { return }
+                self.nextHeartbeatAt = Date(timeIntervalSinceNow: interval)
+                self.refreshStaleHorizon()
             }
         }
     }
@@ -289,17 +349,20 @@ final class SessionActivityController {
     private func stopHeartbeat() {
         heartbeatTask?.cancel()
         heartbeatTask = nil
+        nextHeartbeatAt = nil
     }
 
-    /// Re-push the current content with a fresh staleDate without changing
-    /// state. Called on foreground after a background freeze (where the
+    /// Publish the latest content, including any deferred warning extension,
+    /// with a fresh staleDate. Also called on foreground after a freeze (where the
     /// heartbeat couldn't fire): `update(with:)` would coalesce away an
     /// unchanged session list and leave the stale horizon where it was.
     func refreshStaleHorizon() {
-        guard let activity, let state = lastPushedState, state.activeCount > 0 else { return }
+        guard let activity, var state = lastPushedState, state.activeCount > 0 else { return }
+        state.updateUsageWarning(at: .now, using: usageWarningForSession)
         let content = makeContent(for: state)
+        lastPushedState = content.state
         pushCount += 1
-        enqueue { await activity.update(content) }
+        enqueueUpdate(content, to: activity)
     }
 
     /// Awaits every queued ActivityKit mutation. Called at the tail of the

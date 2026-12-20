@@ -52,17 +52,28 @@ struct SessionLiveActivity: Widget {
             } compactTrailing: {
                 // An agent waiting for input outranks the session count —
                 // that's the moment the user actually wants to glance for.
-                if context.state.sessions.contains(where: { $0.agentIsWaiting }) {
+                if context.state.hasWaitingAgent {
                     Image(systemName: "exclamationmark.bubble.fill")
                         .foregroundStyle(.orange)
                         .widgetURL(deepLink(for: context.state))
+                } else if let expiry = context.state.usageWarningUntil,
+                          context.state.showsUsageWarning(isStale: context.isStale, at: .now) {
+                    TimelineView(.explicit([Date.now, expiry])) { timeline in
+                        if context.state.showsUsageWarning(isStale: context.isStale, at: max(timeline.date, .now)) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .accessibilityLabel("Usage limit warning")
+                        } else {
+                            sessionCount(context.state.activeCount)
+                        }
+                    }
+                    .widgetURL(deepLink(for: context.state))
                 } else {
-                    Text("\(context.state.activeCount)")
-                        .font(.caption.monospacedDigit().weight(.semibold))
+                    sessionCount(context.state.activeCount)
                         .widgetURL(deepLink(for: context.state))
                 }
             } minimal: {
-                if context.state.sessions.contains(where: { $0.agentIsWaiting }) {
+                if context.state.hasWaitingAgent {
                     Image(systemName: "exclamationmark.bubble.fill")
                         .foregroundStyle(.orange)
                         .widgetURL(deepLink(for: context.state))
@@ -77,6 +88,11 @@ struct SessionLiveActivity: Widget {
 
     private func deepLink(for state: SessionActivityAttributes.ContentState) -> URL? {
         state.primarySessionID.map { URL.sessionDeepLink(id: $0) }
+    }
+
+    private func sessionCount(_ count: Int) -> some View {
+        Text("\(count)")
+            .font(.caption.monospacedDigit().weight(.semibold))
     }
 }
 

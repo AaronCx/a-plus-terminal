@@ -1,0 +1,238 @@
+import UIKit
+import XCTest
+
+final class ClaudeUsageUITests: XCTestCase {
+    private enum Layout: String { case regular, reset, laptop, long, narrow, narrowApp }
+
+    private func launchFixture(_ layout: Layout = .regular) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["APLUSTERMINAL_TEST_CLAUDE_USAGE"] = UUID().uuidString
+        app.launchEnvironment["APLUSTERMINAL_TEST_USAGE_LAYOUT"] = layout.rawValue
+        app.launchEnvironment["APLUSTERMINAL_TEST_DUO_FOLD"] = layout == .laptop ? "laptop" : "flat"
+        let category: UIContentSizeCategory = layout == .narrow ? .accessibilityExtraExtraExtraLarge : .large
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                                "-UIPreferredContentSizeCategoryName", category.rawValue]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Synthetic usage"].waitForExistence(timeout: 5))
+        let expectedSize: String
+        switch layout {
+        case .narrow: expectedSize = "System maximum, chip maximum"
+        case .long, .narrowApp: expectedSize = "System standard, chip app maximum"
+        case .regular, .reset, .laptop: expectedSize = "System standard, chip standard"
+        }
+        XCTAssertEqual(app.staticTexts["Synthetic usage"].value as? String, expectedSize)
+        return app
+    }
+
+    private func setSwitch(_ row: XCUIElement, on: Bool) {
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertEqual(row.value as? String, on ? "0" : "1")
+        // SwiftUI can expose the full row as a switch with the actual
+        // control nested at its trailing edge. The row's center is inert.
+        let control = row.switches.firstMatch
+        let target = control.exists ? control : row
+        XCTAssertTrue(target.isHittable)
+        target.tap()
+        let changed = NSPredicate { element, _ in
+            (element as? XCUIElement)?.value as? String == (on ? "1" : "0")
+        }
+        expectation(for: changed, evaluatedWith: row)
+        waitForExpectations(timeout: 5)
+    }
+
+    func testUsageWarningOptInAndRevocationSurviveRelaunch() {
+        let app = launchFixture()
+        XCTAssertTrue(app.descendants(matching: .any)["terminal.claudeUsage"].firstMatch.waitForExistence(timeout: 5))
+        let toggle = app.switches["settings.claudeUsageLiveActivity"].firstMatch
+        setSwitch(toggle, on: true)
+        app.buttons["Expire sample"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["terminal.claudeUsage"].firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, "1", "Revocation must remain available without a sample")
+        app.terminate()
+        app.launch()
+        setSwitch(toggle, on: false)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, "0")
+        app.buttons["Expire sample"].tap()
+        XCTAssertTrue(toggle.waitForNonExistence(timeout: 5), "No opt-in without a source")
+    }
+
+    func testScheduledLimitResetKeepsOnlyTheRemainingFields() {
+        let app = launchFixture(.reset)
+        let chip = app.descendants(matching: .any)["terminal.claudeUsage"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        let ready = NSPredicate { element, _ in
+            guard let chip = element as? XCUIElement, chip.exists else { return false }
+            return chip.label == "Claude Code near usage limit" &&
+                chip.value as? String == "5-hour 97%, Weekly 32%, Context 58%"
+        }
+        expectation(for: ready, evaluatedWith: chip)
+        waitForExpectations(timeout: 5)
+        XCTAssertEqual(chip.label, "Claude Code near usage limit")
+        XCTAssertEqual(chip.value as? String, "5-hour 97%, Weekly 32%, Context 58%")
+        app.buttons["Schedule limit reset"].tap()
+
+        // No further sample or gesture should be needed to drop the warning.
+        let reset = NSPredicate { element, _ in
+            guard let chip = element as? XCUIElement, chip.exists else { return false }
+            return chip.label == "Claude Code usage" && chip.value as? String == "Weekly 32%, Context 58%"
+        }
+        expectation(for: reset, evaluatedWith: chip)
+        waitForExpectations(timeout: 12)
+    }
+
+    func testLongPortraitReadingScrollsThroughCost() throws {
+        let app = launchFixture(.long)
+        let chip = app.descendants(matching: .any)["terminal.claudeUsage"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(chip.frame.width, 375)
+        let details = try XCTUnwrap(chip.value as? String)
+        XCTAssertTrue(details.hasPrefix("Weekly 98%, 5-hour 32%, Context 57%, "))
+        XCTAssertTrue(details.contains(String(repeating: "W", count: 64)))
+        XCTAssertTrue(details.hasSuffix("$1.25"))
+        try scrollThroughDetails(in: app, chip: chip, details: details)
+        keepCrop(of: chip, named: "Synthetic long reading at trailing edge")
+    }
+
+    func testNarrowWeeklyWarningAtMaximumTextSize() throws {
+        try checkNarrowWarning(.narrow, prefix: "Synthetic narrow")
+    }
+
+    func testNarrowWeeklyWarningAtLargestAppFont() throws {
+        try checkNarrowWarning(.narrowApp, prefix: "Synthetic app maximum")
+    }
+
+    private func checkNarrowWarning(_ layout: Layout, prefix: String) throws {
+        let app = launchFixture(layout)
+        let chip = app.descendants(matching: .any)["terminal.claudeUsage"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(chip.frame.width, 320)
+        XCTAssertEqual(chip.label, "Claude Code usage limit reached")
+        let details = try XCTUnwrap(chip.value as? String)
+        XCTAssertEqual(details, "Weekly 100%, 5-hour 32%, Context 57%, Sample Model, $1.25")
+        keepCrop(of: chip, named: "\(prefix) weekly warning")
+        try scrollThroughDetails(in: app, chip: chip, details: details)
+        keepCrop(of: chip, named: "\(prefix) trailing cost")
+    }
+
+    private func scrollThroughDetails(in app: XCUIApplication, chip: XCUIElement, details: String) throws {
+        let position = app.staticTexts["usage.readingPosition"]
+        XCTAssertTrue(position.waitForExistence(timeout: 5))
+        func remainingWidth() throws -> Int {
+            try XCTUnwrap((position.value as? String).flatMap(Int.init))
+        }
+        var remaining = try remainingWidth()
+        XCTAssertGreaterThan(remaining, 0)
+        // Page through the complete reading. Every drag must reveal
+        // more of the line, even when the system adds very little momentum.
+        let from = chip.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.72))
+        let to = chip.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.72))
+        for _ in 0..<7 where remaining > 0 {
+            let previous = remaining
+            from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0)
+            let advanced = NSPredicate { element, _ in
+                guard let text = (element as? XCUIElement)?.value as? String,
+                      let width = Int(text) else { return false }
+                return width >= 0 && width < previous
+            }
+            expectation(for: advanced, evaluatedWith: position)
+            waitForExpectations(timeout: 5)
+            let next = try remainingWidth()
+            XCTAssertLessThan(next, remaining)
+            remaining = next
+        }
+        XCTAssertEqual(remaining, 0)
+        XCTAssertEqual(position.label, "End of reading")
+        XCTAssertEqual(chip.value as? String, details)
+    }
+
+    private func keepCrop(of chip: XCUIElement, named name: String) {
+        let attachment = XCTAttachment(screenshot: chip.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testUsageDockKeepsAccessibleDetailsAboveCompactDeckAndExpires() throws {
+        let app = launchFixture(.laptop)
+
+        let chip = app.descendants(matching: .any)["terminal.claudeUsage"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        XCTAssertEqual(chip.label, "Claude Code near usage limit")
+        let details = try XCTUnwrap(chip.value as? String)
+        XCTAssertTrue(details.hasPrefix("5-hour 93%, Weekly 41%"))
+        for field in ["5-hour 93%", "Weekly 41%", "Context 57%", "Sample Model", "1.25"] {
+            XCTAssertTrue(details.contains(field), "Missing usage detail \(field)")
+        }
+
+        let deck = app.staticTexts["usage.testDeck"]
+        XCTAssertTrue(deck.waitForExistence(timeout: 5))
+        let prompt = app.staticTexts["usage.testPrompt"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(prompt.frame.maxY, chip.frame.minY)
+        let deckFrame = deck.frame
+        // TestSeed's 40-point band is centered on the window. The 44-point
+        // key bar belongs immediately outside the band on either side.
+        let fold = app.windows.firstMatch.frame.midY
+        XCTAssertEqual(deckFrame.midY, fold + 20 + 22, accuracy: 1)
+        let compactHeight = chip.frame.height
+        XCTAssertGreaterThan(compactHeight, 0)
+        XCTAssertLessThanOrEqual(chip.frame.maxY, fold - 20 + 1)
+        XCTAssertLessThanOrEqual(chip.frame.maxY, deckFrame.minY)
+        XCTAssertEqual(chip.value as? String, details)
+
+        // Exercise the system category through the app root, including the
+        // app's own font-size override, without changing device preferences.
+        app.terminate()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                               "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraLarge.rawValue]
+        app.launch()
+        XCTAssertTrue(deck.waitForExistence(timeout: 5))
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["Synthetic usage"].value as? String,
+                       "System accessibility, chip accessibility")
+        let grew = NSPredicate { element, _ in
+            guard let chip = element as? XCUIElement, chip.exists else { return false }
+            return chip.frame.height > compactHeight
+        }
+        expectation(for: grew, evaluatedWith: chip)
+        waitForExpectations(timeout: 5)
+        XCTAssertEqual(deck.frame, deckFrame)
+        XCTAssertLessThanOrEqual(chip.frame.maxY, fold - 20 + 1)
+        XCTAssertLessThanOrEqual(chip.frame.maxY, deckFrame.minY)
+        XCTAssertEqual(chip.label, "Claude Code near usage limit")
+        XCTAssertEqual(chip.value as? String, details)
+        XCTAssertLessThanOrEqual(prompt.frame.maxY, chip.frame.minY)
+        keepCrop(of: chip, named: "Synthetic compact warning at accessibility size")
+        try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait, .textClipped, .contrast])
+
+        let largeHeight = chip.frame.height
+        app.buttons["Move keys above fold"].tap()
+        XCTAssertTrue(app.buttons["Move keys below fold"].waitForExistence(timeout: 5))
+        XCTAssertEqual(deck.frame.midY, fold - 20 - 22, accuracy: 1)
+        XCTAssertEqual(chip.frame.height, largeHeight, accuracy: 1)
+        XCTAssertLessThanOrEqual(chip.frame.maxY, fold - 20 - 44 + 1)
+        XCTAssertEqual(chip.value as? String, details)
+        app.buttons["Move keys below fold"].tap()
+        XCTAssertTrue(app.buttons["Move keys above fold"].waitForExistence(timeout: 5))
+        XCTAssertEqual(deck.frame, deckFrame)
+
+        let withUsage = prompt.frame
+        app.buttons["Show empty session"].tap()
+        XCTAssertTrue(chip.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(deck.frame, deckFrame)
+        let withoutUsage = prompt.frame
+        XCTAssertGreaterThan(withoutUsage.maxY, withUsage.maxY)
+        XCTAssertLessThanOrEqual(withoutUsage.maxY, fold - 20 + 1)
+        app.buttons["Show sampled session"].tap()
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        XCTAssertEqual(prompt.frame, withUsage)
+        app.buttons["Expire sample"].tap()
+        XCTAssertTrue(chip.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(deck.frame, deckFrame)
+        XCTAssertEqual(prompt.frame, withoutUsage)
+    }
+}
