@@ -62,26 +62,26 @@ final class ClaudeUsageUITests: XCTestCase {
 
     func testScheduledLimitResetKeepsOnlyTheRemainingFields() {
         let app = launchFixture(.reset)
+        // Match the whole reading in one accessibility query. Separate
+        // exists, label and value lookups can outlast a poll on a slow runner.
+        func reading(label: String, value: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == %@ AND label == %@ AND value == %@",
+                "terminal.claudeUsage", label, value)).firstMatch
+        }
+
         let chip = app.descendants(matching: .any)["terminal.claudeUsage"].firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: 5))
-        let ready = NSPredicate { element, _ in
-            guard let chip = element as? XCUIElement, chip.exists else { return false }
-            return chip.label == "Claude Code near usage limit" &&
-                chip.value as? String == "5-hour 97%, Weekly 32%, Context 58%"
-        }
-        expectation(for: ready, evaluatedWith: chip)
-        waitForExpectations(timeout: 5)
-        XCTAssertEqual(chip.label, "Claude Code near usage limit")
-        XCTAssertEqual(chip.value as? String, "5-hour 97%, Weekly 32%, Context 58%")
+        let warning = "Claude Code near usage limit"
+        let fullReading = "5-hour 97%, Weekly 32%, Context 58%"
+        XCTAssertTrue(reading(label: warning, value: fullReading).waitForExistence(timeout: 5))
+        XCTAssertEqual(chip.label, warning)
+        XCTAssertEqual(chip.value as? String, fullReading)
         app.buttons["Schedule limit reset"].tap()
 
         // No further sample or gesture should be needed to drop the warning.
-        let reset = NSPredicate { element, _ in
-            guard let chip = element as? XCUIElement, chip.exists else { return false }
-            return chip.label == "Claude Code usage" && chip.value as? String == "Weekly 32%, Context 58%"
-        }
-        expectation(for: reset, evaluatedWith: chip)
-        waitForExpectations(timeout: 12)
+        let reset = reading(label: "Claude Code usage", value: "Weekly 32%, Context 58%")
+        XCTAssertTrue(reset.waitForExistence(timeout: 12))
     }
 
     func testLongPortraitReadingScrollsThroughCost() throws {
