@@ -32,14 +32,29 @@ final class PCViewerUITests: XCTestCase {
         let request = app.buttons["pc.request"].firstMatch
         XCTAssertFalse(request.isEnabled)
         entry.tap()
-        app.typeText("abc")
+        // The secure UIKeyInput exposes only a count on a button. Tap the
+        // actual keys so typeText doesn't need an editable accessibility node.
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        for letter in ["a", "b", "c"] {
+            let key = keyboard.keys.matching(
+                NSPredicate(format: "label ==[c] %@ OR identifier ==[c] %@", letter, letter)
+            ).firstMatch
+            XCTAssertTrue(key.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            key.tap()
+        }
         let counted = NSPredicate(format: "value == %@", "3 characters entered")
         let entered = XCTNSPredicateExpectation(predicate: counted, object: entry)
         XCTAssertEqual(XCTWaiter.wait(for: [entered], timeout: 5), .completed)
         XCTAssertEqual(entry.label, "Private invitation")
         XCTAssertFalse(item("monitor.keybar").exists)
         XCTAssertFalse(item("monitor.inputLog").exists)
-        app.typeText("\n")
+        let done = keyboard.descendants(matching: .any).matching(
+            NSPredicate(format: "label ==[c] 'Done' OR identifier ==[c] 'Done' OR "
+                + "label ==[c] 'Return' OR identifier ==[c] 'Return'")
+        ).firstMatch
+        XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        done.tap()
         XCTAssertTrue(request.wait(for: \.isHittable, toEqual: true, timeout: 5))
         request.tap()
         XCTAssertTrue(item("pc.invalid").waitForExistence(timeout: 5))
