@@ -78,6 +78,12 @@ Edit [`project.yml`](project.yml) and rerun `make generate` to update the Xcode 
 
 The `aPlusTerminal` beta scheme includes meshyy and the optional PlusRFB backend. `aPlusTerminalAppStore` excludes both. Agent notifications have a separate build setting. Real fold detection requires iOS 27.1 or later, a matching or newer SDK and `DUO_SDK_CONDITION=DUO_SDK` on the Xcode build. See [Duo testing](docs/qa/duo-laptop-mode.md) and [Contributing](CONTRIBUTING.md).
 
+### Checking Settings in both builds
+
+`make test` checks that the beta Settings screen includes the meshyy switch and Diagnostics. `make test-appstore` checks that the App Store candidate omits them. Both tests look for shared landmarks through **Third-Party Notices**.
+
+The [Settings walker](aPlusTerminalAppStoreUITests/SettingsFormWalker.swift) checks that consecutive pages share a row. One missed drag can happen midway down the form, so the walker waits for two consecutive drags with unchanged row labels. A gap or an unconfirmed end after 40 drags fails the test. To check that behavior without launching the app, run [SettingsFormWalkerTests](aPlusTerminalAppStoreUITests/SettingsFormWalkerTests.swift) in Xcode with the `aPlusTerminalAppStore` scheme.
+
 ### Branches and releases
 
 Open feature PRs against [`develop`](https://github.com/AaronCx/a-plus-terminal/tree/develop), the integration branch for test builds. `main` tracks the latest approved App Store source. See the [changelog](CHANGELOG.md) and [release process](RELEASING.md).
