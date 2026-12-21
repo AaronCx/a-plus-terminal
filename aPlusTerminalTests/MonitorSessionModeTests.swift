@@ -61,6 +61,12 @@ final class MonitorSessionModeTests: XCTestCase {
         session.backend(backend, didChangeMode: basic)
         XCTAssertNotEqual(session.modeNotice, first, "the same words again are a new notice")
 
+        // The mode without a notice takes the line away: a host that was
+        // tried again has answered.
+        session.backend(backend, didChangeMode: standard)
+        XCTAssertNil(session.modeNotice)
+        session.backend(backend, didChangeMode: basic)
+
         // Another backend's report is not this connection's.
         session.backend(ModalBackend(), didChangeMode: RemoteSessionMode(name: "VNC", isEncrypted: false, notice: "x"))
         XCTAssertEqual(session.mode, basic)

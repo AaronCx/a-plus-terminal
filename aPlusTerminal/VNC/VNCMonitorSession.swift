@@ -1002,6 +1002,10 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
         if let notice = mode.notice {
             modeNoticeSerial += 1
             modeNotice = VNCModeNotice(text: notice, serial: modeNoticeSerial)
+        } else {
+            // What the last one said is over: a host that was tried again
+            // because it closed too early has answered.
+            modeNotice = nil
         }
         #if MESHYY
         frameTelemetry.recordMode(mode.name + (mode.isEncrypted ? ", encrypted" : ", not encrypted"))
