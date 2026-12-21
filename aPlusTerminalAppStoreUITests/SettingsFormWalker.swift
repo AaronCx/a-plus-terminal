@@ -26,23 +26,49 @@ struct SettingsFormWalker {
     func walk(maxDrags: Int = 40) throws -> [Page] {
         let form = app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : app.tables.firstMatch
         XCTAssertTrue(form.waitForExistence(timeout: 5), "Settings form present")
-        var pages: [Page] = [try page(of: form)]
-        for _ in 0..<maxDrags {
+        return try Self.collectPages(from: page(of: form), maxDrags: maxDrags) {
             // Near the leading edge (labels, not toggles), 40% of the form's
             // height — well under the visible area between the bars.
             let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.75))
             let end = form.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.35))
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
-            let next = try page(of: form)
-            let previous = pages.last!
-            // Unchanged after a drag = the bottom of the form.
-            if next.rows == previous.rows { return pages }
-            XCTAssertFalse(next.rows.isDisjoint(with: previous.rows),
-                           "Settings scrolled past rows unseen: no row shared between \(previous.rows.sorted()) and \(next.rows.sorted())")
-            pages.append(next)
+            return try page(of: form)
         }
-        XCTFail("Settings never stopped scrolling after \(maxDrags) drags")
-        return pages
+    }
+
+    enum WalkError: Error, Equatable, CustomStringConvertible {
+        case gap(previous: Set<String>, next: Set<String>)
+        case unconfirmedBottom(maxDrags: Int)
+
+        var description: String {
+            switch self {
+            case let .gap(previous, next):
+                return "Settings scrolled past rows unseen. No row shared between \(previous.sorted()) and \(next.sorted())"
+            case let .unconfirmedBottom(maxDrags):
+                return "Settings did not confirm the bottom after \(maxDrags) drags"
+            }
+        }
+    }
+
+    static func collectPages(from first: Page, maxDrags: Int, drag: () throws -> Page) throws -> [Page] {
+        var pages = [first]
+        var previousRows = first.rows
+        var wasStationary = false
+        for _ in 0..<maxDrags {
+            let next = try drag()
+            guard !next.rows.isDisjoint(with: previousRows) else {
+                throw WalkError.gap(previous: previousRows, next: next.rows)
+            }
+            // A drag can miss mid-form. Confirm with a second consecutive
+            // stationary drag, counting both against the same budget. Keep
+            // every snapshot because values can change under the same labels.
+            pages.append(next)
+            let stationary = next.rows == previousRows
+            if stationary && wasStationary { return pages }
+            wasStationary = stationary
+            previousRows = next.rows
+        }
+        throw WalkError.unconfirmedBottom(maxDrags: maxDrags)
     }
 
     /// One accessibility snapshot of the whole app — every element of every
