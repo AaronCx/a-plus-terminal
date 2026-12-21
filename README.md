@@ -1,16 +1,14 @@
 # a+Terminal
 
-**The only agent control surface that works with any agent, on your own machine, over your own network, with no account and no relay.**
-
-An agent asks for permission; your phone tells you; one tap answers it — and none of it touches a server that isn't yours. a+Terminal is a privacy-first iOS SSH terminal, **agent- and multiplexer-agnostic**: any CLI AI coding agent (Claude Code, Codex, aider, Gemini CLI, Hermes, …), any multiplexer (tmux, zellij, screen), over plug-and-play profiles you can extend yourself. The zero-data-collection claim is CI-enforced: a build fails if a network symbol appears outside the audited SSH/meshyy/VNC layers (the VNC layer includes our own client, PlusRFB, in `Packages/PlusRemote`).
+**An SSH terminal and agent control surface for iPhone.** See which sessions need your attention, tap to return to one and answer in the terminal. Connect directly to your own machines without an a+Terminal account or relay.
 
 [![Download on the App Store](https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg)](https://apps.apple.com/app/id6779393452)
 
-[![CI](https://github.com/AaronCx/a-plus-terminal/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AaronCx/a-plus-terminal/actions/workflows/ci.yml)
+[![CI on develop](https://github.com/AaronCx/a-plus-terminal/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/AaronCx/a-plus-terminal/actions/workflows/ci.yml)
 
-Free, tip-supported. No features are paywalled, ever.
+Free and tip-supported. All features are available without a purchase.
 
-> Not affiliated with Anthropic, OpenAI, Google, or Nous Research; product names are trademarks of their respective owners.
+> a+Terminal is independent of Anthropic, OpenAI, Google and Nous Research. Product names are trademarks of their respective owners.
 
 ## Screenshots
 
@@ -20,57 +18,70 @@ Free, tip-supported. No features are paywalled, ever.
   <img src=".github/assets/screenshot-privacy.png" width="30%" alt="The in-app privacy policy — nothing tracked, nothing collected" />
 </p>
 
-## Features
+## Get started
 
-- Two tabs: **Terminal** (sessions + servers) and **Settings**.
-- First-class multiplexer scrolling: pan gestures become SGR mouse-wheel events, so your tmux/agent output scrolls like it does on the desktop.
-- Attach an image or file from your phone over the existing SSH connection.
-- On-device voice dictation straight into the terminal (never sent to a server).
-- Live Activities + Dynamic Island session awareness with tap-to-reattach.
-- **Monitor (VNC, beta):** a window onto your computer's screen sharing (macOS ARD auth) — pinch-zoom and pan. Pop the screen out into a floating Picture-in-Picture window to keep an eye on it while you use other apps. View-only by default; opt-in **Control mode** adds a live keyboard with a key bar for ⌘ ⌥ ⌃, shortcuts and secure typing, which can unlock a locked Mac, and a trackpad or touch pointer: tap to click, two fingers to right-click and scroll. When you have the same machine saved as an SSH server, a+Terminal streams its real mouse pointer position over SSH so the cursor tracks your physical mouse (macOS screen sharing doesn't report it) — automatically, no setup.
-- **Localhost preview:** when a dev server on the machine you're SSH'd into prints `http://localhost:5173`, tap it. a+Terminal forwards that port over the SSH connection you already have and renders the page in the app — hot reload and WebSockets included, because it's a raw byte tunnel rather than a rewriting proxy. Nothing touches a third party and no account is involved; the tunnel's listener is bound to the phone's loopback only, so nothing else on your Wi-Fi can reach it. It's a preview, not a browser: it will only ever load loopback addresses, and it lives only while the app is in the foreground — or, if you pop it out into the floating window, for as long as that window is up. Optional console pane mirrors the page's `console.log` for the times you'd reach for devtools and there aren't any; off by default, since it's the only part that injects anything into your page.
-- Reconnect where you left off: background drops offer reattach, with a live session picker when several multiplexer sessions are running.
+You need an iPhone running iOS 26 or later and a computer you can reach over SSH.
 
-## Privacy
+1. In **Terminal**, tap **+ → Add Server**. Fill in **Name**, **Host (IP or hostname)**, **Port** and **Username**.
+2. Choose **Password** and enter it, or choose **SSH Key** and select or import a key whose public key the server accepts. Tap **Save**. Key import supports unencrypted OpenSSH Ed25519 and ECDSA keys.
+3. Tap the saved server to connect. The app pins the host key on first use. If the key changes, verify the new fingerprint before trusting it.
+4. Run your usual shell or an agent such as Claude Code, Codex, aider, Gemini CLI or Hermes. Add other tools under **Settings → Agents**.
+5. To keep work running between connections, use tmux, zellij or screen on the remote computer. Reattach to a running session when you reconnect. For swipe scrolling in tmux, enable mouse reporting as described in the [tmux guide](https://aaroncx.github.io/a-plus-terminal/tmux-setup.html).
 
-**Zero data collection.** No analytics, no crash SDKs, no accounts, no third-party network calls. The only network traffic is your own SSH (and optional VNC monitor) connections to machines you configure.
+## App Store release
 
-Full policy: [privacy policy](https://aaroncx.github.io/a-plus-terminal/privacy/).
+[Version 1.0.4 (build 78)](https://github.com/AaronCx/a-plus-terminal/releases/tag/v1.0.4) includes the following features.
 
-## Requirements
+- **Agent status.** The session list, Live Activity and Dynamic Island show detected agents. Tap a session to return to it. The compact Island opens the first session. The Home Screen widget also offers shortcuts to saved servers.
+- **Files and dictation.** Use **Attach image or file** to send a photo or file over the existing SSH connection. **Dictate** transcribes speech on the iPhone when on-device recognition is available. Text you insert goes to the remote terminal.
+- **Localhost preview.** Tap a link such as `http://localhost:5173` printed by a development server on the SSH host. Preview forwards the port over SSH and restricts navigation to the forwarded loopback address. If the local port is busy, hot reload may require a manual refresh. **Settings → Preview → Capture console output** is off by default.
+- **Monitor (VNC, beta).** Enable screen sharing on the computer, then choose **Terminal → + → Add Monitor (VNC)**. Save a name, host, port and the authentication details for that computer. Tap the saved monitor to open it view-only. Turn on **Control** to send input. Use a trusted network, VPN or SSH tunnel for VNC.
+- **Picture in Picture.** On supported devices, enable **Settings → Pop-Out → Pop-Out Sessions (beta)** to keep a Monitor or Preview visible over another app. A quick app switch can keep the tunnel open. If the SSH session is suspended, reconnect and reopen Preview.
 
-- iOS 26.0 or later, iPhone only.
-- A machine you can reach over SSH (password or key auth; ed25519 and ECDSA keys supported).
-- For Monitor mode: a machine with screen sharing / VNC enabled (macOS Screen Sharing works out of the box; reach it over Tailscale or an SSH tunnel).
-- For Preview: a dev server running on the machine you're already SSH'd into — no extra setup, no agent to install. The forwarded port is bound to the phone's loopback only, so no other device on your network can reach it.
+## On `develop`
 
-## Support
+The 1.0.5 development line adds a live Monitor keyboard, trackpad and touch modes, and a floating controls menu. Builds with iPhone Duo laptop mode can put the keyboard below the fold.
 
-- Questions or bug reports: [GitHub Issues](https://github.com/AaronCx/a-plus-terminal/issues) — this is the support channel for the App Store listing.
-- Guides: [tmux setup](https://aaroncx.github.io/a-plus-terminal/tmux-setup.html) and the [project site](https://aaroncx.github.io/a-plus-terminal/).
+With agent notifications enabled, a terminal bell or a supported notification sequence can trigger a local alert while the app is running. Tap the alert to open the session. The 1.0.4 release shows agent status without posting these alerts.
+
+### Claude Code usage for Build 81
+
+**The app-side display is ready to try with synthetic data.** There is no live status-line input yet. Running Claude Code over SSH alone leaves the chip hidden. No account connection, shell setup or change to Claude Code settings is required for the tests.
+
+- **In the terminal**, a fresh reading adds a chip above the keyboard. It can show five-hour and weekly usage, context used, model and cost in USD. At 90% of either usage limit it warns you, and at 100% it marks the limit reached. Context use alone never triggers a warning. Swipe horizontally through a long reading. The chip exposes the warning and values together as one accessibility element for VoiceOver.
+- **Each connection has its own reading.** A new sample replaces the previous one. The app keeps readings in memory only and treats them as fresh for up to five minutes after receipt. A limit disappears sooner if its reset time arrives first. Disconnecting clears the reading. Missing or invalid fields stay hidden.
+- **Live Activity warnings are off by default.** When a session has a reading, **Settings → Usage warnings in Live Activity** offers an opt-in. Once enabled, the switch stays available so you can turn it off even after the reading expires.
+- **The warning deadline is the only usage field shared with the Live Activity.** The compact Dynamic Island can show a warning triangle for the first open session while it is connected. A waiting agent in the displayed sessions takes priority. Model, cost and percentages stay in the terminal. The Home Screen widget receives no usage data.
+
+To try it, generate the project as described below. In Xcode, select the `aPlusTerminal` scheme and an iPhone simulator. Run [`ClaudeUsageUITests`](aPlusTerminalUITests/ClaudeUsageUITests.swift) from the Test navigator. The offline test screen shows the chip and the same switch used in Settings. The tests cover resets, larger text and compact layout without creating a real terminal or Live Activity. [Live Activity tests](aPlusTerminalTests/LiveActivityTests.swift) exercise warning delivery separately.
+
+The next step is to connect a session-specific status-line source. VoiceOver speech, physical fold behavior and compact Island expiry while the app is suspended still need device checks.
+
+## Privacy and support
+
+**Zero data collection.** No analytics, tracking or crash-reporting SDKs. The app connects to machines you configure. Local network features include reachability checks, server discovery and Wake-on-LAN. Apple handles optional tips. CI checks the [network access rules](scripts/check-network-surface.sh) and the [App Store binary](scripts/check-no-meshyy.sh).
+
+[Privacy policy](https://aaroncx.github.io/a-plus-terminal/privacy/) · [Project site](https://aaroncx.github.io/a-plus-terminal/) · [Questions and bug reports](https://github.com/AaronCx/a-plus-terminal/issues)
 
 ## Development
 
-Requires Xcode 26+ (iOS 26 SDK), [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+Use Xcode 26 or later with an iOS 26 or newer iPhone simulator runtime and [XcodeGen](https://github.com/yonaskolb/XcodeGen). With Homebrew, run `brew install xcodegen`.
 
 ```sh
-make generate   # regenerate aPlusTerminal.xcodeproj from project.yml
-make build      # build for the iOS simulator
-make test       # run unit tests
+make generate
+make build
+make test
+make build-appstore test-appstore check-appstore
 ```
 
-The `.xcodeproj` is generated and gitignored — edit `project.yml` instead.
+Edit [`project.yml`](project.yml) and rerun `make generate` to update the Xcode project. The Makefile chooses the first available iPhone simulator unless you set `SIM_NAME`. `make test` runs package checks and tests plus app unit and UI tests. The last command builds the App Store target, runs its UI tests and checks the binary for beta-only code.
+
+The `aPlusTerminal` beta scheme includes meshyy and the optional PlusRFB backend. `aPlusTerminalAppStore` excludes both. Agent notifications have a separate build setting. Real fold detection requires iOS 27.1 or later, a matching or newer SDK and `DUO_SDK_CONDITION=DUO_SDK` on the Xcode build. See [Duo testing](docs/qa/duo-laptop-mode.md) and [Contributing](CONTRIBUTING.md).
 
 ### Branches and releases
 
-- **`main`** tracks the source of the latest App Store–approved release.
-  Nothing lands here until Apple has approved the build that carries it.
-- **[`develop`](https://github.com/AaronCx/a-plus-terminal/tree/develop)** is
-  where active development happens; TestFlight builds ship from it.
-- Every tag and [GitHub release](https://github.com/AaronCx/a-plus-terminal/releases)
-  corresponds one-to-one with an approved App Store version — see
-  [RELEASING.md](RELEASING.md).
+Open feature PRs against [`develop`](https://github.com/AaronCx/a-plus-terminal/tree/develop), the integration branch for test builds. `main` tracks the latest approved App Store source. See the [changelog](CHANGELOG.md) and [release process](RELEASING.md).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE)

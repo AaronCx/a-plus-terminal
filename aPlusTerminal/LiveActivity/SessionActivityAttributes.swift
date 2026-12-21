@@ -58,6 +58,35 @@ struct SessionActivityAttributes: ActivityAttributes {
         /// from older builds decode.
         var pausedCount: Int? = nil
 
+        /// The app can opt in to a generic warning. Its expiry is the only
+        /// usage value shared with ActivityKit.
+        var usageWarningUntil: Date? = nil
+
+        var hasWaitingAgent: Bool { sessions.contains(where: \.agentIsWaiting) }
+
+        /// The compact Island opens the first session. Its trailing slot
+        /// belongs to a waiting agent before it can show a usage warning.
+        var usageWarningTarget: UUID? {
+            guard activeCount > 0, let primary = sessions.first, primary.isConnected,
+                  !hasWaitingAgent else { return nil }
+            return primary.id
+        }
+
+        func showsUsageWarning(isStale: Bool, at date: Date) -> Bool {
+            guard !isStale, let usageWarningUntil, usageWarningTarget != nil else { return false }
+            let remaining = usageWarningUntil.timeIntervalSince(date)
+            return remaining > 0 && remaining <= 5 * 60
+        }
+
+        mutating func updateUsageWarning(at date: Date, using warningForSession: (UUID) -> Date?) {
+            guard let target = usageWarningTarget else {
+                usageWarningUntil = nil
+                return
+            }
+            usageWarningUntil = warningForSession(target)
+            if !showsUsageWarning(isStale: false, at: date) { usageWarningUntil = nil }
+        }
+
         /// Open order (oldest first), top 3, with the totals preserved in
         /// `activeCount` and `pausedCount`. `startedAt` is set once at session
         /// init and never on reconnect, so this order cannot shuffle while
@@ -98,6 +127,16 @@ struct SessionActivityAttributes: ActivityAttributes {
     /// input", since the stream that produced that reading is gone.
     static func resolvedAgentStatus(sessionState: String, monitorStatus: String?) -> String? {
         sessionState == "connected" ? monitorStatus : nil
+    }
+}
+
+extension SessionActivityAttributes.ContentState {
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        sessions = try values.decode([SessionActivityAttributes.SessionSummary].self, forKey: .sessions)
+        activeCount = try values.decode(Int.self, forKey: .activeCount)
+        pausedCount = try values.decodeIfPresent(Int.self, forKey: .pausedCount)
+        usageWarningUntil = try? values.decode(Date.self, forKey: .usageWarningUntil)
     }
 }
 

@@ -45,6 +45,7 @@ final class TerminalSession: Identifiable, Hashable {
     private(set) var state: SessionState = .connecting {
         didSet {
             guard oldValue != state else { return }
+            claudeUsage.setConnected(state == .connected)
             onStateChange?()
             // Keepalive runs only while genuinely connected.
             if state == .connected { startKeepalive() } else { stopKeepalive() }
@@ -69,6 +70,7 @@ final class TerminalSession: Identifiable, Hashable {
 
     let bridge = TerminalBridge()
     let terminalView = TerminalEmulatorView(frame: .zero)
+    let claudeUsage = ClaudeUsageSession()
     /// Agent working/waiting heuristic for the Live Activity (§4.5). Built from
     /// the resolved agent candidates — never names an agent in code.
     let agentMonitor: AgentActivityMonitor
@@ -2056,6 +2058,23 @@ private final class SessionIO: TerminalViewDelegate {
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 }
 
+/// A lookup into the manager's current sessions, never a second registry.
+/// The app supplies both IDs. The status line cannot choose its destination.
+@MainActor
+struct ClaudeUsageRouter {
+    let settings: AppSettings
+    let connectedSession: (UUID) -> ClaudeUsageSession?
+
+    func receive(_ data: Data, sessionID: UUID, connectionID: UUID) -> Bool {
+        connectedSession(sessionID)?.receive(data, connectionID: connectionID) ?? false
+    }
+
+    func warningUntil(for id: UUID) -> Date? {
+        guard settings.showClaudeUsageInLiveActivity else { return nil }
+        return connectedSession(id)?.sample?.activityWarningUntil(at: .now, isEnabled: true)
+    }
+}
+
 /// Registry of live sessions plus the app-lifecycle choreography: background
 /// grace window, clean suspend, foreground reconnect (§4.1).
 @MainActor
@@ -2078,6 +2097,12 @@ final class SessionManager {
     private let settings: AppSettings
     private let profiles: ProfileStore
     private let activityController = SessionActivityController()
+    private var usageRouter: ClaudeUsageRouter {
+        ClaudeUsageRouter(settings: settings) { [weak self] id in
+            guard let session = self?.session(for: id), session.state == .connected else { return nil }
+            return session.claudeUsage
+        }
+    }
     private let diagnostics: BackgroundExitDiagnostics
     #if MESHYY
     /// On-device swipe trace, shared by every session (nil = not traced).
@@ -2176,6 +2201,7 @@ final class SessionManager {
         self.settings = settings
         self.profiles = profiles
         self.diagnostics = diagnostics ?? BackgroundExitDiagnostics()
+        activityController.usageWarningForSession = usageRouter.warningUntil(for:)
         // A surviving Live Activity from a previous launch must reflect this
         // process's truth (no sessions yet) instead of stale ones (§4.5).
         // The controller adopts one survivor in its init; this zero push then
@@ -2248,6 +2274,11 @@ final class SessionManager {
             // session's PiP slot rather than letting PiP claim this closure.
             session?.pipInvalidate?()
         }
+        session.claudeUsage.onChange = { [weak self, weak session] in
+            guard let self, let session, session.state == .connected,
+                  self.session(for: session.id) != nil else { return }
+            self.refreshClaudeUsageActivity()
+        }
         session.agentMonitor.onChange = { [weak self, weak session] in
             session?.agentPresentationDidChange()
             self?.refreshActivity()
@@ -2262,6 +2293,7 @@ final class SessionManager {
         session.onShellExit = { [weak self, weak session] in
             guard let self, let session else { return }
             self.sessions.removeAll { $0.id == session.id }
+            session.claudeUsage.setConnected(false)
             self.refreshActivity()
             self.pipSessionClosed?(session)
             // Tear the session down like the X button does. Dropping it from
@@ -2284,6 +2316,7 @@ final class SessionManager {
 
     func close(_ session: TerminalSession) {
         sessions.removeAll { $0.id == session.id }
+        session.claudeUsage.setConnected(false)
         Task { await session.close() }
         alertCenter.sessionClosed(session.id)
         refreshActivity()
@@ -2294,6 +2327,7 @@ final class SessionManager {
         let closing = sessions
         sessions.removeAll()
         for session in closing {
+            session.claudeUsage.setConnected(false)
             Task { await session.close() }
             pipSessionClosed?(session)
         }
@@ -2350,6 +2384,20 @@ final class SessionManager {
 
     func session(for id: UUID) -> TerminalSession? {
         sessions.first { $0.id == id }
+    }
+
+    /// The caller supplies the app's session and connection IDs. The
+    /// snapshot cannot choose a terminal, and an old connection cannot
+    /// replace the sample after reconnect.
+    @discardableResult
+    func receiveClaudeUsage(_ data: Data, sessionID: UUID, connectionID: UUID) -> Bool {
+        usageRouter.receive(data, sessionID: sessionID, connectionID: connectionID)
+    }
+
+    func refreshClaudeUsageActivity() {
+        // Usage is Activity-only. Keep it out of the file-backed widget
+        // snapshots and avoid touching those snapshots on consent or expiry.
+        activityController.refreshUsageWarning()
     }
 
     /// Hold sockets open for *nearly* the entire background allowance iOS
@@ -2470,6 +2518,7 @@ final class SessionManager {
         // the refresh below then takes the needsStart path and re-requests
         // the card for the still-open sessions.
         activityController.reconcileExternalEnd()
+        for session in sessions { session.claudeUsage.expire() }
         // Push the Activity's stale horizon out — content only goes stale
         // when the process is killed or frozen long enough to stop updating.
         // refreshActivity() coalesces when the session list is unchanged (the

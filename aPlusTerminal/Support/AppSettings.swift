@@ -13,6 +13,10 @@ final class AppSettings {
         didSet { defaults.set(agentMascotIcons, forKey: Keys.agentMascotIcons) }
     }
 
+    var showClaudeUsageInLiveActivity: Bool {
+        didSet { defaults.set(showClaudeUsageInLiveActivity, forKey: Keys.showClaudeUsageInLiveActivity) }
+    }
+
     var autoReattachMultiplexer: Bool {
         didSet { defaults.set(autoReattachMultiplexer, forKey: Keys.autoReattachMultiplexer) }
     }
@@ -168,6 +172,12 @@ final class AppSettings {
         self.defaults = defaults
         // Migration: honor the old keys if the new ones were never written.
         self.agentMascotIcons = defaults.object(forKey: Keys.agentMascotIcons) as? Bool ?? true
+        // Only a stored Boolean can grant consent. bool(forKey:) also
+        // accepts strings and nonzero numbers, including an integer 1.
+        let usageConsent = defaults.object(forKey: Keys.showClaudeUsageInLiveActivity) as? NSNumber
+        self.showClaudeUsageInLiveActivity = usageConsent.map {
+            CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue
+        } ?? false
         self.autoReattachMultiplexer = defaults.object(forKey: Keys.autoReattachMultiplexer) as? Bool
             ?? defaults.object(forKey: Keys.legacyAutoReattachTmux) as? Bool
             ?? true
@@ -216,6 +226,7 @@ final class AppSettings {
     private enum Keys {
         static let autoReattachMultiplexer = "autoReattachMultiplexer"
         static let agentMascotIcons = "agentMascotIcons"
+        static let showClaudeUsageInLiveActivity = "showClaudeUsageInLiveActivity"
         static let scrollWheelBridge = "scrollWheelBridge"
         static let multiplexerHintShown = "multiplexerHintShown"
         static let autoSendDictation = "autoSendDictation"

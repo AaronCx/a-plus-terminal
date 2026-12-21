@@ -45,6 +45,22 @@ final class SessionActivityContentStateTests: XCTestCase {
         XCTAssertNil(state.primarySessionID)
     }
 
+    func testUsageWarningNeverChangesTheHomeWidgetSnapshot() throws {
+        let now = Date()
+        let session = summary(name: "Sample", startedAt: now)
+        var state = SessionActivityAttributes.ContentState.make(from: [session])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        func snapshot() throws -> Data {
+            try encoder.encode(SessionSnapshotStore.Snapshot(sessions: state.sessions, updatedAt: now))
+        }
+        let baseline = try snapshot()
+        state.updateUsageWarning(at: now) { _ in now.addingTimeInterval(60) }
+        XCTAssertNotNil(state.usageWarningUntil)
+        XCTAssertEqual(try snapshot(), baseline)
+        XCTAssertFalse(String(decoding: try snapshot(), as: UTF8.self).contains("usageWarningUntil"))
+    }
+
     func testConnectedFlag() {
         XCTAssertTrue(summary(name: "a", startedAt: .now, state: "connected").isConnected)
         XCTAssertFalse(summary(name: "a", startedAt: .now, state: "suspended").isConnected)
@@ -596,6 +612,213 @@ final class SessionActivityRuntimeTests: XCTestCase {
         XCTAssertNotEqual(revived.id, original.id, "recovery must request a new Activity")
         XCTAssertEqual(controller.trackedActivityID, revived.id)
 
+        await controller.endNow()
+    }
+
+    func testUsageWarningClearsWithoutEndingOrRecreatingTheActivity() async throws {
+        try XCTSkipUnless(ActivityAuthorizationInfo().areActivitiesEnabled, "Live Activities are disabled")
+        let controller = SessionActivityController()
+        await controller.endNow()
+        let session = summary(id: UUID(), state: "connected", monitor: nil)
+        let deadline = Date.now.addingTimeInterval(240)
+        var warning: Date? = deadline
+        controller.usageWarningForSession = { $0 == session.id ? warning : nil }
+        controller.update(with: [session])
+        _ = await waitForLiveState { $0.primarySessionID == session.id && $0.usageWarningUntil == deadline }
+        let original = try XCTUnwrap(Activity<SessionActivityAttributes>.activities.first)
+        XCTAssertEqual(original.content.state.usageWarningUntil, deadline)
+
+        warning = nil
+        controller.refreshUsageWarning()
+        let cleared = await waitForLiveState { $0.usageWarningUntil == nil }
+        XCTAssertNil(cleared?.usageWarningUntil)
+        XCTAssertEqual(cleared?.primarySessionID, session.id)
+        XCTAssertEqual(controller.trackedActivityID, original.id)
+
+        warning = deadline
+        controller.refreshUsageWarning()
+        await controller.flushActivityUpdates()
+        await controller.endNow()
+        let pushes = controller.pushCount
+        warning = nil
+        controller.refreshUsageWarning()
+        XCTAssertNil(controller.trackedActivityID)
+        XCTAssertNil(controller.lastPushedState?.usageWarningUntil)
+        XCTAssertEqual(controller.pushCount, pushes)
+        await controller.endNow()
+    }
+
+    func testUsageExtensionsRideTheHeartbeatButReductionsAndRevocationPushImmediately() async throws {
+        try XCTSkipUnless(ActivityAuthorizationInfo().areActivitiesEnabled, "Live Activities are disabled")
+        let controller = SessionActivityController(heartbeatInterval: 0.5)
+        await controller.endNow()
+        let session = summary(id: UUID(), state: "connected", monitor: nil)
+        let first = Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded() + 180)
+        var warning: Date? = first
+        controller.usageWarningForSession = { $0 == session.id ? warning : nil }
+        controller.update(with: [session])
+        let started = controller.pushCount
+        XCTAssertGreaterThan(started, 0)
+
+        // A fresh reading every second can extend the same visible warning.
+        // Both the usage callback and an ordinary session refresh see it.
+        for offset in 1...30 {
+            warning = first.addingTimeInterval(Double(offset))
+            controller.refreshUsageWarning()
+            controller.update(with: [session])
+        }
+        XCTAssertEqual(controller.pushCount, started)
+        XCTAssertEqual(controller.lastPushedState?.usageWarningUntil, first)
+        let latest = first.addingTimeInterval(30)
+        let delivered = await waitForLiveState { $0.primarySessionID == session.id && $0.usageWarningUntil == latest }
+        XCTAssertEqual(delivered?.usageWarningUntil, latest)
+
+        let beforeReduction = controller.pushCount
+        warning = latest.addingTimeInterval(5)
+        controller.refreshUsageWarning()
+        warning = first
+        controller.refreshUsageWarning()
+        XCTAssertEqual(controller.pushCount, beforeReduction + 1)
+        XCTAssertEqual(controller.lastPushedState?.usageWarningUntil, first)
+        warning = latest
+        controller.refreshUsageWarning()
+        warning = nil
+        controller.refreshUsageWarning()
+        XCTAssertEqual(controller.pushCount, beforeReduction + 2)
+        controller.refreshStaleHorizon()
+        await controller.flushActivityUpdates()
+        XCTAssertNil(controller.lastPushedState?.usageWarningUntil)
+        let cleared = await waitForLiveState { $0.primarySessionID == session.id && $0.usageWarningUntil == nil }
+        XCTAssertEqual(cleared?.primarySessionID, session.id)
+        XCTAssertNil(cleared?.usageWarningUntil)
+        await controller.endNow()
+    }
+
+    func testUsageCannotDeferPastResetOrFollowAnotherPrimarySession() async throws {
+        try XCTSkipUnless(ActivityAuthorizationInfo().areActivitiesEnabled, "Live Activities are disabled")
+        let controller = SessionActivityController()
+        await controller.endNow()
+        let first = summary(id: UUID(), state: "connected", monitor: nil)
+        let second = summary(id: UUID(), state: "connected", monitor: nil)
+        let now = Date.now
+        var warning = now.addingTimeInterval(60)
+        controller.usageWarningForSession = { $0 == first.id ? warning : nil }
+        controller.update(with: [first])
+        let started = controller.pushCount
+        XCTAssertGreaterThan(started, 0)
+        let later = now.addingTimeInterval(270)
+        warning = later
+        controller.refreshUsageWarning()
+        XCTAssertEqual(controller.pushCount, started + 1, "the old warning ends before the next heartbeat")
+        XCTAssertEqual(controller.lastPushedState?.usageWarningUntil, later)
+
+        warning = now.addingTimeInterval(280)
+        controller.refreshUsageWarning()
+        XCTAssertEqual(controller.pushCount, started + 1)
+        controller.update(with: [second])
+        XCTAssertEqual(controller.pushCount, started + 2)
+        controller.refreshStaleHorizon()
+        XCTAssertEqual(controller.lastPushedState?.primarySessionID, second.id)
+        XCTAssertNil(controller.lastPushedState?.usageWarningUntil)
+        await controller.flushActivityUpdates()
+        let promoted = await waitForLiveState { $0.primarySessionID == second.id }
+        XCTAssertEqual(promoted?.primarySessionID, second.id)
+        XCTAssertNil(promoted?.usageWarningUntil)
+        await controller.endNow()
+    }
+
+    func testWaitingAgentPreemptsQueuedUsageAndRestoresOnlyCurrentWarning() async throws {
+        try XCTSkipUnless(ActivityAuthorizationInfo().areActivitiesEnabled, "Live Activities are disabled")
+        var sent: [SessionActivityAttributes.ContentState] = []
+        let controller = SessionActivityController { activity, content in
+            sent.append(content.state)
+            await activity.update(content)
+        }
+        await controller.endNow()
+        let first = summary(id: UUID(), state: "connected", monitor: nil)
+        var second = summary(id: UUID(), state: "connected", monitor: "working")
+        second.startedAt = first.startedAt.addingTimeInterval(1)
+        var deadline: Date?
+        controller.usageWarningForSession = { $0 == first.id ? deadline : nil }
+        controller.update(with: [first, second])
+        let original = try XCTUnwrap(controller.trackedActivityID)
+
+        // Both mutations are enqueued on the main actor before we yield.
+        deadline = Date.now.addingTimeInterval(120)
+        controller.refreshUsageWarning()
+        XCTAssertEqual(controller.lastPushedState?.usageWarningUntil, deadline)
+        second.agentStatus = "waiting"
+        controller.update(with: [first, second])
+        let count = controller.pushCount
+        deadline = Date.now.addingTimeInterval(180)
+        controller.refreshUsageWarning()
+        XCTAssertEqual(controller.pushCount, count)
+        await controller.flushActivityUpdates()
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertTrue(sent.allSatisfy { $0.usageWarningUntil == nil })
+        let waiting = await waitForLiveState { $0.hasWaitingAgent }
+        XCTAssertEqual(waiting?.hasWaitingAgent, true)
+        XCTAssertNil(waiting?.usageWarningUntil)
+
+        second.agentStatus = "working"
+        controller.update(with: [first, second])
+        await controller.flushActivityUpdates()
+        let resumed = await waitForLiveState { $0.usageWarningUntil == deadline }
+        XCTAssertEqual(resumed?.hasWaitingAgent, false)
+        XCTAssertEqual(resumed?.usageWarningUntil, deadline)
+        XCTAssertEqual(controller.trackedActivityID, original)
+        await controller.endNow()
+    }
+
+    func testUsageOptOutRedactsQueuedWarningsBeforeDelivery() async throws {
+        try XCTSkipUnless(ActivityAuthorizationInfo().areActivitiesEnabled, "Live Activities are disabled")
+        let suite = "UsageQueueTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let session = summary(id: UUID(), state: "connected", monitor: nil)
+        let usage = ClaudeUsageSession()
+        usage.setConnected(true)
+        let connectionID = try XCTUnwrap(usage.connectionID)
+        let router = ClaudeUsageRouter(settings: settings) { $0 == session.id ? usage : nil }
+        let reading = Data(#"{"rate_limits":{"five_hour":{"used_percentage":95}}}"#.utf8)
+        XCTAssertTrue(router.receive(reading, sessionID: session.id, connectionID: connectionID))
+
+        let blocked = expectation(description: "First update is in flight")
+        let gate = AsyncStream<Void>.makeStream()
+        var submissions: [SessionActivityAttributes.ContentState] = []
+        let controller = SessionActivityController { activity, content in
+            submissions.append(content.state)
+            if submissions.count == 1 {
+                blocked.fulfill()
+                for await _ in gate.stream { break }
+            }
+            await activity.update(content)
+        }
+        await controller.endNow()
+        controller.usageWarningForSession = router.warningUntil(for:)
+        controller.update(with: [session])
+        XCTAssertNil(controller.lastPushedState?.usageWarningUntil)
+        controller.refreshStaleHorizon()
+        await fulfillment(of: [blocked], timeout: 5)
+
+        settings.showClaudeUsageInLiveActivity = true
+        controller.refreshUsageWarning()
+        XCTAssertNotNil(controller.lastPushedState?.usageWarningUntil)
+        XCTAssertTrue(router.receive(reading, sessionID: session.id, connectionID: connectionID))
+        controller.refreshUsageWarning()
+        settings.showClaudeUsageInLiveActivity = false
+        controller.refreshUsageWarning()
+        gate.continuation.finish()
+        await controller.flushActivityUpdates()
+        controller.refreshStaleHorizon()
+        await controller.flushActivityUpdates()
+
+        XCTAssertEqual(submissions.count, 4, "preserve the ordered session updates")
+        XCTAssertTrue(submissions.allSatisfy { $0.primarySessionID == session.id && $0.usageWarningUntil == nil })
+        let live = await waitForLiveState { $0.primarySessionID == session.id }
+        XCTAssertEqual(live?.primarySessionID, session.id)
+        XCTAssertNil(live?.usageWarningUntil)
         await controller.endNow()
     }
 
