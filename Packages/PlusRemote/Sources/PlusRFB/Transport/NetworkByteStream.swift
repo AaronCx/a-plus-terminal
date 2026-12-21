@@ -3,9 +3,8 @@ import Network
 import Synchronization
 
 /// A `RemoteByteStream` over one TCP connection of the system's own network
-/// stack. The only file of this module that imports Network, and so the only
-/// place where the client opens a socket: one connection, to the host and
-/// port its owner named.
+/// stack. The ordinary RFB client opens one connection to the host and
+/// port its owner named. Invitation sessions use a separate TLS channel.
 ///
 /// What it has to get right about the system's connection, each observed on
 /// loopback before this was written:

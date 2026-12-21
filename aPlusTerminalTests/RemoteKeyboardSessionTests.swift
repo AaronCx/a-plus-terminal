@@ -52,6 +52,42 @@ final class RemoteKeyboardSessionTests: XCTestCase {
         XCTAssertEqual(session.modifierStates[modifier], .locked)
     }
 
+    func testPunctuationAndCapitalLettersProduceThirtyTwoOrderedKeyEvents() {
+        let session = makeConnectedSession()
+        XCTAssertEqual(session.typeText("Hello, World!"), .typed)
+        XCTAssertEqual(factory.latest.events.count, 32)
+        XCTAssertEqual(factory.latest.take(),
+                       "Shift_L↓ H↓ H↑ Shift_L↑ e↓ e↑ l↓ l↑ l↓ l↑ o↓ o↑ ,↓ ,↑ 0x20↓ 0x20↑ "
+                       + "Shift_L↓ W↓ W↑ Shift_L↑ o↓ o↑ r↓ r↑ l↓ l↑ d↓ d↑ Shift_L↓ !↓ !↑ Shift_L↑")
+        session.setControlEnabled(false)
+        XCTAssertTrue(factory.latest.events.isEmpty)
+    }
+
+    func testHardwareModifiersReachTheBackendBeforeHostSpecificMapping() {
+        let session = makeConnectedSession()
+        let modifiers: [(usage: Int, flag: RemoteModifierFlags)] = [
+            (0xE1, .shift), (0xE0, .control), (0xE2, .option), (0xE6, .option), (0xE3, .command), (0xE7, .command),
+        ]
+        for (usage, flag) in modifiers {
+            session.keyDown(RemoteKeyPress(source: .hardware, usage: usage, modifiers: flag))
+            session.keyUp(RemoteKeyPress.ID(source: .hardware, usage: usage))
+        }
+        XCTAssertEqual(session.typeText("a"), .typed)
+        XCTAssertEqual(factory.latest.take(),
+                       "Shift_L↓ Shift_L↑ Control_L↓ Control_L↑ Alt_L↓ Alt_L↑ Alt_R↓ Alt_R↑ "
+                       + "Super_L↓ Super_L↑ Super_R↓ Super_R↑ a↓ a↑")
+    }
+
+    func testRightClickAndWheelInsideADragKeepLeftDownUntilItsRelease() {
+        let session = makeConnectedSession()
+        session.sendPointer(.leftDown, at: CGPoint(x: 5, y: 5))
+        session.sendPointer(.rightClick, at: CGPoint(x: 6, y: 6))
+        session.sendPointer(.scroll(.down), at: CGPoint(x: 7, y: 7))
+        session.sendPointer(.move, at: CGPoint(x: 8, y: 8))
+        session.setControlEnabled(false)
+        XCTAssertEqual(factory.latest.take(), "P[L]@5,5 P[LR]@6,6 P[L]@6,6 S(0,1)@7,7 P[L]@8,8 P[]@8,8")
+    }
+
     // MARK: A click and a modifier of the key bar
 
     func testATapUsesUpAnArmedModifier() {

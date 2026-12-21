@@ -52,14 +52,6 @@ packages:
     # Hard-pinned: TerminalEmulatorView documents a workaround for a glyph bug
     # whose upstream fix landed *after* 1.13.0, so a 1.x bump must be deliberate.
     exactVersion: "1.13.0"
-  # VNC monitor sessions (view-only). Vendored as a git submodule pinned to
-  # the 1.1.0 tag commit and consumed as a LOCAL package, because the 1.1.0
-  # manifest declares a branch-based CryptoSwift dependency — SPM forbids
-  # branch deps inside version-pinned dependencies, so a normal `exact:
-  # 1.1.0` reference fails resolution. This mirrors the vendor's own iOS
-  # demo. MIT licensed (transitives: CryptoSwift fork, system zlib, d3des).
-  RoyalVNCKit:
-    path: Vendor/royalvnc
   # Resumable terminal transport, opt-in via a Settings toggle — BETA ONLY: linked
   # by the aPlusTerminal (TestFlight) target, never by aPlusTerminalAppStore. Kept
   # declared here so Package.resolved stays identical for both. Aaron's own MIT,
@@ -71,12 +63,9 @@ packages:
   Meshyy:
     url: https://github.com/AaronCx/meshyy.git
     exactVersion: "0.1.22"
-  # Aaron's own remote desktop stack, in this repo until its interfaces
-  # settle: RemoteCore (the backend interface the Monitor talks to), PlusRFB
-  # (our own VNC client, beta only until it replaces RoyalVNCKit) and, as a
-  # placeholder for now, PlusARD (our own Apple Screen Sharing client). MIT,
-  # zero dependencies, with its own rules: read Packages/PlusRemote/CLAUDE.md
-  # before touching it.
+  # PlusRemote provides RemoteCore and our first-party VNC backend, PlusRFB.
+  # Both app targets use them. PlusARD is a separate placeholder.
+  # See Packages/PlusRemote/CLAUDE.md for the package's clean-room rules.
   # A local package, so it never appears in Package.resolved. When it moves
   # to its own repo this entry becomes url + exactVersion, like Meshyy.
   PlusRemote:
@@ -85,11 +74,10 @@ packages:
 # the SAME app minus meshyy (brief 1.0.4 §1: App Review tests the uploaded
 # binary, and guideline 2.3.1 forbids dormant features, so a runtime "off"
 # isn't enough). Two targets, one template:
-#   aPlusTerminal          beta/TestFlight — links Meshyy and PlusRFB and
-#                          compiles with MESHYY. What develop, CI, Run and
-#                          Test use.
-#   aPlusTerminalAppStore  App Store candidate — no Meshyy package, no PlusRFB,
-#                          no MESHYY.
+#   aPlusTerminal          beta/TestFlight, with Meshyy and MESHYY
+#   aPlusTerminalAppStore  App Store candidate, without Meshyy or MESHYY.
+#                          Monitor uses PlusRFB in both. The PC invitation
+#                          controls are available only in the beta.
 #                          Same bundle id, Info.plist, entitlements and widget.
 # Every meshyy entry point in the sources is wrapped in `#if MESHYY`.
 targetTemplates:
@@ -113,12 +101,10 @@ targetTemplates:
       - target: aPlusTerminalWidgets
       - package: Citadel
       - package: SwiftTerm
-      - package: RoyalVNCKit
-      # Only RemoteCore. A product listed here is linked into BOTH app
-      # targets, so a beta-only backend belongs in aPlusTerminal's own list
-      # instead, like Meshyy: PlusRFB is there. PlusARD has no code yet.
       - package: PlusRemote
         product: RemoteCore
+      - package: PlusRemote
+        product: PlusRFB
     settings:
       base:
         # Locks into App Store Connect at first upload — do not rename after that.
@@ -147,7 +133,7 @@ targetTemplates:
         UIBackgroundModes:
           - audio
         ITSAppUsesNonExemptEncryption: false
-        NSLocalNetworkUsageDescription: "a+Terminal browses your local network for SSH servers you choose to add, checks whether your saved servers are reachable, and sends wake packets when you ask. Everything stays on your network — nothing is collected."
+        NSLocalNetworkUsageDescription: "a+Terminal finds SSH servers, connects to computers you choose to monitor, checks whether saved servers are reachable and sends wake packets when you ask."
         NSBonjourServices:
           - _ssh._tcp.
         NSMicrophoneUsageDescription: "a+Terminal uses the microphone for voice dictation into your terminal or a monitor you control. Audio is processed entirely on this device and never uploaded anywhere."
@@ -164,11 +150,6 @@ targets:
         product: MeshyyKit
       - package: Meshyy
         product: MeshyyCore
-      # Beta only until it replaces RoyalVNCKit (step 5): our own VNC client,
-      # behind Settings, Diagnostics. Never in the template: a product listed
-      # there is linked into the App Store target too.
-      - package: PlusRemote
-        product: PlusRFB
     settings:
       base:
         # Target level, not project level: here `$(inherited)` picks up the
@@ -254,10 +235,6 @@ targets:
       # at run time — linking the package twice breaks the test bundle link.
       - package: Citadel
         link: false
-      # Static product (see Vendor/royalvnc/Package.swift header): compile
-      # against it, resolve symbols from the host app binary at run time —
-      # linking it twice would duplicate the code, the Citadel pattern.
-      - package: RoyalVNCKit
       - package: Meshyy
         product: MeshyyKit
       - package: Meshyy
@@ -269,9 +246,7 @@ targets:
       - package: PlusRemote
         product: RemoteCore
         link: false
-      # Compile against PlusRFB, which the app's module imports under the
-      # beta condition these tests are built with; resolve its symbols from
-      # the host app at run time (the RemoteCore entry above says why).
+      # Resolve the first-party backend from the host, just like RemoteCore.
       - package: PlusRemote
         product: PlusRFB
         link: false

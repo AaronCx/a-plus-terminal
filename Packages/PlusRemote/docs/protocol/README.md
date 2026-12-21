@@ -9,6 +9,10 @@ it came from. If a fact is not here, the code may not rely on it.
 | `rfb.md` | RFB, the protocol VNC uses | Written for the first version of PlusRFB. Section 1: key events, with the value of every key and character `RemoteCore` sends, what the RFC asks of a client, and what one real server was seen to do. Sections 2 to 20: framing, the handshake and its logins, pixel formats, every message, the encodings and extensions the client lists, the zlib picture that PlusARD lists, what is known about Apple hosts, our own observations, the client's limits and our own test vectors. What still needs our own observation of a Mac or of a Windows host is listed in it, and nothing there is described as known. |
 | `ard.md` | Apple Screen Sharing | Written before PlusARD, for all five of its stages, from the one write-up that `CLAUDE.md` names, the published SRP standards it allows, Apple's SDK headers and our own observations. Sections 3 to 9: the login and the encrypted session; section 5.12 sets the login beside the SRP standard. Sections 10 to 17: Standard mode, input, clipboard and displays. Section 18: a display of our own size. Sections 19 to 28: High Performance and sound. Sections 29 to 34: errors, limits, our own checks and test vectors. Section 33 has what we have seen on real Macs: the greeting and the list of logins on two, and on one of them whole logins of types 30 and 33, twenty encrypted sessions of our own, among them three that were sent a moving picture and nine that started as our client is to start, whose pictures were decoded in memory, and one whole Standard session of Apple's own viewer, read in the clear by a relay of ours. Every other fact says how sure its source is. Sections 35 to 37 list what is open: the questions with the experiments that settle them, the standards that still have to be read, and what the owner has to decide. None of the questions stops the first stage any more; section 35.2 has a table of what the second one still waits for. High Performance cannot be written yet. |
 
+Section 21 of `rfb.md` defines the separate APV1 invitation profile. Its
+outer channel and restrictions are our design. The inner messages use the
+RFB sections cited there.
+
 ## How to write a fact
 
 1. State the fact in your own words. Do not paste text from a source.
@@ -44,13 +48,13 @@ it came from. If a fact is not here, the code may not rely on it.
    What somebody else's code or notes say. Neither is a protocol fact by
    itself:
    - `[the vendored RoyalVNCKit <release>, <file name>, lines <n>: as the
-     vendored kit has it, to be confirmed by our own observation]`: what the
-     one implementation that may be read does (`CLAUDE.md` says why it may).
-     The caveat after the colon is part of the form and is never left out.
-     The notes that use the form say once which release and which upstream
-     commit they mean, and the sentence beside each such note says in words
-     what the code does, so that the note still means something when the
-     vendored copy is gone.
+     vendored kit has it, to be confirmed by our own observation]` is a
+     historical citation. The app once shipped that client and its source
+     could then be consulted to explain earlier behaviour. Keep the release,
+     commit, file, lines, caveat and the description beside each citation.
+     The old exception has ended. Do not consult that implementation or
+     use this source form for new work. See the package’s clean-room rule
+     in `CLAUDE.md`.
    - `[field note of the first app, <date>]`: something the app that first
      used this package recorded about its own measurements or settings. None
      of that app's documents travels with the package, so the fact is

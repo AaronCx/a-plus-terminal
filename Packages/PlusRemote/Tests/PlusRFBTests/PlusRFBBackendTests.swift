@@ -532,14 +532,99 @@ final class PlusRFBBackendTests: XCTestCase {
     }
 
     @MainActor
-    func testAMacIsSentTheModifiersItIsThoughtToWant() {
-        for (greeting, expected) in [(ServerBytes.version38, "ff e9"), (ServerBytes.version889, "ff e7")] {
+    func testGreetingSelectsBothSidesOfOptionAndCommandForPressAndRelease() throws {
+        let keys: [RemoteKeysym] = [.altLeft, .altRight, .superLeft, .superRight]
+        for (greeting, suffixes) in [(ServerBytes.version38, [0xe9, 0xea, 0xeb, 0xec]),
+                                      (ServerBytes.version889, [0xe7, 0xe8, 0xed, 0xee])] {
             let run = EngineRun([.send(ServerBytes.handshake(width: 8, height: 8, greeting: greeting))]).connected()
             XCTAssertTrue(run.wait { run.delegate.states.contains(.connected) })
-            run.backend?.key(.altLeft, down: true)
             run.settle()
-            XCTAssertEqual(Array(run.stream.written.suffix(8)), hex("04 01 00 00 00 00 " + expected))
+            let start = run.stream.written.count
+            let backend = try XCTUnwrap(run.backend)
+            var expected: [UInt8] = []
+            for (key, suffix) in zip(keys, suffixes) {
+                for down in [true, false] {
+                    backend.key(key, down: down)
+                    expected += [4, down ? 1 : 0, 0, 0, 0, 0, 0xff, UInt8(suffix)]
+                }
+            }
+            run.settle()
+            XCTAssertEqual(Array(run.stream.written.dropFirst(start)), expected)
+            backend.disconnect()
+            XCTAssertTrue(run.waitForEnd())
         }
+    }
+
+    /// Exercise the owner interface and the ordinary RFB 3.8 client against
+    /// a scripted server. Compare all bytes including padding and releases.
+    @MainActor
+    func testTypedTextThenCommandClickReachTheSameStreamInOrder() throws {
+        for chunking in EngineRun.fourWays {
+            let run = EngineRun([.send(ServerBytes.handshake(width: 64, height: 48))], chunking: chunking).connected()
+            XCTAssertTrue(run.wait { run.delegate.states.contains(.connected) })
+            run.settle()
+            let start = run.stream.written.count
+            let backend = try XCTUnwrap(run.backend)
+            var keyboard = RemoteKeyboard()
+            func send(_ events: [RemoteKeyEvent]) {
+                for event in events { backend.key(event.keysym, down: event.down) }
+            }
+            let text = keyboard.insertText("Hello, World!", at: 0)
+            XCTAssertEqual(text.count, 32)
+            send(text)
+            XCTAssertTrue(keyboard.tapModifier(.command, at: 1).isEmpty)
+            backend.pointer(x: 10, y: 20, buttons: [])
+            send(keyboard.pointerButtonsWillGoDown(at: 2))
+            backend.pointer(x: 10, y: 20, buttons: .left)
+            backend.pointer(x: 10, y: 20, buttons: [])
+            send(keyboard.pointerButtonsDidGoUp(at: 3))
+            XCTAssertTrue(keyboard.releaseAll(at: 4).isEmpty, "no key or modifier still needs a release")
+            run.settle()
+
+            var expected: [UInt8] = []
+            for byte in "Hello, World!".utf8 {
+                let shifted = byte == 0x48 || byte == 0x57 || byte == 0x21
+                if shifted { expected += hex("04 01 00 00 00 00 ff e1") }
+                expected += [4, 1, 0, 0, 0, 0, 0, byte, 4, 0, 0, 0, 0, 0, 0, byte]
+                if shifted { expected += hex("04 00 00 00 00 00 ff e1") }
+            }
+            XCTAssertEqual(expected.count, 32 * 8)
+            expected += hex("""
+                05 00 00 0a 00 14
+                04 01 00 00 00 00 ff eb
+                05 01 00 0a 00 14
+                05 00 00 0a 00 14
+                04 00 00 00 00 00 ff eb
+                """)
+            XCTAssertEqual(Array(run.stream.written.dropFirst(start)), expected)
+            backend.disconnect()
+            XCTAssertTrue(run.waitForEnd())
+        }
+    }
+
+    @MainActor
+    func testWheelAndSecondaryClickPreserveTheDragOnTheWire() throws {
+        let run = EngineRun([.send(ServerBytes.handshake(width: 64, height: 48))]).connected()
+        XCTAssertTrue(run.wait { run.delegate.states.contains(.connected) })
+        run.settle()
+        let start = run.stream.written.count
+        let backend = try XCTUnwrap(run.backend)
+        backend.pointer(x: 10, y: 20, buttons: .left)
+        backend.pointer(x: 10, y: 20, buttons: [.left, .right])
+        backend.pointer(x: 10, y: 20, buttons: .left)
+        backend.scroll(x: 10, y: 20, dx: 0, dy: 0)
+        backend.scroll(x: 10, y: 20, dx: -1, dy: 2)
+        backend.pointer(x: 63, y: 47, buttons: [])
+        run.settle()
+        XCTAssertEqual(Array(run.stream.written.dropFirst(start)), hex("""
+            05 01 00 0a 00 14  05 05 00 0a 00 14  05 01 00 0a 00 14
+            05 11 00 0a 00 14  05 01 00 0a 00 14
+            05 11 00 0a 00 14  05 01 00 0a 00 14
+            05 21 00 0a 00 14  05 01 00 0a 00 14
+            05 00 00 3f 00 2f
+            """))
+        backend.disconnect()
+        XCTAssertTrue(run.waitForEnd())
     }
 
     @MainActor
@@ -552,6 +637,69 @@ final class PlusRFBBackendTests: XCTestCase {
     }
 
     // MARK: A host that does not read
+
+    /// A producer on the main actor and a draining link on its own queue.
+    /// Every press and release must survive batching in its original order.
+    @MainActor
+    func testFiftyThousandKeyEventsDrainInOrder() throws {
+        let run = EngineRun([.send(ServerBytes.handshake(width: 8, height: 8))]).connected()
+        XCTAssertTrue(run.wait { run.delegate.states.contains(.connected) })
+        run.settle()
+        let start = run.stream.written.count
+        let backend = try XCTUnwrap(run.backend)
+        var expected: [UInt8] = []
+        expected.reserveCapacity(50_000 * 8)
+        for pair in 0..<25_000 {
+            // A distinct Unicode keysym per pair exposes even a whole
+            // batch arriving out of order.
+            let value = UInt32(0x0101_0000 + pair)
+            let key = RemoteKeysym(rawValue: value)
+            backend.key(key, down: true)
+            backend.key(key, down: false)
+            for down: UInt8 in [1, 0] {
+                expected += [4, down, 0, 0] + u32(value)
+            }
+        }
+        XCTAssertTrue(run.settle { run.stream.written.count >= start + expected.count })
+        let bytes = run.stream.written.dropFirst(start)
+        XCTAssertEqual(bytes.count, 50_000 * 8)
+        XCTAssertTrue(bytes.elementsEqual(expected), "a key changed order or was dropped")
+        backend.disconnect()
+        XCTAssertTrue(run.waitForEnd())
+    }
+
+    @MainActor
+    func testClosingWithHeldWritesCannotReplayOldInputOnANewConnection() throws {
+        let greeting = ServerBytes.handshake(width: 8, height: 8)
+        let old = EngineRun([.send(greeting)], acknowledgesSends: false).connected()
+        XCTAssertTrue(old.wait { old.delegate.states.contains(.connected) })
+        old.settle()
+        let oldBackend = try XCTUnwrap(old.backend)
+        let pending = old.ofLink { $0.bytesWaitingToLeave } ?? 0
+        oldBackend.key(.tab, down: true)
+        oldBackend.key(.tab, down: false)
+        old.settle()
+        XCTAssertEqual(old.ofLink { $0.bytesWaitingToLeave }, pending + 16)
+        let beforeClose = old.stream.written
+        oldBackend.disconnect()
+        XCTAssertTrue(old.waitForEnd())
+        old.stream.takeWrites()
+        oldBackend.key(.tab, down: true)
+        XCTAssertEqual(old.stream.written, beforeClose)
+
+        let fresh = EngineRun([.send(greeting)]).connected()
+        XCTAssertTrue(fresh.wait { fresh.delegate.states.contains(.connected) })
+        fresh.settle()
+        let start = fresh.stream.written.count
+        let backend = try XCTUnwrap(fresh.backend)
+        backend.key(.escape, down: true)
+        backend.key(.escape, down: false)
+        fresh.settle()
+        XCTAssertEqual(Array(fresh.stream.written.dropFirst(start)),
+                       hex("04 01 00 00 00 00 ff 1b 04 00 00 00 00 00 ff 1b"))
+        backend.disconnect()
+        XCTAssertTrue(fresh.waitForEnd())
+    }
 
     @MainActor
     func testMovesThatHaveNotLeftMakeRoomForTheNextAndNothingElseDoes() throws {

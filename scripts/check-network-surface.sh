@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 # a+Terminal — the privacy claim, CI-enforced.
 #
-# "Zero data collection: only user-initiated SSH traffic and on-device
-# dictation" is a claim in the README and the App Store listing. This gate is
-# what stops it rotting: any use of a network-capable symbol OUTSIDE the
-# audited layers fails the build, so a new analytics call, update ping, or
-# telemetry SDK cannot arrive quietly.
+# Apple app connections are limited to the features the user requests.
+# Network calls outside the reviewed Swift layers fail the build, so a
+# telemetry SDK or unrequested connection cannot arrive quietly.
 #
 # Audited layers (each explains its own traffic):
 #   aPlusTerminal/SSH/       — the product: user-initiated SSH
 #   aPlusTerminal/Meshyy/    — the meshyy transport (QUIC to the user's host)
-#   aPlusTerminal/VNC/ + Vendor/royalvnc — the VNC monitor
+#   aPlusTerminal/VNC/       — the first-party Monitor and beta PC viewer
 #   aPlusTerminal/Network/   — Bonjour discovery, reachability, wake-on-LAN:
 #                              local-network only, no internet endpoints
 #   aPlusTerminal/Preview/   — the localhost preview's loopback listener
@@ -28,7 +26,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 symbols='import Network|URLSession|NWConnection|NWListener|NWBrowser|CFSocket|CFStream|getaddrinfo\('
-allowed='^(aPlusTerminal/(SSH|Meshyy|VNC|Network|Preview)/|Vendor/royalvnc/|Packages/PlusRemote/(Sources/PlusRFB|Tests/PlusRFBTests|scripts)/|aPlusTerminalTests/|aPlusTerminalUITests/)'
+allowed='^(aPlusTerminal/(SSH|Meshyy|VNC|Network|Preview)/|Packages/PlusRemote/(Sources/PlusRFB|Tests/PlusRFBTests|scripts)/|aPlusTerminalTests/|aPlusTerminalUITests/)'
 
 fail=0
 while IFS= read -r file; do

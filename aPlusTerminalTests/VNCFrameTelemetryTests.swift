@@ -2,10 +2,6 @@
 import CoreGraphics
 import XCTest
 import RemoteCore
-// @testable RoyalVNCKit: the wiring tests build the SDK's FramebufferUpdateInfo
-// and drive its internal receive step with a scripted reader (the fixtures are
-// in VNCMonitorTests.swift, which says why this works for tests).
-@testable import RoyalVNCKit
 @testable import aPlusTerminal
 
 /// A clock the test moves by hand.
@@ -315,7 +311,7 @@ final class VNCFrameTelemetryCoreTests: XCTestCase {
         core.recordPresentedFrame(at: 10.4)
         XCTAssertEqual(core.totals(at: 10.4).serverFrames, 2)
 
-        // A torn marker is counted, and leaves the index as it was.
+        // A torn marker leaves the last presented index unchanged.
         core.recordFrameMarker(VNCFrameMarker.Reading(index: 9, torn: true))
         core.recordPresentedFrame(at: 10.5)
         var totals = core.totals(at: 10.5)
@@ -422,26 +418,19 @@ final class VNCFrameTelemetryTests: XCTestCase {
         XCTAssertTrue(report.readsFrameMarker, "the probe stays on for the next connection of a perf run")
     }
 
-    func testCallbackTimerAddsUpItsCallbacksAndStartsOverWhenTaken() {
-        let clock = ManualClock()
-        let timer = VNCFrameTelemetry.CallbackTimer(clock: { clock.now })
-        XCTAssertEqual(timer.takeElapsed(), 0)
-
-        var start = timer.begin()
-        clock.now += 0.030
-        timer.end(start)
-        clock.now += 5          // between two callbacks: not callback time
-        start = timer.begin()
-        clock.now += 0.012
-        timer.end(start)
-
-        XCTAssertEqual(timer.takeElapsed(), 0.042, accuracy: 1e-9)
-        XCTAssertEqual(timer.takeElapsed(), 0, "taking it starts the next message from zero")
-
-        start = timer.begin()
-        clock.now += 0.005
-        timer.end(start)
-        XCTAssertEqual(timer.takeElapsed(), 0.005, accuracy: 1e-9)
+    func testPerUpdateCallbackTimesAreNotCarriedIntoTheNextMessage() {
+        let telemetry = VNCFrameTelemetry()
+        let sink: any RemoteStatsSink = telemetry
+        for elapsed in [0.042, 0, 0.005] {
+            sink.backendDidFinishUpdate(.init(rectangleEncodings: [], duration: elapsed, readWait: 0,
+                                              callbackTime: elapsed, byteCount: 4, framebufferSize: nil))
+        }
+        XCTAssertEqual(telemetry.totals().updates, 3)
+        XCTAssertEqual(telemetry.totals().bytes, 12)
+        XCTAssertEqual(telemetry.totals().callbackSeconds, 0.047, accuracy: 1e-9)
+        XCTAssertEqual(telemetry.totals().decodeSeconds, 0, accuracy: 1e-9)
+        telemetry.reset()
+        XCTAssertEqual(telemetry.totals().callbackSeconds, 0)
     }
 
     /// Smoke test for the lock: the receive task and the main thread record
@@ -620,15 +609,13 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
 
 // MARK: - Wiring: session → connection, canvas → collector
 
-/// A connection that takes the collector, as `RoyalVNCConnectionAdapter` does.
+/// Captures its sinks at connect time, just as PlusRFB does.
 @MainActor
 private final class TelemetryFeedingConnection: RemoteDesktopBackend {
     weak var delegate: (any RemoteDesktopBackendDelegate)?
     let capabilities: RemoteBackendCapabilities = [.updateStatistics]
     var frameSink: (any RemoteFrameSink)?
     var statsSink: (any RemoteStatsSink)?
-    /// The collector as it was when `connect()` ran: the adapter installs the
-    /// SDK hook there, so a hand-over after it would be too late.
     private(set) var telemetryAtConnect: VNCFrameTelemetry?
     private(set) var totalsAtConnect: VNCFrameTelemetry.Totals?
 
@@ -718,26 +705,11 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         XCTAssertEqual(session.frameTelemetry.report().backend, "TelemetryFeedingConnection")
     }
 
-    /// The adapter's handler for the SDK's per-message hook, with a callback
-    /// timer on a clock the test moves: a delegate that is slow in its
-    /// callbacks shows up as callback time, a socket wait as read wait, and
-    /// decode time is what is left of each message.
-    func testHandlerSplitsEachMessagesTimeIntoReadWaitCallbacksAndDecode() {
-        let clock = ManualClock()
-        let telemetry = VNCFrameTelemetry(clock: { clock.now })
-        let timer = VNCFrameTelemetry.CallbackTimer(clock: { clock.now })
-        let handler = RoyalVNCConnectionAdapter.frameTelemetryHandler(
-            telemetry: telemetry, callbackTimer: timer, connection: VNCFramebufferUpdateFixture.makeConnection()
-        )
-
-        // A message the SDK timed at 62.3 ms, during which the delegate spent
-        // 30 ms in each of its two rectangle callbacks.
-        for _ in 0..<2 {
-            let start = timer.begin()
-            clock.now += 0.030
-            timer.end(start)
-        }
-        handler(.init(rectangleEncodings: [0, 1], duration: 0.0623, readWaitDuration: 0.001, byteCount: 60))
+    func testStatsSinkSplitsEachMessagesTimeIntoReadWaitCallbacksAndDecode() {
+        let telemetry = VNCFrameTelemetry()
+        let sink: any RemoteStatsSink = telemetry
+        sink.backendDidFinishUpdate(.init(rectangleEncodings: [0, 1], duration: 0.0623, readWait: 0.001,
+                                          callbackTime: 0.060, byteCount: 60, framebufferSize: nil))
 
         var totals = telemetry.totals()
         XCTAssertEqual(totals.updates, 1)
@@ -750,7 +722,8 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
 
         // The next message waited 50 ms on the socket and made no callback:
         // the first one's callback time must not be counted again.
-        handler(.init(rectangleEncodings: [], duration: 0.0513, readWaitDuration: 0.050, byteCount: 4))
+        sink.backendDidFinishUpdate(.init(rectangleEncodings: [], duration: 0.0513, readWait: 0.050,
+                                          callbackTime: 0, byteCount: 4, framebufferSize: nil))
 
         totals = telemetry.totals()
         XCTAssertEqual(totals.updates, 2)
@@ -760,122 +733,66 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         XCTAssertEqual(totals.updateSeconds, 0.1136, accuracy: 1e-9)
     }
 
-    /// The adapter as it is in the app, except that it never connects: it is
-    /// made the delegate of an SDK connection the test drives with scripted
-    /// bytes, and its per-message handler is installed there. It has the
-    /// session's two hand-overs: the collector and a renderer that reports to
-    /// it.
-    private func makeAdapter(feeding telemetry: VNCFrameTelemetry) throws
-        -> (adapter: RoyalVNCConnectionAdapter, sdk: VNCConnection, framebuffer: VNCFramebuffer) {
-        let server = Server(name: "studio", host: "example.invalid", username: "", kind: .vncMonitor,
-                            vncAuthMethod: VNCAuthMethod.none)
-        let adapter = RoyalVNCConnectionAdapter(server: server)
-        adapter.statsSink = telemetry
-        let renderer = VNCFramebufferRenderer()
-        renderer.frameTelemetry = telemetry
-        adapter.frameSink = renderer
-        let sdk = VNCFramebufferUpdateFixture.makeConnection()
-        // The framebuffer first: creating it notifies the delegate of a
-        // resize, which in the app only ever happens inside a message.
-        let framebuffer = try VNCFramebufferUpdateFixture.makeFramebuffer(for: sdk)
-        sdk.delegate = adapter
-        adapter.installFramebufferUpdateHandler(on: sdk)
-        // As the handshake does (and untimed, like it): the renderer learns
-        // the framebuffer, so the rectangle callbacks do their real work.
-        adapter.connection(sdk, didCreateFramebuffer: framebuffer)
-        return (adapter, sdk, framebuffer)
-    }
-
-    /// The real adapter as the SDK's delegate, and one scripted message
-    /// through the SDK's own receive step on a socket that stalls: the stall
-    /// arrives as read wait, the adapter's own work in the per-rectangle
-    /// callbacks (collecting dirty rectangles for the renderer) is timed, and
-    /// neither is counted as decoding. The renderer's copy, which runs after
-    /// the SDK stopped the message's clock, is recorded as present wait. Real
-    /// clocks, so the stall is long and the margins wide.
-    func testAdapterKeepsItsRenderAndASocketStallOutOfDecodeTime() async throws {
-        let stall: TimeInterval = 0.2
+    /// PlusRFB reports its figures before the final frame-sink call. A
+    /// renderer copy timed separately must not inflate the decode figures.
+    func testFirstPartyStatsAndFrameSinksKeepCopyTimeSeparate() throws {
+        let server = Server(name: "fixture", host: "127.0.0.1", port: 0, username: "", kind: .vncMonitor)
+        let backend = VNCBackendFactory.makeBackend(for: server)
         let telemetry = VNCFrameTelemetry()
-        let (adapter, sdk, framebuffer) = try makeAdapter(feeding: telemetry)
-        XCTAssertTrue(sdk.measuresFramebufferUpdateReads, "the adapter asks the SDK to measure the reads")
-
-        // Two frame rectangles and nothing else, so the only callbacks of
-        // this message are the two that render.
-        let reader = ScriptedVNCReader(VNCFramebufferUpdateFixture.messageBody(pointerPos: false),
-                                       stall: (read: 3, seconds: stall))
-        try await sdk.receiveFramebufferUpdate(from: reader, framebuffer: framebuffer)
-        // The SDK holds its delegate weakly: keep the adapter to here.
-        withExtendedLifetime(adapter) {}
-
+        let clock = ManualClock()
+        let renderer = VNCFramebufferRenderer(metal: nil, clock: {
+            defer { clock.now += 0.025 }
+            return clock.now
+        })
+        renderer.frameTelemetry = telemetry
+        backend.frameSink = renderer
+        backend.statsSink = telemetry
+        let frames = try XCTUnwrap(backend.frameSink)
+        let stats = try XCTUnwrap(backend.statsSink)
+        let surface = try PlainFrameSurface(width: 4, height: 4)
+        frames.attach(source: backend)
+        defer { frames.detach(source: backend) }
+        frames.framebufferDidChange(surface, source: backend)
+        XCTAssertEqual(telemetry.totals().updates, 0, "creation is outside an update")
+        for y in [0, 2] {
+            let rect = VNCPixelRect(x: 0, y: y, width: 4, height: 2)
+            surface.write(rect, pattern: rendererTestPattern(seed: y))
+            frames.framebufferDidUpdate(surface, x: 0, y: y, width: 4, height: 2, source: backend)
+        }
+        XCTAssertFalse(renderer.debugState.frameReady)
+        stats.backendDidFinishUpdate(.init(rectangleEncodings: [0, 1], duration: 0.106, readWait: 0.1,
+                                           callbackTime: 0.004, byteCount: 48,
+                                           framebufferSize: .init(width: 4, height: 4)))
+        XCTAssertEqual(telemetry.report().snapshot.presentWaitMaxMs, 0)
+        frames.framebufferUpdateDidEnd(source: backend)
+        XCTAssertTrue(renderer.debugState.frameReady)
         let report = telemetry.report()
-        let totals = report.totals
-        XCTAssertEqual(totals.updates, 1)
-        XCTAssertEqual(totals.rectangles, 2)
-        XCTAssertEqual(totals.bytes, 48, "the 47-byte body plus the message-type byte")
+        XCTAssertEqual(report.totals.updates, 1)
+        XCTAssertEqual(report.totals.rectangles, 2)
+        XCTAssertEqual(report.totals.bytes, 48)
         XCTAssertEqual(report.framebufferWidth, 4)
         XCTAssertEqual(report.framebufferHeight, 4)
-        XCTAssertGreaterThanOrEqual(totals.readWaitSeconds, stall * 0.9, "the stall is read wait")
-        XCTAssertGreaterThan(totals.callbackSeconds, 0, "the adapter's work in the rectangle callbacks is timed")
-        XCTAssertLessThan(totals.callbackSeconds, totals.updateSeconds)
-        XCTAssertLessThan(totals.decodeSeconds, stall / 2, "neither the stall nor the callbacks count as decoding")
-        XCTAssertEqual(totals.decodeSeconds + totals.readWaitSeconds + totals.callbackSeconds, totals.updateSeconds,
-                       accuracy: 1e-6, "the three parts make up the message's total")
-        if VNCMetalContext.shared != nil {
-            XCTAssertGreaterThan(report.snapshot.presentWaitMaxMs, 0,
-                                 "the copy into the presentation texture is recorded as present wait")
-        }
+        XCTAssertEqual(report.totals.readWaitSeconds, 0.1, accuracy: 1e-9)
+        XCTAssertEqual(report.totals.callbackSeconds, 0.004, accuracy: 1e-9)
+        XCTAssertEqual(report.totals.decodeSeconds, 0.002, accuracy: 1e-9)
+        XCTAssertEqual(report.totals.updateSeconds, 0.106, accuracy: 1e-9)
+        XCTAssertEqual(report.snapshot.presentWaitMaxMs, 25, accuracy: 1e-6)
     }
 
-    /// Every delegate callback the SDK can make while it processes a message
-    /// is timed, whatever it does there. The callback is made directly, and
-    /// an empty message then has the hook report what the timer holds.
-    func testAdapterTimesEveryCallbackAMessageCanCause() async throws {
-        func callbackSeconds(after callback: (RoyalVNCConnectionAdapter, VNCConnection, VNCFramebuffer) -> Void) async throws -> TimeInterval {
-            let telemetry = VNCFrameTelemetry()
-            let (adapter, sdk, framebuffer) = try makeAdapter(feeding: telemetry)
-            callback(adapter, sdk, framebuffer)
-            try await sdk.receiveFramebufferUpdate(from: ScriptedVNCReader(VNCFramebufferUpdateFixture.emptyMessageBody),
-                                                   framebuffer: framebuffer)
-            withExtendedLifetime(adapter) {}
-            let totals = telemetry.totals()
-            XCTAssertEqual(totals.updates, 1)
-            return totals.callbackSeconds
+    func testSizeOnlyAndEmptyUpdatesHaveNoPixelRectangles() {
+        let telemetry = VNCFrameTelemetry()
+        for size in [RemotePixelSize(width: 80, height: 60), .init(width: 40, height: 32), nil] {
+            telemetry.backendDidFinishUpdate(.init(rectangleEncodings: [], duration: 0.002, readWait: 0,
+                                                   callbackTime: size == nil ? 0 : 0.001, byteCount: 4,
+                                                   framebufferSize: size))
         }
-
-        let none = try await callbackSeconds { _, _, _ in }
-        XCTAssertEqual(none, 0, "a message that causes no callback has no callback time")
-
-        // A rectangle callback only adds to the renderer's dirty region now,
-        // well under a microsecond: a hundred of them, so their sum is
-        // clearly above the clock's resolution.
-        let rectangle = try await callbackSeconds { adapter, sdk, framebuffer in
-            for _ in 0..<100 {
-                adapter.connection(sdk, didUpdateFramebuffer: framebuffer, x: 0, y: 0, width: 2, height: 2)
-            }
-        }
-        XCTAssertGreaterThan(rectangle, 0, "a rectangle update")
-
-        let resize = try await callbackSeconds { adapter, sdk, framebuffer in
-            adapter.connection(sdk, didResizeFramebuffer: framebuffer)
-        }
-        XCTAssertGreaterThan(resize, 0, "a resize (DesktopSize pseudo-rectangle)")
-
-        let cursor = try await callbackSeconds { adapter, sdk, _ in
-            adapter.connection(sdk, didUpdateCursor: .empty)
-        }
-        XCTAssertGreaterThan(cursor, 0, "a cursor shape (Cursor pseudo-rectangle)")
-
-        let pointer = try await callbackSeconds { adapter, sdk, _ in
-            adapter.connection(sdk, didMovePointerToX: 1, y: 1)
-        }
-        XCTAssertGreaterThan(pointer, 0, "a pointer position (PointerPos pseudo-rectangle)")
-
-        // The framebuffer's creation is reported by the handshake, before the
-        // first message: it must not be charged to that message.
-        let creation = try await callbackSeconds { adapter, sdk, framebuffer in
-            adapter.connection(sdk, didCreateFramebuffer: framebuffer)
-        }
-        XCTAssertEqual(creation, 0, "framebuffer creation is not part of any message")
+        let report = telemetry.report()
+        XCTAssertEqual(report.totals.updates, 3)
+        XCTAssertEqual(report.totals.rectangles, 0)
+        XCTAssertEqual(report.totals.callbackSeconds, 0.002, accuracy: 1e-9)
+        XCTAssertEqual(report.framebufferWidth, 40)
+        XCTAssertEqual(report.framebufferHeight, 32)
+        XCTAssertEqual(report.totals.framesPresented, 0)
     }
 
     /// A frame counts as presented when a display-link tick puts a newly
@@ -888,7 +805,7 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         let telemetry = VNCFrameTelemetry()
         let renderer = VNCFramebufferRenderer(metal: metal)
         renderer.frameTelemetry = telemetry
-        let feed = VNCRendererFeed(renderer: renderer, width: 8, height: 8)
+        let feed = try PlainSurfaceFeed(renderer: renderer, width: 8, height: 8)
         let canvas = VNCCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 200))
         canvas.attach(renderer: renderer)
         let size = CGSize(width: 8, height: 8)
@@ -900,7 +817,7 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         XCTAssertEqual(telemetry.totals().framesPresented, 0, "nothing copied, no frame")
 
         feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-        feed.endMessage()
+        feed.endUpdate()
         canvas.display(size: size, cursor: noCursor, controlEnabled: false)
         canvas.presentFrame(at: 2)
         XCTAssertEqual(telemetry.totals().framesPresented, 1)
@@ -913,7 +830,7 @@ final class VNCFrameTelemetryWiringTests: XCTestCase {
         XCTAssertEqual(telemetry.totals().framesPresented, 1)
 
         feed.write(VNCPixelRect(x: 0, y: 0, width: 2, height: 2), pattern: rendererTestPattern(seed: 2))
-        feed.endMessage()
+        feed.endUpdate()
         canvas.presentFrame(at: 2.05)
         XCTAssertEqual(telemetry.totals().framesPresented, 2)
     }

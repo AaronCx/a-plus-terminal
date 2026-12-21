@@ -2,8 +2,7 @@ import XCTest
 
 /// Mirror of `AppStoreBuildSettingsUITests` against the BETA app (MESHYY set):
 /// the same form walk must find the meshyy toggle (and the Diagnostics rows:
-/// Scroll trace, the Monitor telemetry overlay toggle and the Monitor VNC
-/// backend picker) here. This is what
+/// Scroll trace and the Monitor telemetry overlay toggle) here. This
 /// makes the App Store test's "found nothing" mean something — a walk that
 /// cannot see the row would pass there for the wrong reason.
 ///
@@ -50,22 +49,14 @@ final class BetaBuildSettingsUITests: XCTestCase {
         XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("scroll trace") },
                       "walk never saw the Scroll trace row")
         XCTAssertTrue(texts.contains("settings.scrollTrace"), "Scroll trace row identifier not found by the walk")
-        // The Monitor telemetry overlay toggle is the section's other
-        // beta-only row. The App Store test needs no matching negative: it
-        // already asserts there is no Diagnostics section at all.
         XCTAssertTrue(texts.contains("settings.vncTelemetry"), "Monitor telemetry toggle identifier not found by the walk")
         XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Monitor telemetry overlay") },
                       "walk never saw the Monitor telemetry overlay row")
-        // The Monitor's VNC backend picker (RoyalVNC or PlusRFB, our own
-        // client) is the section's third beta-only row. The App Store test
-        // asserts that neither its identifier nor its label is there.
-        XCTAssertTrue(texts.contains("settings.vncBackend"), "Monitor VNC backend picker identifier not found by the walk")
-        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Monitor VNC backend") },
-                      "walk never saw the Monitor VNC backend row")
-        // Where the choice is made, the footer says what PlusRFB is and when
-        // a change takes effect.
-        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("applies the next time a Monitor connects. PlusRFB is our own VNC client, under test.") },
-                      "the Diagnostics footer does not say what the backend choice does")
+        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("measured on this phone and nothing leaves it") },
+                      "walk missed the Diagnostics privacy footer")
+        XCTAssertFalse(texts.contains("settings.vncBackend"), "the retired picker is present")
+        XCTAssertFalse(texts.contains { $0.localizedCaseInsensitiveContains("VNC backend") },
+                       "the retired backend label is present")
         // Same coverage landmarks as the App Store test.
         for landmark in ["Capture console output", "Customize key bar", "Third-Party Notices"] {
             XCTAssertTrue(texts.contains(landmark), "walk never reached \"\(landmark)\"")

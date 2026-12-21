@@ -22,13 +22,9 @@
 # scripts, documents and fixtures. Rule 5 reads its Swift files, which are
 # what is compiled.
 # It then checks the other direction of the seam:
-#   6. in the app, only the files listed below import RoyalVNCKit: the
-#      RoyalVNC backend and its Quality preset. Everything else talks to
-#      RemoteCore's RemoteDesktopBackend. The list may only shrink.
-#   7. in the app, only the beta switch imports PlusRFB, and that file is
-#      wholly inside `#if MESHYY`: its first line opens the condition, its
-#      last line closes it, and nothing between them closes it or leaves it
-#      by an `#else`. So the App Store target compiles none of it.
+#   6. Monitor uses only the first-party PlusRFB factory, linked through
+#      the shared app template. No legacy adapter, package or selector.
+#   7. the Windows invitation UI is wholly inside the beta condition.
 # And it runs the package's own rules (Packages/PlusRemote/scripts/check-package.sh),
 # which travel with the package when it moves: no dependencies, the import
 # allow-list, the README's API list, the clean-room list, no personal hosts.
@@ -49,19 +45,10 @@ app_name='aPlusTerminal'
 # copy_needles and icase_needles in scripts/check-no-meshyy.sh. The first
 # list is matched in any letter case. The second is matched as written: in
 # lower case those three are ordinary prose ("is still running").
-# The two lists differ by exactly one entry: that script also refuses
-# "plusrfb" in the App Store binary, and this one cannot look for it in the
-# package's sources, where every file of the PlusRFB module names its module.
-# That module is linked into the beta target only (rule 7).
-store_needles='meshyy|scroll[ -]?trace|scrollgesturetracer|buildchannel|diagnosticuploadrace|vncframetelemetry|vnctelemetry|vnc_telemetry|vnc\.telemetry|monitor telemetry overlay|frame statistics on the monitor screen|vncbackendchoice|monitor vnc backend'
-store_needles_exact='Resuming your session|Still Running|Resume Session'
-# The only app files that may import RoyalVNCKit. A ceiling: delete a line
-# in the commit that removes that file's import, never add one.
-kit_importers="aPlusTerminal/VNC/RoyalVNCConnectionAdapter.swift
-aPlusTerminal/VNC/VNCQualityPreset.swift"
-# The only app file that may import PlusRFB: the beta-only switch between
-# RoyalVNC and our own client (rule 7).
-plusrfb_importer="aPlusTerminal/VNC/VNCBackendChoice.swift"
+# PlusRFB is common to both targets. Keep app-only names out of its sources.
+store_needles='meshyy|scroll[ -]?trace|scrollgesturetracer|buildchannel|diagnosticuploadrace|vncframetelemetry|vnctelemetry|vnc_telemetry|vnc\.telemetry|monitor telemetry overlay|frame statistics on the monitor screen|vncbackendchoice|monitor vnc backend|royalvnc|cryptoswift|pcviewerscreen|pcviewermodel|pcinvitationfield|pcdisplayscrollview|pcinvitationcontrol'
+store_needles_exact='Resuming your session|Still Running|Resume Session|View Windows PC|pc\.invitation'
+plusrfb_importer="aPlusTerminal/VNC/VNCBackendFactory.swift"
 # An import line up to the module's name: at the start of a line or after a
 # semicolon, behind a block comment, attributes, an access level, a kind
 # (`import class Module.Type`). The same shape the package's own script
@@ -236,41 +223,65 @@ fail_on "This string fails the App Store binary check, and the package is linked
 fail_on "This string fails the App Store binary check, and the package is linked into the App Store target." \
     "$(hits "$pkg_swift" "$store_needles_exact")"
 
-# 6. The app reaches RoyalVNCKit only through its adapter. "?" marks a file
-#    grep could not read: it is reported, not taken for a file with no import.
-importers=$(printf '%s\n' "$repo_files" | { grep -E '^(aPlusTerminal|aPlusTerminalWidgets)/.*\.swift$' || true; } | while IFS= read -r file; do
+# 6. The first-party factory is the app's sole PlusRFB importer. Reject
+#    stale vendor references, the old switch, and accidental imports in
+#    widgets even when both schemes share a build products folder.
+app_swift=$(printf '%s\n' "$repo_files" | grep -E '^(aPlusTerminal|aPlusTerminalWidgets)/.*\.swift$' || true)
+fail_on "Remove the old VNC backend, selector or fork from the app." \
+    "$(hits "$app_swift" 'royalvnc|cryptoswift|vncbackendchoice' -i)"
+rfb_importers=$(printf '%s\n' "$app_swift" | while IFS= read -r file; do
+    [[ -n "$file" ]] || continue
     status=0
-    grep -qE "${import_prefix}RoyalVNCKit([^A-Za-z0-9_]|\$)" "$file" || status=$?
+    grep -aqE "${import_prefix}PlusRFB([^A-Za-z0-9_]|\$)" "$file" || status=$?
     if [[ $status -eq 0 ]]; then echo "$file"; elif [[ $status -gt 1 ]]; then echo "?$file"; fi
 done)
-while IFS= read -r file; do
-    [[ -z "$file" ]] && continue
-    if [[ "$file" == "?"* ]]; then
-        report "${file#?}: grep could not read it, so its imports were not checked."
-        continue
-    fi
-    printf '%s\n' "$kit_importers" | grep -qxF -- "$file" \
-        || report "$file imports RoyalVNCKit. Only the RoyalVNC backend's own files may: everything else talks to RemoteCore's RemoteDesktopBackend."
-done <<<"$importers"
+if [[ "$rfb_importers" != "$plusrfb_importer" ]]; then
+    report "Expected exactly $plusrfb_importer to import PlusRFB. Found: ${rfb_importers:-none}."
+fi
+# Read complete dependency entries. Both app targets inherit the linked
+# product from the template. Only the unit tests may use link: false.
+if ! awk '
+    function finish() {
+        if (product == "PlusRFB") {
+            if (pkg != "PlusRemote") bad=1
+            if (section == "targetTemplates:" && owner == "aPlusTerminalApp:" &&
+                (link == "" || link == "true")) shared++
+            else if (section == "targets:" && owner == "aPlusTerminalTests:" && link == "false") tests++
+            else bad=1
+        }
+        product=pkg=link=""
+    }
+    { sub(/[[:space:]]*#.*/, "") }
+    /^[[:space:]]*$/ { next }
+    # Require the project file to use normal block form for this product.
+    /PlusRFB/ && !/^        product: PlusRFB$/ { bad=1 }
+    /^[^ ]/ { finish(); section=$1; owner=""; next }
+    /^  [^ ]/ { finish(); owner=$1; next }
+    section == "targets:" && /^    templates: \[aPlusTerminalApp\]$/ {
+        if (owner == "aPlusTerminal:") beta++
+        if (owner == "aPlusTerminalAppStore:") store++
+    }
+    /^    [^ ]/ || /^      - / { finish() }
+    /^      - package: / { pkg=$3 }
+    /^        product: / { product=$2 }
+    /^        link: / { link=$2 }
+    END {
+        finish()
+        exit !(!bad && shared == 1 && tests == 1 && beta == 1 && store == 1)
+    }
+' project.yml; then
+    report "Link PlusRFB once in the shared app template and use link: false only in unit tests."
+fi
 
-# 7. PlusRFB is beta-only until step 5. Both app targets build into one
-#    products folder, so an import outside the condition might find the
-#    module by accident; this rule does not rely on the compiler for it.
-rfb_importers=$(printf '%s\n' "$repo_files" | { grep -E '^(aPlusTerminal|aPlusTerminalWidgets)/.*\.swift$' || true; } | while IFS= read -r file; do
-    status=0
-    grep -qE "${import_prefix}PlusRFB([^A-Za-z0-9_]|\$)" "$file" || status=$?
-    if [[ $status -eq 0 ]]; then echo "$file"; elif [[ $status -gt 1 ]]; then echo "?$file"; fi
-done)
-while IFS= read -r file; do
-    [[ -z "$file" ]] && continue
-    if [[ "$file" == "?"* ]]; then
-        report "${file#?}: grep could not read it, so its imports were not checked."
+# 7. Keep the invitation UI beta-only. The source gate covers the whole
+#    file, including any outer else branch. The built-app gate checks
+#    the menu, user-facing copy, and compiled UI types independently.
+for basename in PCInvitationField PCViewerScreen PCDisplay PCViewerModel; do
+    pc_source="aPlusTerminal/VNC/$basename.swift"
+    if [[ ! -f "$pc_source" ]]; then
+        report "$pc_source is missing."
         continue
     fi
-    [[ "$file" == "$plusrfb_importer" ]] \
-        || report "$file imports PlusRFB. Only $plusrfb_importer may: our own VNC client is beta-only, behind its switch."
-done <<<"$rfb_importers"
-if [[ -f "$plusrfb_importer" ]]; then
     # Depth of `#if` blocks line by line: 1 from the first line on, back to 0
     # on the last line only, and never an `#else` or `#elseif` of the outer
     # block, whose code would be compiled without MESHYY. The first return
@@ -284,15 +295,16 @@ if [[ -f "$plusrfb_importer" ]]; then
         NR == 1 { print "1: the first line is not #if MESHYY" }
         depth == 0 && NF { print NR": outside #if MESHYY" }
         END {
-            if (closed != NR) print NR": the last line does not close #if MESHYY"
+            if (NR == 0) print "empty source"
+            else if (closed != NR) print NR": the last line does not close #if MESHYY"
             else if (first_closed != NR) print first_closed": #if MESHYY closes here, before the last line"
         }
-    ' "$plusrfb_importer")
+    ' "$pc_source")
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
-        report "$plusrfb_importer:$line. The file must be wholly inside #if MESHYY, from its first line to its last."
+        report "$pc_source:$line. The file must be wholly inside #if MESHYY, from its first line to its last."
     done <<<"$outside"
-fi
+done
 
 # The package's own rules.
 if [[ -x "$pkg/scripts/check-package.sh" ]]; then

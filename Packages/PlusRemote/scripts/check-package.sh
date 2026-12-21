@@ -35,8 +35,8 @@ test_targets='PlusARDTests PlusRFBTests RemoteCoreTests'
 # Modules a source, test or script file may import. Extend it in the commit
 # that needs the framework; a module that is not Apple's or ours never goes
 # here.
-allowed_imports='CommonCrypto CoreGraphics CryptoKit Foundation IOSurface Network PlusARD PlusRFB RemoteCore Synchronization XCTest zlib'
-forbidden_sources='LibVNC TigerVNC noVNC UltraVNC Marionette iShareScreen Pippin OrchardScreen OpenScreens'
+allowed_imports='CommonCrypto CoreGraphics CryptoKit Foundation IOSurface Network PlusARD PlusRFB RemoteCore Security Synchronization XCTest zlib'
+forbidden_sources='LibVNC TigerVNC noVNC UltraVNC Marionette iShareScreen Pippin OrchardScreen OpenScreens RoyalVNCKit'
 
 fail=0
 report() { echo "FAIL: $1"; fail=1; }

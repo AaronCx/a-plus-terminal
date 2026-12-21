@@ -2,26 +2,9 @@
 import XCTest
 @testable import aPlusTerminal
 
-/// The VNC launch seed's beta fields (`backend`, `frameMarker`), which the
-/// perf runs and the live keyboard tests set: how they decode, what a seed
-/// that does not decode says, and that the backend is written both ways.
+/// Monitor seeds still configure the picture, never the client.
 @MainActor
 final class VNCSeedTests: XCTestCase {
-    private let suiteName = "VNCSeedTests"
-    private var defaults: UserDefaults!
-
-    override func setUp() {
-        super.setUp()
-        defaults = UserDefaults(suiteName: suiteName)
-        defaults.removePersistentDomain(forName: suiteName)
-    }
-
-    override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
-        defaults = nil
-        super.tearDown()
-    }
-
     private let plain = #"{"name":"perf-5901","host":"127.0.0.1","port":5901,"username":""}"#
 
     private func seed(_ json: String, file: StaticString = #filePath, line: UInt = #line) throws -> TestSeed.SeedServer {
@@ -38,21 +21,18 @@ final class VNCSeedTests: XCTestCase {
         let without = try seed(plain)
         XCTAssertEqual(without.name, "perf-5901")
         XCTAssertEqual(without.port, 5901)
-        XCTAssertNil(without.backend)
+        XCTAssertNil(without.quality)
         XCTAssertNil(without.frameMarker)
 
-        let ours = try seed(#"{"name":"perf-5901","host":"127.0.0.1","port":5901,"username":"","quality":"fast","backend":"plusrfb","frameMarker":true}"#)
-        XCTAssertEqual(ours.backend, .plusRFB)
-        XCTAssertEqual(ours.frameMarker, true)
-        XCTAssertEqual(ours.quality, .fast)
+        let marked = try seed(#"{"name":"perf-5901","host":"127.0.0.1","port":5901,"username":"","quality":"fast","pointer":"touch","frameMarker":true}"#)
+        XCTAssertEqual(marked.frameMarker, true)
+        XCTAssertEqual(marked.quality, .fast)
+        XCTAssertEqual(marked.pointer, .touch)
 
-        let shipping = try seed(#"{"name":"perf-5901","host":"127.0.0.1","port":5901,"username":"","backend":"royalvnc","frameMarker":false}"#)
-        XCTAssertEqual(shipping.backend, .royalVNC)
-        XCTAssertEqual(shipping.frameMarker, false)
+        let unmarked = try seed(#"{"name":"perf-5901","host":"127.0.0.1","port":5901,"username":"","frameMarker":false}"#)
+        XCTAssertEqual(unmarked.frameMarker, false)
     }
 
-    /// A seed that does not decode is not used, and the reason names the
-    /// field, so the run's log says why no monitor opened.
     func testASeedThatDoesNotDecodeSaysWhichField() {
         for (field, json) in [
             ("backend", #"{"name":"perf-5901","host":"127.0.0.1","port":5901,"username":"","backend":"PlusRFB"}"#),
@@ -66,21 +46,12 @@ final class VNCSeedTests: XCTestCase {
         }
     }
 
-    /// Both ways, as the quality: a seed that names no backend gets RoyalVNC
-    /// over a PlusRFB an earlier run left, so one run cannot leave the next
-    /// on the wrong backend.
-    func testTheBackendIsWrittenBothWays() throws {
-        let settings = AppSettings(defaults: defaults)
-        settings.vncBackend = .plusRFB
-
-        TestSeed.applyVNCBackend(of: try seed(plain), to: settings)
-        XCTAssertEqual(settings.vncBackend, .royalVNC, "a seed without a backend left PlusRFB chosen")
-        XCTAssertEqual(defaults.string(forKey: VNCBackendChoice.defaultsKey), "royalvnc")
-
-        TestSeed.applyVNCBackend(of: try seed(#"{"name":"perf-5901","host":"127.0.0.1","port":5901,"username":"","backend":"plusrfb"}"#),
-                                 to: settings)
-        XCTAssertEqual(settings.vncBackend, .plusRFB)
-        XCTAssertEqual(defaults.string(forKey: VNCBackendChoice.defaultsKey), "plusrfb")
+    func testObsoleteSelectorsAreRejectedEvenWhenTheyNameTheCurrentClient() {
+        for value in [#""plusrfb""#, #""other""#, "null", "false"] {
+            let invalid = String(plain.dropLast()) + #","backend":\#(value)}"#
+            XCTAssertThrowsError(try TestSeed.decodeVNCSeed(invalid).get())
+        }
+        XCTAssertNoThrow(try TestSeed.decodeVNCSeed(plain).get())
     }
 }
 #endif

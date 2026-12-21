@@ -101,8 +101,7 @@ extension VNCPointerAction {
 }
 
 /// A backend's disconnect error → the session's human-readable failure and
-/// its retry rule. The sentence is the backend's own (for RoyalVNC, the SDK's
-/// LocalizedError description, brief §4.2).
+/// its retry rule. The message comes from the backend's typed error.
 enum VNCErrorMapper {
     static func isAuthenticationFailure(_ error: RemoteBackendError?) -> Bool {
         error?.category == .authentication
@@ -189,7 +188,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
               Date() >= inputPriorityUntil else { return }
         cursorPosition = VNCCursorBridge.framebufferPoint(for: sample, framebuffer: framebufferSize)
     }
-    /// Draws the remote screen: fed straight from the SDK's threads by every
+    /// Draws the remote screen: fed straight from the decoder by every
     /// connection this session opens, presented by the Monitor's canvas with
     /// Metal. One for the session's whole life, so a reconnect keeps showing
     /// the last frame until the new connection has one.
@@ -669,16 +668,6 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// One automatic reconnect per unexpected drop (mirrors the SSH retry
     /// spirit without a full backoff loop); further failures surface.
     private var reconnectAttempted = false
-    #if MESHYY
-    /// Beta builds: the backend the one quiet retry connects with, a new one
-    /// of the kind that dropped (`VNCBackendChoice(builtAs:)`). So a Monitor
-    /// that is up never moves to another backend by itself, whatever Settings
-    /// has named since it connected; every connect a person starts (open,
-    /// Retry, Reconnect, a Quality save) asks the factory, which reads
-    /// Settings. Nil for a backend of a test's own: the factory builds that.
-    @ObservationIgnored private var quietRetryBackend: (any RemoteDesktopBackend)?
-    #endif
-    private var suspending = false
 
     nonisolated static func == (lhs: VNCMonitorSession, rhs: VNCMonitorSession) -> Bool {
         lhs.id == rhs.id
@@ -713,7 +702,6 @@ final class VNCMonitorSession: Identifiable, Hashable {
 
     func connect() {
         guard state == .idle || state == .suspended || isFailed else { return }
-        suspending = false
         // A fresh user-initiated connect earns a fresh quiet-retry budget,
         // same as retry().
         reconnectAttempted = false
@@ -736,10 +724,8 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// with the new settings. A suspended or failed monitor only takes the
     /// entry: its Reconnect or Retry connects with it.
     func reconnect(applying server: Server) {
-        // While the old connection is still up. On RoyalVNC what is queued
-        // in the turn of a disconnect is never written, so whoever needs
-        // these releases to arrive sends them a moment earlier
-        // (`VNCMonitorManager.afterReleasingInput`).
+        // Send releases while the old connection is still up. The manager
+        // allows time for them to leave in afterReleasingInput.
         releaseAllInput()
         guard server.id == self.server.id, state != .closed else { return }
         self.server = server
@@ -764,8 +750,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
         guard state.isActiveConnection else { return }
         // Best effort, as in `reconnect(applying:)`.
         releaseAllInput()
-        suspending = true
-        connection?.disconnect()
+        disconnectCurrentBackend()
         state = .suspended
     }
 
@@ -776,9 +761,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
         cursorBridge?.stop()
         cursorBridge = nil
         cursorBridgeSource = nil
-        connection?.delegate = nil
-        connection?.disconnect()
-        connection = nil
+        disconnectCurrentBackend()
         // Terminal: the textures go now, even if something (SwiftUI's last
         // full-screen cover item) keeps this object a while longer.
         framebufferRenderer.releaseResources()
@@ -789,26 +772,27 @@ final class VNCMonitorSession: Identifiable, Hashable {
         return false
     }
 
+    /// Retire the connection before its asynchronous close. A user can
+    /// reconnect while the old close is still in flight. Pending callbacks
+    /// must belong to neither the paused session nor the next attempt.
+    private func disconnectCurrentBackend() {
+        let previous = connection
+        connection = nil
+        previous?.delegate = nil
+        previous?.disconnect()
+    }
+
     private func openConnection(as newState: VNCMonitorSessionState) {
-        connection?.delegate = nil
-        connection?.disconnect()
-        #if MESHYY
-        let fresh = quietRetryBackend ?? makeConnection(server)
-        quietRetryBackend = nil
-        #else
+        disconnectCurrentBackend()
         let fresh = makeConnection(server)
-        #endif
-        // Before connect(): that is when the adapter makes itself the
-        // renderer's source and installs the SDK's per-message handler.
+        // Each connection captures its sinks when connect() starts.
         fresh.frameSink = framebufferRenderer
         #if MESHYY
-        // Handed over before connect(): that is when the adapter installs the
-        // SDK hook, which cannot be changed once the connection is running.
         frameTelemetry.reset()
         // The preset this connection was built with, and the backend that
         // was built, so a perf log says which ran.
         frameTelemetry.recordQuality(server.effectiveVNCQuality)
-        frameTelemetry.recordBackend(VNCBackendChoice.shortName(of: fresh))
+        frameTelemetry.recordBackend(VNCBackendFactory.shortName(of: fresh))
         fresh.statsSink = frameTelemetry
         #endif
         connection = fresh
@@ -891,11 +875,6 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
         // The connection is gone: there is nobody to send a release to.
         forgetInput()
         if state == .closed { return }
-        if suspending {
-            suspending = false
-            state = .suspended
-            return
-        }
         if let error {
             if VNCErrorMapper.isAuthenticationFailure(error) {
                 state = .failed(VNCErrorMapper.message(for: error))
@@ -903,13 +882,6 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
                 // One quiet retry for a transport blip on an established
                 // monitor; a second failure lands on the failure card.
                 reconnectAttempted = true
-                #if MESHYY
-                // Beta builds: the same backend as the connection that
-                // dropped, not the one Settings may name by now.
-                quietRetryBackend = connection.flatMap { dropped in
-                    VNCBackendChoice(builtAs: dropped)?.makeBackend(for: server)
-                }
-                #endif
                 openConnection(as: .reconnecting)
             } else {
                 state = .failed(VNCErrorMapper.message(for: error))

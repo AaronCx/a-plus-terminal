@@ -43,8 +43,7 @@ check-appstore:
 check-deps:
 	./scripts/check-deps.sh
 
-# The rules that keep Packages/PlusRemote ready to move to its own repo, and
-# RoyalVNC behind RemoteDesktopBackend. Bash only.
+# Keep the package independent and the Monitor on the first-party backend.
 check-plusremote:
 	./scripts/check-plusremote.sh
 

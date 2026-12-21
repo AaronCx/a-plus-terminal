@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
 # a+Terminal: the dependency policy, CI-enforced.
 #
-# The allowed list is closed: SwiftTerm, Citadel (with what it pulls in),
-# Aaron's own Meshyy, the vendored RoyalVNCKit with its CryptoSwift fork
-# (both go when our own VNC client replaces them), and Aaron's own in-repo
-# package Packages/PlusRemote, which has no dependencies at all. A new
-# dependency is a design decision, not a commit, so this gate fails when one
-# appears by any of the ways it can arrive:
+# The closed list includes SwiftTerm, Citadel and its dependencies, Meshyy
+# and the dependency-free local package Packages/PlusRemote. A new package
+# needs a design review. This gate checks the following sources.
 #   1. a new remote package, direct or transitive: a new identity in the
 #      app's Package.resolved;
 #   2. a new package in project.yml: any entry under `packages:`, in any
@@ -19,9 +16,9 @@
 #      written to Package.resolved);
 #   5. a prebuilt or Carthage framework among a target's dependencies in
 #      project.yml, wherever in the entry its key is written.
-# It also fails on a new Package.swift or Package.resolved anywhere in the
-# repo, on an app lockfile without pins, on a second folder under Vendor/,
-# on a .gitmodules file, and on a project.yml that includes another spec
+# The gate rejects unexpected manifests and lockfiles, unpinned
+# app resolutions, third-party sources under Vendor/,
+# submodules and a project.yml that includes another spec
 # file (this gate reads project.yml alone).
 #
 # Usage: scripts/check-deps.sh [root]
@@ -30,9 +27,7 @@
 # CI runs it a second time after package resolution, to catch a lockfile
 # that resolution rewrote.
 #
-# When a dependency is removed, delete its line below in the same pull
-# request (step 5 of the remote desktop plan removes `cryptoswift`, the
-# RoyalVNCKit package entry and Vendor/royalvnc/Package.swift).
+# Remove the corresponding entries here when retiring a dependency.
 set -euo pipefail
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 cd "$root"
@@ -42,7 +37,6 @@ cd "$root"
 # of the URL, so a fork under the same name would otherwise pass.
 allowed_pins='bigint https://github.com/attaswift/bigint
 citadel https://github.com/orlandos-nl/citadel
-cryptoswift https://github.com/royalapplications/cryptoswift
 meshyy https://github.com/aaroncx/meshyy
 swift-argument-parser https://github.com/apple/swift-argument-parser
 swift-asn1 https://github.com/apple/swift-asn1
@@ -58,19 +52,13 @@ swiftterm https://github.com/migueldeicaza/swiftterm'
 # name, kind (url or path), value: the `packages:` block of project.yml.
 allowed_packages='Citadel url https://github.com/orlandos-nl/Citadel.git
 SwiftTerm url https://github.com/migueldeicaza/SwiftTerm.git
-RoyalVNCKit path Vendor/royalvnc
 Meshyy url https://github.com/AaronCx/meshyy.git
 PlusRemote path Packages/PlusRemote'
 
-allowed_manifests='Packages/PlusRemote/Package.swift
-Vendor/royalvnc/Package.swift'
+allowed_manifests='Packages/PlusRemote/Package.swift'
 
 app_lockfile='aPlusTerminal.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
-# The second one is a stale copy inside the vendored tree. The build does not
-# read it. If a tool rewrites it, restore it (git checkout -- <file>); never
-# commit the rewrite.
-allowed_lockfiles="$app_lockfile
-Vendor/royalvnc/Package.resolved"
+allowed_lockfiles="$app_lockfile"
 
 fail=0
 failures=0
@@ -104,7 +92,7 @@ fi
 while IFS= read -r lockfile; do
     [[ -n $lockfile ]] || continue
     listed "$lockfile" "$allowed_lockfiles" \
-        || bad "$lockfile: a Package.resolved outside the known two. Packages/PlusRemote has no dependencies and must not have one."
+        || bad "$lockfile: only the app's Package.resolved is allowed. Packages/PlusRemote has no dependencies."
     [[ -f $lockfile ]] || continue
     status=0
     pins=$(python3 -I -c '
@@ -194,21 +182,13 @@ if [[ -f project.yml ]]; then
     fi
 fi
 
-# 3. Manifests: only the known ones, with only the known remote dependency,
-#    counted by occurrence (two can share a line), and with no target kind
-#    that brings in code from elsewhere. A call is recognised with or without
-#    white space before its parenthesis: both compile.
+# 3. Only the first-party package manifest, with no dependencies or
+#    target kind that brings in code from elsewhere.
 while IFS= read -r manifest; do
     [[ -n $manifest ]] || continue
-    listed "$manifest" "$allowed_manifests" || bad "$manifest: a package manifest outside the known two."
+    listed "$manifest" "$allowed_manifests" || bad "$manifest: only the PlusRemote manifest is allowed."
 done < <(files | grep -E '(^|/)Package(@swift-[0-9.]+)?\.swift$' || true)
 
-if [[ -f Vendor/royalvnc/Package.swift ]]; then
-    count=$(grep -oE '\.package[[:space:]]*\(' Vendor/royalvnc/Package.swift | grep -c . || true)
-    if [[ $count -ne 1 ]] || ! grep -qF '.package(url: "https://github.com/royalapplications/CryptoSwift.git"' Vendor/royalvnc/Package.swift; then
-        bad "Vendor/royalvnc/Package.swift: expected exactly one dependency, the CryptoSwift fork; found $count \".package(\" entries."
-    fi
-fi
 if [[ -f Packages/PlusRemote/Package.swift ]]; then
     lines=$(grep -nE '\.package[[:space:]]*\(' Packages/PlusRemote/Package.swift || true)
     [[ -z $lines ]] || bad "Packages/PlusRemote/Package.swift declares a dependency; the package has none, by rule: $lines"
@@ -221,12 +201,12 @@ while IFS= read -r manifest; do
     [[ -z $lines ]] || bad "$manifest declares a binary target, a system library target or a plugin. Each brings in code that Package.resolved never lists: $lines"
 done <<<"$allowed_manifests"
 
-# 4. No other way in: one vendored tree, no submodules.
+# 4. Neither submodules nor vendored sources are allowed. Include the Git
+#    index so an excluded path in a sparse checkout cannot escape review.
 [[ ! -e .gitmodules ]] || bad ".gitmodules exists: submodules are not allowed."
-while IFS= read -r vendored; do
-    [[ -n $vendored ]] || continue
-    [[ $vendored == royalvnc ]] || bad "Vendor/$vendored: only Vendor/royalvnc is allowed."
-done < <(files | sed -n 's|^Vendor/\([^/]*\)/.*|\1|p' | sort -u)
+if [[ -n "$(files | grep -iE '^Vendor(/|$)' || true)" ]]; then
+    bad "Vendor/ contains tracked or unignored files. Use the approved packages."
+fi
 
 if [[ $fail -eq 0 ]]; then
     echo "OK: dependencies are the allowed list (lockfile pins, project.yml packages and target dependencies, manifests)."

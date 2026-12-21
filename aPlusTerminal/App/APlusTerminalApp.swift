@@ -123,8 +123,7 @@ struct APlusTerminalApp: App {
         #if DEBUG
         AgentAlertProbe.shared.start()
         TestSeed.applyIfRequested(servers: servers, keys: keys, router: router, settings: settings)
-        TestSeed.applyVNCIfRequested(servers: servers, passwords: passwords, vncManager: vncMonitors,
-                                     settings: settings)
+        TestSeed.applyVNCIfRequested(servers: servers, passwords: passwords, vncManager: vncMonitors)
         #endif
     }
 

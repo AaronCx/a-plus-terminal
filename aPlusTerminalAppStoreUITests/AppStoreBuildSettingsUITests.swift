@@ -58,8 +58,10 @@ final class AppStoreBuildSettingsUITests: XCTestCase {
         let diagnostics = texts.filter { $0.caseInsensitiveCompare("Diagnostics") == .orderedSame }
         XCTAssertTrue(diagnostics.isEmpty, "the scroll-trace \"Diagnostics\" section is present")
         XCTAssertFalse(texts.contains("settings.scrollTrace"), "the Scroll trace row is present")
-        // Nor the Monitor's VNC backend picker: PlusRFB, our own client, is
-        // beta-only until it replaces RoyalVNC (the beta mirror sees it).
+        XCTAssertFalse(texts.contains("settings.vncTelemetry"), "the Monitor telemetry toggle is present")
+        XCTAssertFalse(texts.contains { $0.localizedCaseInsensitiveContains("Monitor telemetry overlay") },
+                       "the beta telemetry label is present")
+        // Both targets use the first-party client. Neither offers a switch.
         XCTAssertFalse(texts.contains("settings.vncBackend"), "the Monitor VNC backend picker is present")
         let backendHits = texts.filter {
             $0.localizedCaseInsensitiveContains("VNC backend") || $0.localizedCaseInsensitiveContains("PlusRFB")

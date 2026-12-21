@@ -24,10 +24,9 @@
 #      like "meshyy", type names survive -O, so these hold on an archive too).
 #      The same goes for the other beta-only diagnostic, the Monitor telemetry
 #      overlay: its Settings copy and its type and symbol names
-#      (VNCFrameTelemetry, VNCTelemetryOverlay, vncTelemetryOverlay); and for
-#      the beta-only switch to our own VNC client: its Settings label, its
-#      type (VNCBackendChoice), and PlusRFB itself, every symbol, type name
-#      and string of the module, until step 5 makes it the default;
+#      (VNCFrameTelemetry, VNCTelemetryOverlay, vncTelemetryOverlay), the
+#      retired VNC backend selector, and the beta Windows viewer UI. Both
+#      app targets use the same first-party PlusRFB module.
 #   3. no Meshyy framework or file anywhere in the bundle;
 #   4. `otool -L` links nothing Meshyy;
 #   5. no QUIC symbol is imported from Network.framework. Plain "quic" STRINGS
@@ -91,9 +90,8 @@ copy_needles=("Use meshyy" "meshyyd" "Resuming your session" "Still Running" "Re
 # toggle's label, a phrase from its footer, and the overlay's accessibility id.
 # The first two are longer than 15 bytes, so they also hold on an archive.
 copy_needles+=("Monitor telemetry overlay" "frame statistics on the Monitor screen" "vnc.telemetry")
-# The Monitor's VNC backend switch (Settings → Diagnostics): the picker's
-# label, 19 bytes, so it also holds on an archive.
-copy_needles+=("Monitor VNC backend")
+# The retired selector and the beta-only PC invitation UI.
+copy_needles+=("Monitor VNC backend" "View Windows PC" "pc.invitation")
 # Distinctive enough to match in any case — also catches prose such as a
 # privacy-policy paragraph about "the optional scroll trace". The rest are the
 # scroll trace's type/symbol names (ScrollTrace*, scrollTrace*, the tracer, the
@@ -105,21 +103,11 @@ icase_needles=("scroll trace" "aplus-scroll-trace" "scrolltrace" "scrollgesturet
 # what is nested in it, such as its CallbackTimer; VNCTelemetryOverlay), the
 # setting and its key (vncTelemetryOverlay, settings.vncTelemetry) and the
 # DEBUG launch seam (…_TEST_VNC_TELEMETRY).
-# The vendored SDK's per-message hook that feeds it (framebufferUpdateHandler,
-# FramebufferUpdateInfo with its duration, readWaitDuration and byteCount, the
-# opt-in measuresFramebufferUpdateReads) is NOT a needle: RoyalVNCKit is
-# compiled once for both targets, and the hook is a general end-of-message
-# signal with timings any client could use, not telemetry.
 icase_needles+=("vncframetelemetry" "vnctelemetry" "vnc_telemetry")
-# PlusRFB, our own VNC client, is linked into the beta target only until step 5
-# makes it the default, and the switch that chooses it is beta-only for good:
-# the module's name (in every one of its symbols and type names) and the
-# switch's type and settings key (VNCBackendChoice, vncBackendChoice).
-# scripts/check-plusremote.sh keeps the same list for the package's sources
-# minus exactly one entry, "plusrfb": every file of the PlusRFB module names
-# its module, and that module is not linked into the App Store target. Step 5
-# deletes "plusrfb" here.
-icase_needles+=("plusrfb" "vncbackendchoice")
+# PlusRFB is shared. The old client, its selector and beta-only viewer
+# UI must stay out of the App Store binary and text resources.
+icase_needles+=("royalvnc" "cryptoswift" "vncbackendchoice"
+                "pcviewerscreen" "pcviewermodel" "pcinvitationfield" "pcdisplayscrollview" "pcinvitationcontrol")
 quic_symbols='NWProtocolQUIC|NWParametersC4quic|_nw_quic_|nw_protocol_copy_quic|nw_protocol_options_is_quic'
 
 plist_value() {  # plist_value <plist> <key> — prints the value as JSON, or nothing

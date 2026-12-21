@@ -55,10 +55,10 @@ Also forbidden: copying another project's prose, tables of constants or test
 vectors wholesale, and pasting text from the iShareScreen write-up into this
 repository.
 
-RoyalVNCKit is the one implementation that may be read, because it is MIT
-licensed and a+Terminal ships it today. Read it to understand what the app
-does now. Do not port it file by file: write ours fresh from the protocol
-notes.
+The former exception for the MIT-licensed RoyalVNCKit shipped by earlier
+versions has ended. Its citations in the protocol notes preserve the origin
+of earlier observations. Do not open, fetch, search for or copy its
+implementation for new work. Use the allowed sources above.
 
 If you are not sure whether a source is allowed, it is not. Stop and ask
 Aaron.

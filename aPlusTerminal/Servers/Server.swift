@@ -19,7 +19,7 @@ enum VNCAuthMethod: String, Codable {
 /// How a VNC monitor trades picture quality against data: the per-monitor
 /// Quality setting. Lives here, not with the VNC code, because the widget
 /// compiles this file; the settings each preset sends are in
-/// `VNCQualityPreset`, which only the app has.
+/// `VNCBackendFactory`, which only the app has.
 enum VNCQuality: String, Codable, CaseIterable {
     case sharp
     case balanced

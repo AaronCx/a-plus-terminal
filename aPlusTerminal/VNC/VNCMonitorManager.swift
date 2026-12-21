@@ -42,17 +42,7 @@ final class VNCMonitorManager {
     ) {
         self.passwords = passwords
         self.inputClock = inputClock
-        self.makeConnection = makeConnection ?? { server in
-            #if MESHYY
-            // Beta builds: the backend a tester chose in Settings, read
-            // anew for every connect a person starts (`VNCBackendChoice`).
-            // The session's one quiet retry after a drop does not come
-            // here: it rebuilds the backend that dropped.
-            return VNCBackendChoice.current.makeBackend(for: server)
-            #else
-            return RoyalVNCConnectionAdapter(server: server)
-            #endif
-        }
+        self.makeConnection = makeConnection ?? { VNCBackendFactory.makeBackend(for: $0) }
         self.resolveServer = { [weak serverStore] id in serverStore?.server(for: id) }
         self.sshServers = sshServers ?? { [weak serverStore] in
             (serverStore?.servers ?? []).filter { $0.kind == .ssh }
@@ -163,9 +153,8 @@ final class VNCMonitorManager {
     // MARK: Input that must be let go first
 
     /// How long releases get before the connection they were sent on is
-    /// closed. RoyalVNC never writes what is still queued when it is told to
-    /// disconnect, and its send loop takes one event every turn (it sleeps
-    /// 10 ms when it finds nothing). A choice, not a measurement.
+    /// closed. Give an asynchronous send time to drain, even when the last
+    /// event was itself a release and there is nothing else held down.
     static let releaseDrain: TimeInterval = 0.1
 
     /// Releases what is down on `session`'s host, then runs `action` once

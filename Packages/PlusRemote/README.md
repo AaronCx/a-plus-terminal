@@ -6,7 +6,7 @@ dependencies beyond Apple's system frameworks. MIT licensed.
 | Product | What it is | State |
 |---|---|---|
 | `RemoteCore` | The interface every backend is written against: connection state, input events, keysyms, the keyboard layer, frame surfaces, statistics. | In use by a+Terminal. |
-| `PlusRFB` | Our own RFB (VNC) client. | A whole client, written from `docs/protocol/rfb.md`. In a+Terminal's test builds, behind a switch; not in an App Store build yet. It has: no login, the VNC password, and the account login of a Mac (security type 30, with our own small integer arithmetic); Raw, CopyRect, Hextile and ZRLE; pointer shapes; changes of size; the clipboard. Still to come: Tight with JPEG, continuous updates, and asking a host for a size. |
+| `PlusRFB` | Our own RFB (VNC) client. | The Monitor client in both app targets on this test branch. Supports no login, VNC password or Mac account login (security type 30), Raw, CopyRect, Hextile, ZRLE, cursor shapes, resize and clipboard. A separate view-only invitation API uses pinned TLS and fixed-size Raw updates. Tight with JPEG, continuous updates and requesting a display size remain open. |
 | `PlusARD` | Our own Apple Screen Sharing client. | Placeholder. Not started. |
 
 The package stands alone. It builds and tests with nothing else checked out,
@@ -207,6 +207,21 @@ In the module `PlusRFB`:
   password alone (`password`) for the VNC password, a name and a password
   (`usernameAndPassword`) for the account login of a Mac. A host that offers
   the account login is never answered with the VNC password.
+- `InvitedViewer` (nested in `PlusRFBBackend`, main actor) starts one
+  view-only session with `init(consuming:reducedColour:receive:)`. It
+  consumes the invitation bytes even on rejection. An invalid line returns
+  nil before connecting. The claim goes over certificate-pinned TLS, with
+  up to two minutes for host approval. Raw updates use 32-bit colour by
+  default or 16-bit colour when requested. Call `cancel()` to end the
+  attempt. There is no input, clipboard, credential request or retry on
+  this interface. See [the invitation protocol](docs/protocol/rfb.md).
+- `Event` (nested in `InvitedViewer`) reports `waitingForApproval`,
+  `receiving`, `frame(CGImage)` and `ended(Failure)` on the main actor.
+  Images are complete snapshots. An empty update keeps the session alive
+  without emitting a duplicate picture. Cancellation silences callbacks.
+- `Failure` (nested in `InvitedViewer`) has four local categories,
+  `wrongCertificate`, `timedOut`, `unavailable` and `incompatible`.
+  A close while waiting does not reveal why the host closed.
 
 ## Where the protocol knowledge comes from
 

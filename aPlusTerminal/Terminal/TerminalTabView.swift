@@ -12,6 +12,9 @@ struct TerminalTabView: View {
     @State private var editingServer: Server?
     @State private var addingServer = false
     @State private var addingMonitor = false
+    #if MESHYY
+    @State private var viewingPC = false
+    #endif
     @State private var discovering = false
     @State private var discoveredServer: Server?
     @State private var reachability = ReachabilityStore()
@@ -172,6 +175,14 @@ struct TerminalTabView: View {
                         } label: {
                             Label("Add Monitor (VNC)", systemImage: "display")
                         }
+                        #if MESHYY
+                        Button {
+                            viewingPC = true
+                        } label: {
+                            Label("View Windows PC", systemImage: "pc")
+                        }
+                        .accessibilityIdentifier("pc.join")
+                        #endif
                         Button {
                             discovering = true
                         } label: {
@@ -196,6 +207,11 @@ struct TerminalTabView: View {
             .sheet(isPresented: $addingMonitor) {
                 VNCMonitorEditView()
             }
+            #if MESHYY
+            .fullScreenCover(isPresented: $viewingPC) {
+                PCViewerScreen()
+            }
+            #endif
             .sheet(item: $editingServer) { server in
                 if server.kind == .vncMonitor {
                     VNCMonitorEditView(server: server)
@@ -256,6 +272,9 @@ struct TerminalTabView: View {
         // keyboard out from under Settings' own text fields (key name, agent
         // profiles) the moment they opened it.
         guard router.selectedTab == .terminal else { return }
+        #if MESHYY
+        guard !viewingPC else { return }
+        #endif
         // A sheet or the monitor cover owns the screen, and its fields are
         // entitled to a keyboard.
         guard path.isEmpty, !addingServer, !addingMonitor, !discovering,

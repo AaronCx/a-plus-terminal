@@ -46,12 +46,11 @@ opening sentence of a subsection and cover all of it (sections 1.5 and 1.7).
   copy as it stood on 2026-12-12. This is never a protocol fact by itself,
   and every such note carries that caveat. Three things to know when
   following one:
-  - The vendored copy is deleted when PlusRFB replaces it, and this package
-    never contained it. From then on a note of this kind can be followed only
-    in the upstream release named above, by the file name and by what the
-    sentence beside the note says the code does. For that reason the
-    sentence beside each such note is written to say in words what the kit
-    does, so that nothing depends on the reader opening the file.
+  - The first app removed the vendored copy when PlusRFB replaced it on
+    the test branch. This package never contained it. The references
+    preserve attribution for earlier observations, made while the app
+    shipped the kit. Each accompanying sentence describes the behaviour
+    in words. Do not consult that implementation for new work.
   - Where the app patched a file, the vendored copy has lines that upstream
     has not, and upstream's line numbers differ. Of the files cited here that
     holds for `VNCConnection.swift` and `VNCConnection+Receive.swift` (the
@@ -237,7 +236,7 @@ Tab and Return of section 1.2. [RFC 6143, section 7.5.4]
 
 The RFC has no Command key and no Windows key. `RemoteCore` sends `0xFFEB`
 and `0xFFEC` for them, left and right. We first met the two numbers as the
-Command keys of RoyalVNCKit, which may be read. What they are rests on our
+Command keys of RoyalVNCKit under the former exception. What they are rests on our
 own capture:
 
 - `0xFFEB` arrived under the name `Super_L` and `0xFFEC` under the name
@@ -2912,7 +2911,7 @@ patch's comments call -232 an extension of another VNC project, one whose
 implementation we may not read. Nothing in the app records where the layout
 was learnt: not the patch, not the commit that added it (2026-07-24), not
 the manifest's list of patches. So this is not a fact from the one
-implementation we are allowed to read, and it is not from either
+implementation then covered by the exception, and it is not from either
 specification or from a capture of ours. By the package's rule a fact needs
 one of those before code relies on it.
 [the vendored copy's manifest, its list of source patches, and the first
@@ -5218,3 +5217,62 @@ gradient vectors G1 to G4, the reset vectors Z4 and Z5, ZRLE's plain
 run-length tile, the VNC authentication responses, and the zlib pictures of
 section 7.9. The type 30 exchange is made up too; one Mac has accepted every
 login our client made from the same rules (section 18.8).
+
+## 21. The APV1 invitation profile
+
+This is a separate, view-only connection. Its outer exchange, limits and
+selection of RFB features are our choices for two cooperating endpoints.
+They do not change what a general RFB host is allowed to do. [our choice]
+
+### 21.1 One invitation, one channel
+
+A person enters one ASCII line. Its five fields are separated by exactly
+one space. They are the literal APV1, a numeric IPv4 address, a TCP port,
+the SHA-256 digest of the complete leaf certificate in DER, and a random
+one-use token. The last two fields are 64 and 32 lower-case hexadecimal
+digits respectively. The octets and port are unsigned decimal without
+leading zeroes. Accept only the three private IPv4 ranges and the shared
+address range with first octet 100 and second octet 64 through 127. The
+single loopback address 127.0.0.1 is reserved for local synthetic tests.
+Ports run from 1024 through 65535. There is no URL or name lookup.
+[our choice]
+
+Open one TLS connection with a minimum of TLS 1.2. Require the peer's
+certificate, compare the first certificate's full DER digest to the
+invitation, and wait for both that match and TLS readiness. This invitation
+supplies the trust decision. There is no learning a pin, session resumption,
+client identity, cleartext mode or second connection. Only then send APV1,
+one space, the token in its original hexadecimal form and one LF. Never
+send the address, port, digest, Windows credentials or any other text.
+Discard the invitation. A host must consume the matching token once,
+obtain approval at the PC and only then send the greeting. Closure means
+stop. The viewer can cancel while waiting up to two minutes for the
+greeting. [our choice, Apple developer documentation,
+`sec_protocol_options_set_min_tls_protocol_version`,
+`sec_protocol_options_set_verify_block` and `SecTrustCopyCertificateChain`]
+
+### 21.2 The inner RFB stream
+
+Stay on that same channel. Require exactly version 3.8 in both directions,
+the single offer of type 1, choice 1 and a successful SecurityResult. The
+outer exchange has already authorized this connection. Refuse any other
+offer, including a choice between 1 and another method. Send shared
+ClientInit. Read the fixed ServerInit and discard the name (up to 4096 bytes) without
+displaying or retaining it. [sections 3.2, 3.4, 3.6 and 3.8 to 3.10, our choice]
+
+Use a fixed screen up to 4096 pixels on either side and 9 million pixels
+in all. The host starts in the 32-bit format of section 4.4. Request
+that format or its 16-bit alternative, list only Raw, then ask for the
+entire picture. Issue one request at a time. Each reply is one in-bounds,
+nonempty Raw rectangle or a zero-rectangle heartbeat. The first picture
+covers the entire screen. After that request incremental updates over the
+same extent, including after an empty reply. An unchanged host should
+answer within one second. Heartbeats do not publish a new picture.
+No extensions, resize, clipboard, key or pointer messages are exchanged.
+[sections 3.11, 4.4, 5.1 to 5.3, 6.1 and 7.1 to 7.2, our choice]
+
+Allow 15 seconds for connection and claim, 120 for the greeting, 30 for
+the rest of setup including the first full frame and 30 per later update.
+Reading another fragment does not extend a deadline. Pause for 100 ms
+before requesting another update to bound the rate of immediate replies.
+[our choice]

@@ -19,12 +19,11 @@ encodes.
   The rest of that package, `RemoteCore` included, is outside the list. If your change legitimately needs network
   access, it belongs in an audited layer — or the allowlist grows in the same
   PR, where a reviewer sees both.
-- **Dependency policy is closed.** SwiftTerm, Citadel, swift-crypto, meshyy,
-  XcodeGen (build-time), and the vendored RoyalVNCKit. Proposing a new
-  dependency is a design discussion, not a commit, and
-  `scripts/check-deps.sh` fails the build on one. `Packages/PlusRemote` is
-  the project's own code with no dependencies; it has its own rules in
-  `Packages/PlusRemote/CLAUDE.md`, including which sources may be read.
+- **Review new dependencies before adding them.** The approved list covers
+  SwiftTerm, Citadel and its dependencies, Meshyy and XcodeGen at build time.
+  `scripts/check-deps.sh` checks packages and pins and rejects vendored trees.
+  `Packages/PlusRemote` is first-party and has no package dependencies.
+  Read `Packages/PlusRemote/CLAUDE.md` for its clean-room source rules.
 - **The Xcode project is generated.** Edit `project.yml`, run
   `make generate`; never commit `aPlusTerminal.xcodeproj` edits.
 - **Tests ride with the change.** Live meshyy tests skip cleanly on machines
@@ -36,12 +35,14 @@ encodes.
   Store candidate) does neither. CI builds both, runs the App Store Settings
   UI test, and fails if `scripts/check-no-meshyy.sh` finds meshyy or the
   scroll trace in the App Store binary.
-- **So is PlusRFB, our own VNC client, until it becomes the default.** The
-  beta target links it, and Settings, Diagnostics, Monitor VNC backend
-  chooses between it and RoyalVNC (RoyalVNC by default). Only
-  `aPlusTerminal/VNC/VNCBackendChoice.swift` imports it, inside `#if MESHYY`
-  from its first line to its last; `scripts/check-plusremote.sh` and
-  `scripts/check-no-meshyy.sh` hold the App Store target to none of it.
+- **Both app targets use PlusRFB.** The Monitor has one backend.
+  Only `aPlusTerminal/VNC/VNCBackendFactory.swift` imports PlusRFB in the app.
+  Keep the Windows invitation UI and Monitor telemetry inside `#if MESHYY`.
+  `scripts/check-plusremote.sh` checks the source boundary and
+  `scripts/check-no-meshyy.sh` checks the App Store binary.
+- **The [Windows host](Windows/APlusVNC/README.md)** uses .NET and the
+  Windows SDK. Run its synthetic loopback checks on Windows. Never include
+  invitations, screenshots of personal windows or device addresses in a PR.
 
 ## Building
 

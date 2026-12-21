@@ -1,10 +1,8 @@
 # Export compliance (encryption)
 
-a+Terminal uses only **standard, published encryption algorithms**: for SSH,
-and for signing in to the computer the Monitor watches. It contains no
-proprietary algorithm. Part of that cryptography is not the operating
-system's: the SSH library brings a copy of BoringSSL, and the VNC library has
-DES and AES of its own. The fact sheet below lists it.
+This inventory covers SSH connections, Monitor sign-in and the separate
+Windows invitation flow. It describes the current source tree. Check the
+actual candidate and its dependencies before using it for a submission.
 
 ## What Apple asks for
 
@@ -49,25 +47,23 @@ to arrive by 1 February for the year before
 ([BIS, annual self-classification](https://www.bis.gov/learn-support/encryption/annual-self-classification)),
 so for 2026 by 1 February 2027.
 
-## What cryptography the app contains (fact sheet, 2026-12-16)
+## Cryptography inventory (2026-12-21)
 
-All of it is standard, published algorithms, used for authentication and for
-SSH; none of it is proprietary.
-
-**In both app targets today** (beta and App Store candidate, the shared
-template of `project.yml`):
+The shared app template in `project.yml` links the following components
+into both the beta and App Store candidate targets.
 
 | Where | What | Used for |
 |---|---|---|
 | Citadel 0.12.1, SwiftNIO SSH 0.3.6, swift-crypto 3.15.1 | On Apple platforms swift-crypto's `Crypto` module is Apple's CryptoKit. Its `_CryptoExtras` module, which Citadel links, compiles the BoringSSL copy that swift-crypto vendors into the app. Citadel imports that BoringSSL directly in 8 source files (RSA, AES, Diffie-Hellman group 14 with SHA-1 and with SHA-256, its Diffie-Hellman helpers, bcrypt, OpenSSH keys, certificates), has a C target of its own for bcrypt (`CCitadelBcrypt`), and uses the BigInt package (attaswift BigInt 5.7.0) in 6 source files | the SSH connections the user opens: key exchange, encryption of the session, keys and passwords |
-| RoyalVNCKit 1.1.0, vendored in `Vendor/royalvnc` | DES in C (its `d3des` target), used by VNC password authentication and by UltraVNC's MS-Logon II login; the CryptoSwift fork it depends on (pinned to revision `a59b4d91ebb22011656c830f874fe7152e183a57`) for MD5, AES-128 in ECB mode and big-integer arithmetic, used only by its Apple Diffie-Hellman login (security type 30); and a 64-bit Diffie-Hellman of the kit's own for MS-Logon II (`UltraVNCBigNum`: a modular multiplication and exponentiation the kit wrote itself, with no library behind it). So the app already contains a modular exponentiation that is not the operating system's | signing in to the computer the Monitor watches. The VNC session itself is not encrypted |
+| `Packages/PlusRemote`, product `PlusRFB` | First-party client with Apple platform APIs for the cryptographic operations listed below and its own integer arithmetic for Mac sign-in | Monitor connections |
 | `Packages/PlusRemote`, product `RemoteCore` | none | the interface the Monitor talks to |
 
-**In the beta target only:** Meshyy (Aaron's own package) imports Apple's
-CryptoKit and Security, in `MeshyyConnection.swift` and `TokenStore.swift`.
+**Beta features.** Meshyy uses Apple's CryptoKit and Security. The separate
+Windows invitation UI uses PlusRFB over Apple platform TLS with a certificate
+pin and one-time invitation. The Windows host is a standalone .NET app.
+It is separate from both Apple bundles.
 
-**What pull request 4d of step 4 adds** (the account login of a Mac in our
-own VNC client, PlusRFB):
+**Monitor sign-in in both targets**
 
 - The Diffie-Hellman login of security type 30, written by us: a modular
   exponentiation of our own (`BigUInt`, Montgomery multiplication with a
@@ -77,23 +73,14 @@ own VNC client, PlusRFB):
   CryptoKit (`Insecure.MD5`), AES-128 in ECB mode and the random bytes from
   CommonCrypto (`CCCrypt`, `CCRandomGenerateBytes`). It is a standard,
   published algorithm, used only to sign in to the VNC host the user names,
-  with the account the user enters; it encrypts the name and the password
-  for that one message and nothing else. The session after it is not
-  encrypted, and no user data is.
-- PlusRFB already had, from pull request 4b, the VNC password response,
-  with DES from CommonCrypto.
-- **Where it ships.** The beta target (TestFlight) links PlusRFB, behind a
-  beta-only switch in Settings, Diagnostics (pull request 4c). The App Store
-  target does not: `scripts/check-no-meshyy.sh` refuses its name in that
-  binary. It gets PlusRFB only with step 5, when PlusRFB replaces
-  RoyalVNCKit. At that point
-  RoyalVNCKit's own DES and 64-bit exponentiation, and CryptoSwift's MD5,
-  AES and big-integer code, leave the app, and the system's DES, MD5 and AES
-  plus our own exponentiation take their place.
+  with the account the user enters. This login alone does not encrypt the
+  subsequent Monitor session.
+- The VNC password response uses DES from CommonCrypto.
+- The shared template no longer includes the vendored VNC library or its
+  separate CryptoSwift fork. Both targets use the same PlusRFB product.
 
-**What this changes:** nothing in the answers above. Our own exponentiation
-is a standard, published algorithm that the operating system does not offer,
-so it belongs to the same row of Apple's table as what is there already.
+Before a release, recheck the linked products and the submission answers
+above against the exact archive. This change does not submit a new build.
 
 ## Note: open-source basis (optional, not required)
 

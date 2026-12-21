@@ -88,7 +88,7 @@ struct VNCMonitorEditView: View {
                 } header: {
                     Text("Quality")
                 } footer: {
-                    Text("Sharp uses more data. Fast suits slow connections.")
+                    Text("PlusRFB uses full color for Sharp and Balanced. Fast uses 16-bit color to reduce data on slower connections.")
                 }
 
                 Section {

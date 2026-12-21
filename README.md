@@ -10,6 +10,8 @@ Free and tip-supported. All features are available without a purchase.
 
 > a+Terminal is independent of Anthropic, OpenAI, Google and Nous Research. Product names are trademarks of their respective owners.
 
+**Test branch only.** The first-party Monitor cutover and [a+VNC for Windows](#avnc-for-windows) below belong to `test/aplusvnc-first-party`. The App Store release and `develop` are separate. The CI badge above tracks `develop`.
+
 ## Screenshots
 
 <p align="center">
@@ -20,7 +22,7 @@ Free and tip-supported. All features are available without a purchase.
 
 ## Get started
 
-You need an iPhone running iOS 26 or later and a computer you can reach over SSH.
+For a terminal session you need an iPhone running iOS 26 or later and a computer you can reach over SSH. For screen viewing, see [Monitor and a+VNC](#monitor-and-avnc-on-the-test-branch).
 
 1. In **Terminal**, tap **+ → Add Server**. Fill in **Name**, **Host (IP or hostname)**, **Port** and **Username**.
 2. Choose **Password** and enter it, or choose **SSH Key** and select or import a key whose public key the server accepts. Tap **Save**. Key import supports unencrypted OpenSSH Ed25519 and ECDSA keys.
@@ -37,6 +39,37 @@ You need an iPhone running iOS 26 or later and a computer you can reach over SSH
 - **Localhost preview.** Tap a link such as `http://localhost:5173` printed by a development server on the SSH host. Preview forwards the port over SSH and restricts navigation to the forwarded loopback address. If the local port is busy, hot reload may require a manual refresh. **Settings → Preview → Capture console output** is off by default.
 - **Monitor (VNC, beta).** Enable screen sharing on the computer, then choose **Terminal → + → Add Monitor (VNC)**. Save a name, host, port and the authentication details for that computer. Tap the saved monitor to open it view-only. Turn on **Control** to send input. Use a trusted network, VPN or SSH tunnel for VNC.
 - **Picture in Picture.** On supported devices, enable **Settings → Pop-Out → Pop-Out Sessions (beta)** to keep a Monitor or Preview visible over another app. A quick app switch can keep the tunnel open. If the SSH session is suspended, reconnect and reopen Preview.
+
+## Monitor and a+VNC on the test branch
+
+Both iOS targets use [PlusRFB](Packages/PlusRemote/README.md), a+Terminal’s own VNC client, for saved Monitors. There is no backend picker or fallback client. The Windows invitation option is a separate, beta-only way to view a PC.
+
+| | Saved Monitor | a+VNC for Windows |
+|---|---|---|
+| Where to start | **Terminal → + → Add Monitor (VNC)** | **Terminal → + → View Windows PC** |
+| iOS targets | `aPlusTerminal` and `aPlusTerminalAppStore` | `aPlusTerminal` only |
+| Computer | A compatible VNC or macOS Screen Sharing server | The first-party [a+VNC Windows host](Windows/APlusVNC/README.md) |
+| Access | Saved server and its configured sign-in method | One invitation and approval at the PC |
+| Input | Starts view-only. Enable **Control** to send input. | View-only throughout |
+
+### Saved Monitors
+
+Open an existing entry or save the host, port and sign-in details for a new one. Saved Monitors keep their settings and Keychain references. Use a trusted private network, VPN or SSH tunnel. The invitation flow’s pinned TLS connection applies only to a+VNC.
+
+**Sharp** and **Balanced** use full color with different compression preferences. **Fast** requests 16-bit color. Changing quality reconnects an open Monitor. PlusRFB supports Raw, CopyRect, Hextile and ZRLE. It can show a server-provided cursor shape. It does not request Tight/JPEG or server pointer positions. For a Mac, **Cursor Bridge** can follow the physical pointer over a matching saved SSH connection. In the beta build, **Settings → Diagnostics → Monitor telemetry overlay** shows local frame statistics.
+
+### a+VNC for Windows
+
+This beta pairs two first-party components. It needs no third-party VNC software, SSH login or saved Monitor. Use it only with a PC you trust and a private IPv4 route between the devices, such as a local network or Tailscale.
+
+1. On the PC, follow the [Windows host guide](Windows/APlusVNC/README.md) and reveal a one-use invitation. Treat the whole line as private.
+2. On the iPhone, choose **Terminal → + → View Windows PC**. Type the complete line starting with `APV1`, including spaces, into **Private invitation**. The field shows a count. Never enter a Windows password. Choose **Use 16-bit color** to reduce data use or leave it off for 32-bit color.
+3. Tap **Request access**. The viewer checks the PC’s certificate against the invitation before sending the token over TLS. The person at the PC must approve within two minutes. You can **Cancel** while waiting.
+4. Pinch, pan or double-tap to change the view on the iPhone. VoiceOver’s adjustable action changes zoom. No keys, clicks or clipboard contents go to the PC. Tap **Disconnect** to finish.
+
+The viewer does not save the invitation, create a server entry or reconnect automatically. Leaving the app or detecting an active screen recording ends the session. A still screenshot can include the displayed PC image. Get a fresh invitation for another attempt. The picture has a fixed size, up to 4,096 pixels per side and 9 million pixels total. Raw updates can use substantial bandwidth.
+
+**Verification so far.** Synthetic tests exercised the Windows host and the Swift client, including paired loopback checks of certificate and token rejection, approval, a complete picture, an empty update and a one-pixel change. Physical iPhone-to-Windows viewing and behavior on a real network still need confirmation.
 
 ## On `develop`
 
@@ -76,7 +109,9 @@ make build-appstore test-appstore check-appstore
 
 Edit [`project.yml`](project.yml) and rerun `make generate` to update the Xcode project. The Makefile chooses the first available iPhone simulator unless you set `SIM_NAME`. `make test` runs package checks and tests plus app unit and UI tests. The last command builds the App Store target, runs its UI tests and checks the binary for beta-only code.
 
-The `aPlusTerminal` beta scheme includes meshyy and the optional PlusRFB backend. `aPlusTerminalAppStore` excludes both. Agent notifications have a separate build setting. Real fold detection requires iOS 27.1 or later, a matching or newer SDK and `DUO_SDK_CONDITION=DUO_SDK` on the Xcode build. See [Duo testing](docs/qa/duo-laptop-mode.md) and [Contributing](CONTRIBUTING.md).
+On this test branch, both schemes link PlusRFB and RemoteCore. Only `aPlusTerminal` includes meshyy, the Windows invitation UI and Monitor telemetry. Agent notifications have a separate build setting. Real fold detection requires iOS 27.1 or later, a matching or newer SDK and `DUO_SDK_CONDITION=DUO_SDK` on the Xcode build. See [Duo testing](docs/qa/duo-laptop-mode.md) and [Contributing](CONTRIBUTING.md).
+
+For offline viewer checks, run `make test-plusremote` on macOS. The [ordinary RFB tests](Packages/PlusRemote/Tests/PlusRFBTests/PlusRFBBackendTests.swift) and [invitation tests](Packages/PlusRemote/Tests/PlusRFBTests/PCViewerTests.swift) use separate synthetic peers. The [beta UI test](aPlusTerminalUITests/PCViewerUITests.swift) uses deliberately invalid input. The [App Store UI test](aPlusTerminalAppStoreUITests/PCViewerAvailabilityTests.swift) checks that only the saved Monitor option appears.
 
 ### Checking Settings in both builds
 
@@ -86,7 +121,7 @@ The [Settings walker](aPlusTerminalAppStoreUITests/SettingsFormWalker.swift) che
 
 ### Branches and releases
 
-Open feature PRs against [`develop`](https://github.com/AaronCx/a-plus-terminal/tree/develop), the integration branch for test builds. `main` tracks the latest approved App Store source. See the [changelog](CHANGELOG.md) and [release process](RELEASING.md).
+The a+VNC cutover is confined to the test branch. For ordinary changes, [`develop`](https://github.com/AaronCx/a-plus-terminal/tree/develop) is the integration branch. `main` tracks the latest approved App Store source. See the [changelog](CHANGELOG.md) and [release process](RELEASING.md).
 
 ## License
 

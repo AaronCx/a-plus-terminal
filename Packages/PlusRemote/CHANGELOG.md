@@ -6,6 +6,12 @@ can change in any commit, and each change is listed here.
 
 ## Unreleased
 
+- `PlusRFBBackend.InvitedViewer` starts a single view-only session on a
+  pinned TLS connection. It waits for approval and requests fixed-size Raw
+  updates, including partial changes and empty heartbeats. Its `Event`
+  and `Failure` types expose frames and local status. The ordinary backend
+  and its credential delegate keep their existing behaviour.
+
 - `PlusRFB`: the account login of a Mac, security type 30
   (`docs/protocol/rfb.md` 15). The client now takes None, then type 30, then
   the VNC password; a host that offers type 30 is never answered with the VNC

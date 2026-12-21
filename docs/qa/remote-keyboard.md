@@ -8,7 +8,7 @@ with laptop mode compiled in; `docs/qa/duo-laptop-mode.md` says how to make
 one.
 
 Contents: [what the simulator showed](#what-the-simulator-showed),
-[what the key harness showed](#what-the-key-harness-showed),
+[what the key harness showed](#what-the-previous-key-harness-showed),
 [the checklist](#the-checklist).
 
 ## What the simulator showed
@@ -224,13 +224,13 @@ one after the other, and how fast the pointer feels.
   simulator turned no app at all, whatever orientation it was given, until
   it was restarted. The UI test of the one-row bar fails in that state.
 
-## What the key harness showed
+## What the previous key harness showed
 
-Simulator, with our own X host in our own container
-(`scripts/vnc-perf/serve.sh start --role keys`): a real session and the real
-RoyalVNC adapter against a TigerVNC server whose screen is a program that
-writes down every key, button and pointer event it receives. It says nothing
-about a Mac, about Windows or about a device. CI never runs it.
+This historical simulator run used the retired adapter against the local
+test container (`scripts/vnc-perf/serve.sh start --role keys`). The table
+records events received by that test host. Verify the same behavior with
+PlusRFB before relying on these results for the current build. The Windows
+invitation viewer is view-only and sends no keyboard or pointer events.
 
 | # | What was sent | What the host wrote down |
 |---|---|---|

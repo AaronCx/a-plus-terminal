@@ -1,13 +1,9 @@
 # Monitor performance (VNC)
 
-How fast the VNC Monitor receives, decodes and draws frames, before and after
-PR A of 1.0.5. Two kinds of numbers live here:
-
-- **Simulator numbers** (sections 2 to 4, and 7) come from a local test
-  server. They show what the client can decode and draw. Every one is
-  labelled "simulator".
-- **Device numbers** (section 5) come from the iPhone and real servers. None
-  exist yet.
+Both targets now use PlusRFB for Monitor connections. The older simulator
+tables in sections 2, 3, 4 and 7 describe the named builds. They preserve
+the original test conditions and do not predict current device performance.
+The device checks in sections 5 and 6 are still pending.
 
 ## 1. What this measures and how
 
@@ -19,10 +15,8 @@ PR A of 1.0.5. Two kinds of numbers live here:
   (`aPlusTerminalAppStore`).
 - When it is on, a small panel on the Monitor screen shows the numbers for
   the last second. They are measured on the phone and nothing leaves it.
-- Its last line shows the framebuffer size, the monitor's Quality preset and
-  the backend that is running: `royalvnc`, or `plusrfb`, our own client
-  (Settings → Diagnostics → **Monitor VNC backend**, beta builds only; it
-  applies at the next connect).
+- Its last line shows the framebuffer size, Quality preset and active
+  backend (`plusrfb`).
 
 ### The test server
 
@@ -62,8 +56,7 @@ grep 'VNCPERF: {' <the xcodebuild log>
 ```
 
 - `quality` is `sharp`, `balanced` or `fast`. Left out, it means Balanced.
-- `backend` is `royalvnc` or `plusrfb`. Left out, it means RoyalVNC. The test
-  fails unless every sample names the backend it asked for.
+- Omit the old backend field. A Monitor connection always uses PlusRFB.
 - `"frameMarker":true` turns on the probe that reads this server's frame
   marker (below). Only against this test server: nothing else draws it.
 - Use one monitor name per server port. The seed reuses a saved monitor of
@@ -75,7 +68,7 @@ grep 'VNCPERF: {' <the xcodebuild log>
 |---|---|---|
 | updates/s | `updatesPerSec` | Framebuffer updates received. On TigerVNC this is not a frame rate: the server also sends small refresh updates that carry no new frame (see the README). |
 | presented fps | `presentedPerSec` | New frames put on screen. |
-| server frames/s | `serverFramesPerSec` | Distinct frames of the test server's animation put on screen, read from its frame marker at the end of each update (`"frameMarker":true` only; `tornMarkers` counts markers that were not whole). The same code for both backends. |
+| server frames/s | `serverFramesPerSec` | Distinct frames of the test server's animation put on screen, read from its frame marker at the end of each update (`"frameMarker":true` only; `tornMarkers` counts markers that were not whole). |
 | decode | `decodeMeanMs` | Time per update spent decoding rectangles. It is the update's total time less socket wait and callback. |
 | socket wait | `readWaitMeanMs` | Time per update spent waiting on the socket for the update's bytes. It grows on a slow link. |
 | callback | `callbackMeanMs` | Time per update in the app's own code, called while the update is read. With the old renderer this is the full-frame redraw. |
@@ -256,12 +249,12 @@ recordings `perf2-1080.mp4`, `perf2-5k-rec.mp4` and `old-1080.mp4`; results
 comparison `zoom-compare-text.png`, with the full sets in `zoom-new2/` and
 `zoom-old2/`.
 
-## 4. What each server negotiates
+## 4. What earlier builds negotiated
 
-### What the app asks for
+### What the A-series app asked for
 
-The client sends its pixel format and a list of encodings once, at connect.
-The server picks from that list.
+The client sent its pixel format and a list of encodings once, at connect.
+The server picked from that list.
 
 | Build | Pixel format | Encodings, in order | JPEG quality | Compression |
 |---|---|---|---|---|
@@ -318,8 +311,11 @@ Quality preset, and whether the picture changes between presets.
 
 ### Windows
 
-To be filled from a device, with the server from section 6. Record the same
-as for the Mac.
+For a standard saved Windows Monitor on a compatible test server, record
+the negotiated encoding and Quality preset as for the Mac. This also covers
+the standard connection used in the remote keyboard checklist.
+
+Use section 6 separately for the view-only invitation viewer.
 
 ## 5. Device runs (pending)
 
@@ -350,54 +346,32 @@ set the monitor's host to the Mac's Tailscale address
 | Mac Screen Sharing, LAN | Balanced | build N, not yet run | | | | | | | |
 | Mac Screen Sharing, Tailscale | Balanced | build N, not yet run | | | | | | | |
 | Mac Screen Sharing, Tailscale | Fast | build N, not yet run | | | | | | | |
-| Windows, LAN | Balanced | build N, not yet run | | | | | | | |
+| Windows Monitor, LAN | Balanced | build N, not yet run | | | | | | | |
 
-## 6. Windows server setup (a human step)
+## 6. Windows host and iPhone viewer (beta)
 
-The Windows PC has no VNC server yet. TightVNC Server is the choice: it sends
-Tight with JPEG, the encoding PR A tunes, and the app's VNC kit decodes it.
+Build the [first-party Windows host](../../Windows/APlusVNC/README.md).
+Use a synthetic test window and a private network that both devices can reach.
+Keep invitations out of recordings and logs. This flow has no Monitor overlay.
+Screen capture or leaving the iPhone viewer ends the session.
 
-1. On the Windows PC, download TightVNC from tightvnc.com (the 64-bit
-   installer for Windows).
-2. Run the installer and choose the Typical setup. Keep the option that
-   registers the server as a system service on.
-3. When it asks for passwords, set a **password for remote access**. TightVNC
-   uses only its first 8 characters. Also set an administrative password,
-   which protects the server's settings.
-4. Allow the server through the Windows firewall for private networks only:
-   Windows Security → Firewall & network protection → Allow an app through
-   firewall → Change settings. On the TightVNC entry, tick **Private** and
-   clear **Public**.
-5. Check that the home network is private: Settings → Network & internet →
-   your Wi-Fi or Ethernet network → Network profile type → **Private**.
-6. Note the PC's LAN address: in Command Prompt run `ipconfig` and read the
-   IPv4 Address of the active adapter (`<windows-pc-address-on-lan>`).
-7. In a+Terminal, tap **+** → **Add Monitor (VNC)**. Host
-   `<windows-pc-address-on-lan>`, port `5900`, authentication **VNC
-   Password** with the password from step 3, Quality **Balanced**. Save.
-8. Run the scenario from section 5 and fill in the Windows row. Note the
-   overlay's encoding line for section 4.
-
-The VNC password and the picture travel unencrypted. Keep this server to the
-home network.
+1. Choose the test window and a private address on the PC. Create an invitation.
+2. In the beta, select **+ → View Windows PC**. Enter the one-use invitation.
+3. Decline the first request on Windows. Confirm the phone receives no image.
+4. With a fresh invitation, allow viewing. Verify the expected colors and
+   changing content, then confirm that a tap sends no input to Windows.
+5. Check both color settings using separate invitations. Stop from Windows,
+   then test closing the selected window and leaving the viewer on the phone.
+6. Record only the tested builds, source dimensions, chosen color depth
+   and results. Keep these observations separate from the Monitor table.
 
 ## 7. PlusRFB beside RoyalVNC (PR 4c, simulator)
 
-The first side-by-side numbers of our own client, PlusRFB, against RoyalVNC.
-Both backends are in one beta build (Settings → Diagnostics → **Monitor VNC
-backend**), so a pair is the same binary, the same server instance and the
-same few minutes.
-
-**Not like for like, and not a verdict.** PlusRFB does not have Tight yet
-(PR 4e of step 4): it asks for ZRLE, Hextile, CopyRect and Raw, and the test
-server sends it ZRLE. RoyalVNC gets Tight with JPEG. ZRLE is lossless, so the
-server compresses every pixel of every frame, which costs the server more
-time and the link more bytes than JPEG does. Both builds are Debug builds
-in the simulator, where our own decoding loops run unoptimised and the
-system's zlib and image decoders do not. These rows show that PlusRFB works
-in the app and what it costs today; the like-for-like table comes with
-Tight, and the gate for replacing RoyalVNC is Aaron's device numbers
-(section 5).
+These historical runs used a single beta build with two selectable clients.
+The comparison used different encodings. PlusRFB received lossless ZRLE,
+while the previous backend received Tight with JPEG. Debug builds also
+left Swift decoding loops unoptimized. Retain the data for regression
+analysis. A current device pass is still needed before release.
 
 ### Setup
 
@@ -552,8 +526,7 @@ says otherwise.
   thirds; on the
   emulated link at 1920x1080 it shows 5 frames a second against 2 at Sharp
   and Balanced.
-- **Not yet comparable**: the like-for-like table comes when PlusRFB has
-  Tight with JPEG (PR 4e of step 4).
+- **Comparison limit.** The two clients negotiated different encodings.
 
 Logs: every run's `VNCPERF` lines (`perf/<size>-<link>-<quality>-<backend>-r<round>.jsonl`),
 xcodebuild log with the load at its start and end, the server logs and the two
