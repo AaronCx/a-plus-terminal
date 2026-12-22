@@ -102,7 +102,7 @@ The lines write one small file for each running Claude Code to `~/.aplusterminal
 
 - The host needs `ps`, and `tmux` only if you use it. In zellij, screen or a second SSH session inside the terminal, the app cannot tell which Claude Code is on screen, so it shows the limits alone. The same goes for a session over meshyy.
 - Limits belong to an account. Another session's figures count only when its windows end at the same times, so two accounts on one host are not mixed. When it is not clear which one is on screen, no limit is shown.
-- After you switch tmux panes, the chip can take up to 30 seconds to follow.
+- After you switch tmux panes, the chip can take up to 30 seconds to follow, or up to two minutes when it has found no Claude Code for five minutes.
 - When the host leaves two looks unanswered, the app stops asking. A reconnect starts it again.
 - The numbers are as old as Claude Code's own status line.
 
