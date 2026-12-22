@@ -147,6 +147,13 @@ final class TerminalSession: Identifiable, Hashable {
         return profiles.agent(id: id) != nil ? AgentProfile.logName(forID: id) : "other"
     }
 
+    /// The app has recognised Claude Code here. Safe to read in a view body,
+    /// which `namedAgentID` alone is not: see `agentPresentationRevision`.
+    var namesClaudeCode: Bool {
+        _ = agentPresentationRevision
+        return namedAgentID == "claude-code"
+    }
+
     /// Bumped whenever the monitor's status or latched agent changes. The
     /// monitor is not observable, so without this a row that read the agent
     /// icon/label kept whatever it last drew until something unrelated
@@ -915,6 +922,20 @@ final class TerminalSession: Identifiable, Hashable {
         ) else { return false }
         portDetector.applyListenerSnapshot(output)
         return true
+    }
+
+    /// The usage chip's source, for a server the person switched it on for.
+    /// `TerminalScreen` runs this while the terminal is on screen.
+    func followClaudeUsage() async {
+        await claudeUsage.follow {
+            await self.connection.runBounded(
+                ClaudeUsageHost.lookCommand,
+                maxBytes: ClaudeUsageHost.maximumAnswerBytes,
+                timeout: ClaudeUsageHost.lookTimeout
+            )
+        } claudeNamed: {
+            self.namesClaudeCode
+        }
     }
 
     // MARK: - Profile resolution (per-server override → global default)
@@ -2049,15 +2070,10 @@ private final class SessionIO: TerminalViewDelegate {
 }
 
 /// A lookup into the manager's current sessions, never a second registry.
-/// The app supplies both IDs. The status line cannot choose its destination.
 @MainActor
 struct ClaudeUsageRouter {
     let settings: AppSettings
     let connectedSession: (UUID) -> ClaudeUsageSession?
-
-    func receive(_ data: Data, sessionID: UUID, connectionID: UUID) -> Bool {
-        connectedSession(sessionID)?.receive(data, connectionID: connectionID) ?? false
-    }
 
     func warningUntil(for id: UUID) -> Date? {
         guard settings.showClaudeUsageInLiveActivity else { return nil }
@@ -2376,12 +2392,12 @@ final class SessionManager {
         sessions.first { $0.id == id }
     }
 
-    /// The caller supplies the app's session and connection IDs. The
-    /// snapshot cannot choose a terminal, and an old connection cannot
-    /// replace the sample after reconnect.
-    @discardableResult
-    func receiveClaudeUsage(_ data: Data, sessionID: UUID, connectionID: UUID) -> Bool {
-        usageRouter.receive(data, sessionID: sessionID, connectionID: connectionID)
+    /// Switched off acts at once, also on a terminal that is not on screen
+    /// and on the Live Activity.
+    func claudeUsageServersChanged() {
+        for session in sessions where !settings.claudeUsageServers.contains(session.server.id) {
+            session.claudeUsage.clear()
+        }
     }
 
     func refreshClaudeUsageActivity() {

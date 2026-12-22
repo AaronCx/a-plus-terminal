@@ -86,43 +86,48 @@ final class AppSettingsTests: XCTestCase {
         }
     }
 
+    func testClaudeUsageServersAreOffUntilSwitchedOnAndRemembered() {
+        let first = UUID(), second = UUID()
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertTrue(settings.claudeUsageServers.isEmpty)
+        settings.claudeUsageServers = [first, second]
+        XCTAssertEqual(AppSettings(defaults: defaults).claudeUsageServers, [first, second])
+        settings.claudeUsageServers.remove(first)
+        XCTAssertEqual(AppSettings(defaults: defaults).claudeUsageServers, [second])
+    }
+
+    func testClaudeUsageServersRejectAnythingButAListOfIDs() {
+        let id = UUID()
+        let malformed: [Any] = [true, 1, id.uuidString, [1, 2], [id.uuidString, 1], [id.uuidString: true], ["*"], Data([1])]
+        for value in malformed {
+            defaults.set(value, forKey: "claudeUsageServers")
+            XCTAssertTrue(AppSettings(defaults: defaults).claudeUsageServers.isEmpty, "Unexpected consent from \(value)")
+        }
+    }
+
     @MainActor
-    func testClaudeUsageRoutesOnlyToTheCurrentSessionAndConnection() throws {
+    func testClaudeUsageWarningNeedsConsentAndACurrentSession() throws {
         let settings = AppSettings(defaults: defaults)
         let firstID = UUID(), secondID = UUID()
         let first = ClaudeUsageSession(), second = ClaudeUsageSession()
-        first.setConnected(true)
-        second.setConnected(true)
-        let old = try XCTUnwrap(first.connectionID)
-        let other = try XCTUnwrap(second.connectionID)
         var connected = [firstID: first, secondID: second]
         let router = ClaudeUsageRouter(settings: settings) { connected[$0] }
-        let reading = Data("""
-            {"session_id":"\(secondID.uuidString)","rate_limits":{"five_hour":{"used_percentage":96}}}
-            """.utf8)
-        XCTAssertFalse(router.receive(reading, sessionID: UUID(), connectionID: old))
-        XCTAssertFalse(router.receive(reading, sessionID: secondID, connectionID: old))
-        XCTAssertTrue(router.receive(reading, sessionID: firstID, connectionID: old))
-        XCTAssertNotNil(first.sample)
-        XCTAssertNil(second.sample)
+        first.setConnected(true)
+        second.setConnected(true)
+        first.receive(.init(observedAt: .now, fiveHour: .init(usedPercentage: 96)),
+                      connectionID: try XCTUnwrap(first.connectionID))
         XCTAssertNil(router.warningUntil(for: firstID))
         settings.showClaudeUsageInLiveActivity = true
         XCTAssertNotNil(router.warningUntil(for: firstID))
         XCTAssertNil(router.warningUntil(for: secondID))
 
-        first.setConnected(false)
-        XCTAssertNil(router.warningUntil(for: firstID))
-        first.setConnected(true)
-        XCTAssertFalse(router.receive(reading, sessionID: firstID, connectionID: old))
-        let fresh = try XCTUnwrap(first.connectionID)
-        XCTAssertTrue(router.receive(reading, sessionID: firstID, connectionID: fresh))
-        XCTAssertTrue(router.receive(reading, sessionID: secondID, connectionID: other))
         connected.removeValue(forKey: firstID)
-        XCTAssertFalse(router.receive(reading, sessionID: firstID, connectionID: fresh))
         XCTAssertNil(router.warningUntil(for: firstID))
-        XCTAssertNotNil(router.warningUntil(for: secondID))
+        connected[firstID] = first
+        first.clear()
+        XCTAssertNil(router.warningUntil(for: firstID), "Switched off for the server")
         settings.showClaudeUsageInLiveActivity = false
-        XCTAssertNil(router.warningUntil(for: secondID))
+        XCTAssertNil(router.warningUntil(for: firstID))
     }
 
     #if MESHYY

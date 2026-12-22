@@ -781,8 +781,8 @@ final class SessionActivityRuntimeTests: XCTestCase {
         usage.setConnected(true)
         let connectionID = try XCTUnwrap(usage.connectionID)
         let router = ClaudeUsageRouter(settings: settings) { $0 == session.id ? usage : nil }
-        let reading = Data(#"{"rate_limits":{"five_hour":{"used_percentage":95}}}"#.utf8)
-        XCTAssertTrue(router.receive(reading, sessionID: session.id, connectionID: connectionID))
+        func read() { usage.receive(.init(observedAt: .now, fiveHour: .init(usedPercentage: 95)), connectionID: connectionID) }
+        read()
 
         let blocked = expectation(description: "First update is in flight")
         let gate = AsyncStream<Void>.makeStream()
@@ -805,7 +805,7 @@ final class SessionActivityRuntimeTests: XCTestCase {
         settings.showClaudeUsageInLiveActivity = true
         controller.refreshUsageWarning()
         XCTAssertNotNil(controller.lastPushedState?.usageWarningUntil)
-        XCTAssertTrue(router.receive(reading, sessionID: session.id, connectionID: connectionID))
+        read()
         controller.refreshUsageWarning()
         settings.showClaudeUsageInLiveActivity = false
         controller.refreshUsageWarning()

@@ -37,6 +37,53 @@ final class ClaudeUsageUITests: XCTestCase {
         reading(in: app, label: "Claude Code usage", value: "No Claude Code reading for this pane")
     }
 
+    /// The real server form, for a server that is in no list. Save stores the
+    /// consent in this run's own defaults.
+    func testServerFormSwitchesUsageOnWithSaveAndShowsTheSetUp() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["APLUSTERMINAL_TEST_CLAUDE_USAGE"] = UUID().uuidString
+        app.launchEnvironment["APLUSTERMINAL_TEST_USAGE_LAYOUT"] = "server"
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        let toggle = app.switches["server.claudeUsage"].firstMatch
+        func openForm() {
+            app.launch()
+            XCTAssertTrue(app.navigationBars["Edit Server"].waitForExistence(timeout: 10))
+            for _ in 0..<8 where !toggle.isHittable { app.swipeUp() }
+        }
+
+        openForm()
+        setSwitch(toggle, on: true)
+        // Nothing is stored without Save.
+        app.terminate()
+        openForm()
+        setSwitch(toggle, on: true)
+
+        let setUp = app.buttons["server.claudeUsageSetup"].firstMatch
+        for _ in 0..<4 where !setUp.isHittable { app.swipeUp() }
+        setUp.tap()
+        XCTAssertTrue(app.navigationBars["Claude Code Usage"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@", "aplus_in=$(cat)")).firstMatch.waitForExistence(timeout: 5))
+        let copy = app.buttons["copyClaudeUsageSnippet"].firstMatch
+        for _ in 0..<4 where !copy.isHittable { app.swipeUp() }
+        copy.tap()
+        XCTAssertTrue(copy.wait(for: \.label, toEqual: "Copied", timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // Going there and back keeps what was chosen in the form.
+        XCTAssertTrue(app.navigationBars["Edit Server"].waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, "1")
+        app.buttons["Save"].tap()
+        app.terminate()
+        openForm()
+        setSwitch(toggle, on: false)
+        app.buttons["Save"].tap()
+        app.terminate()
+        openForm()
+        XCTAssertEqual(toggle.value as? String, "0")
+    }
+
     private func setSwitch(_ row: XCUIElement, on: Bool) {
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         XCTAssertEqual(row.value as? String, on ? "0" : "1")

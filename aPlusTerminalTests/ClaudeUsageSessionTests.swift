@@ -4,8 +4,8 @@ import XCTest
 @MainActor
 final class ClaudeUsageSessionTests: XCTestCase {
     private let observedAt = Date(timeIntervalSince1970: 1_800_000_000)
-    private let contextSnapshot = Data(#"{"context_window":{"used_percentage":42}}"#.utf8)
-    private let costSnapshot = Data(#"{"cost":{"total_cost_usd":1.25}}"#.utf8)
+    private var contextSnapshot: ClaudeUsageSample { .init(observedAt: observedAt, contextUsedPercentage: 42) }
+    private var costSnapshot: ClaudeUsageSample { .init(observedAt: observedAt, totalCostUSD: 1.25) }
 
     func testTerminalsKeepIndependentSnapshotsAndDisconnectClearsOne() throws {
         let first = ClaudeUsageSession()
@@ -45,7 +45,7 @@ final class ClaudeUsageSessionTests: XCTestCase {
         XCTAssertTrue(session.receive(costSnapshot, connectionID: newID, at: observedAt))
 
         XCTAssertFalse(session.receive(contextSnapshot, connectionID: previousID, at: observedAt))
-        XCTAssertFalse(session.receive(Data(), connectionID: previousID, at: observedAt))
+        XCTAssertFalse(session.receive(nil, connectionID: previousID, at: observedAt))
         XCTAssertEqual(session.sample?.presentation(at: observedAt)?.totalCostUSD, 1.25)
     }
 
@@ -55,12 +55,11 @@ final class ClaudeUsageSessionTests: XCTestCase {
         let connectionID = try XCTUnwrap(session.connectionID)
         let reset = observedAt.addingTimeInterval(60)
         let expiry = observedAt.addingTimeInterval(300)
-        let snapshot = Data("""
-            {
-                "rate_limits":{"five_hour":{"used_percentage":93,"resets_at":\(reset.timeIntervalSince1970)}},
-                "context_window":{"used_percentage":20}
-            }
-            """.utf8)
+        let snapshot = ClaudeUsageSample(
+            observedAt: observedAt,
+            fiveHour: .init(usedPercentage: 93, resetsAt: reset),
+            contextUsedPercentage: 20
+        )
         var changes = 0
         session.onChange = { changes += 1 }
 
@@ -81,14 +80,14 @@ final class ClaudeUsageSessionTests: XCTestCase {
         XCTAssertEqual(changes, 3)
     }
 
-    func testMalformedAndAbsentSnapshotsClearCurrentSample() throws {
+    func testEmptyAndAbsentSnapshotsClearCurrentSample() throws {
         let session = ClaudeUsageSession()
         session.setConnected(true)
         let connectionID = try XCTUnwrap(session.connectionID)
         var changes = 0
         session.onChange = { changes += 1 }
 
-        for emptySnapshot in [Data("{".utf8), Data("{}".utf8)] {
+        for emptySnapshot in [nil, ClaudeUsageSample(observedAt: observedAt)] {
             XCTAssertTrue(session.receive(contextSnapshot, connectionID: connectionID, at: observedAt))
             XCTAssertNotNil(session.sample)
             XCTAssertTrue(session.receive(emptySnapshot, connectionID: connectionID, at: observedAt))
@@ -102,12 +101,12 @@ final class ClaudeUsageSessionTests: XCTestCase {
         let session = ClaudeUsageSession()
         session.setConnected(true)
         let connectionID = try XCTUnwrap(session.connectionID)
-        session.receive(Data("{}".utf8), connectionID: connectionID, at: observedAt)
+        session.receive(nil, connectionID: connectionID, at: observedAt)
         XCTAssertFalse(session.hadReading, "Nothing was read yet")
 
         session.receive(contextSnapshot, connectionID: connectionID, at: observedAt)
         XCTAssertTrue(session.hadReading)
-        session.receive(Data("{}".utf8), connectionID: connectionID, at: observedAt)
+        session.receive(nil, connectionID: connectionID, at: observedAt)
         XCTAssertNil(session.sample)
         XCTAssertTrue(session.hadReading)
 
@@ -115,6 +114,13 @@ final class ClaudeUsageSessionTests: XCTestCase {
         XCTAssertFalse(session.hadReading)
         session.setConnected(true)
         XCTAssertFalse(session.hadReading)
+
+        let nextID = try XCTUnwrap(session.connectionID)
+        session.receive(contextSnapshot, connectionID: nextID, at: observedAt)
+        session.clear()
+        XCTAssertNil(session.sample)
+        XCTAssertFalse(session.hadReading, "Switched off for the server")
+        XCTAssertEqual(session.connectionID, nextID)
     }
 
     func testClockCorrectionCannotRestoreAResetLimit() throws {
@@ -122,11 +128,12 @@ final class ClaudeUsageSessionTests: XCTestCase {
         session.setConnected(true)
         let id = try XCTUnwrap(session.connectionID)
         let reset = observedAt.addingTimeInterval(60)
-        let reading = Data("""
-            {"rate_limits":{"five_hour":{"used_percentage":95,"resets_at":\(reset.timeIntervalSince1970)},
-                            "seven_day":{"used_percentage":31}},
-             "context_window":{"used_percentage":42}}
-            """.utf8)
+        let reading = ClaudeUsageSample(
+            observedAt: observedAt,
+            fiveHour: .init(usedPercentage: 95, resetsAt: reset),
+            sevenDay: .init(usedPercentage: 31),
+            contextUsedPercentage: 42
+        )
         XCTAssertTrue(session.receive(reading, connectionID: id, at: observedAt))
         XCTAssertEqual(session.sample?.activityWarningUntil(at: observedAt, isEnabled: true), reset)
 
@@ -149,10 +156,11 @@ final class ClaudeUsageSessionTests: XCTestCase {
         let connectionID = try XCTUnwrap(session.connectionID)
         let now = Date.now
         let reset = now.addingTimeInterval(0.5)
-        let snapshot = Data("""
-            {"rate_limits":{"five_hour":{"used_percentage":98,"resets_at":\(reset.timeIntervalSince1970)}},
-             "context_window":{"used_percentage":31}}
-            """.utf8)
+        let snapshot = ClaudeUsageSample(
+            observedAt: now,
+            fiveHour: .init(usedPercentage: 98, resetsAt: reset),
+            contextUsedPercentage: 31
+        )
         XCTAssertTrue(session.receive(snapshot, connectionID: connectionID, at: now))
         XCTAssertNotNil(session.sample?.activityWarningUntil(at: now, isEnabled: true))
 
@@ -164,5 +172,103 @@ final class ClaudeUsageSessionTests: XCTestCase {
         XCTAssertNil(remaining.nearLimitUntil)
         XCTAssertNil(remaining.fiveHourUsedPercentage)
         XCTAssertEqual(remaining.contextUsedPercentage, 31)
+    }
+
+    // MARK: - Looking at the host
+
+    /// A host that answers from a list, and a clock that only counts.
+    private final class Host {
+        var answers: [String?]
+        var looks = 0
+        var pauses: [Duration] = []
+        var beforeAnswer: () -> Void = {}
+
+        init(_ answers: [String?]) { self.answers = answers }
+
+        func look() -> String? {
+            looks += 1
+            beforeAnswer()
+            return answers.removeFirst()
+        }
+
+        /// Ends the loop, as leaving the terminal does, when the list is empty.
+        func pause(_ duration: Duration) throws {
+            pauses.append(duration)
+            if answers.isEmpty { throw CancellationError() }
+        }
+    }
+
+    private let reading = "P 10 ttys009\nT ttys009\nF 10\ncontext 5\n"
+
+    private func follow(_ session: ClaudeUsageSession, _ host: Host, named: Bool = false) async {
+        await session.follow(look: { host.look() }, claudeNamed: { named }, pause: { try host.pause($0) })
+    }
+
+    func testLooksAreFrequentOnlyWhileThereIsAReading() async {
+        let session = ClaudeUsageSession()
+        session.setConnected(true)
+        let host = Host(["", reading, reading, "", ""])
+        await follow(session, host)
+        XCTAssertEqual(host.looks, 5)
+        XCTAssertEqual(host.pauses.map(\.components.seconds), [2, 120, 30, 30, 120, 120])
+        XCTAssertNil(session.sample)
+        XCTAssertTrue(session.hadReading)
+    }
+
+    func testNoLookWithoutAConnectionOrAfterLeaving() async {
+        let session = ClaudeUsageSession()
+        let unconnected = Host([reading])
+        await follow(session, unconnected)
+        XCTAssertEqual(unconnected.looks, 0)
+
+        session.setConnected(true)
+        let left = Host([])
+        await follow(session, left)
+        XCTAssertEqual(left.looks, 0)
+        XCTAssertEqual(left.pauses, [ClaudeUsageSession.settling])
+    }
+
+    func testTwoFailuresInARowEndTheLooksAndKeepTheReading() async {
+        let session = ClaudeUsageSession()
+        session.setConnected(true)
+        let host = Host([nil, reading, nil, reading, nil, nil, reading])
+        await follow(session, host)
+        XCTAssertEqual(host.looks, 6)
+        XCTAssertEqual(session.sample?.presentation(at: .now)?.contextUsedPercentage, 5)
+    }
+
+    func testAnAnswerAfterTheConnectionChangedOrTheTerminalWentIsDropped() async {
+        let reconnected = ClaudeUsageSession()
+        reconnected.setConnected(true)
+        let late = Host([reading, reading])
+        late.beforeAnswer = {
+            reconnected.setConnected(false)
+            reconnected.setConnected(true)
+        }
+        await follow(reconnected, late)
+        XCTAssertEqual(late.looks, 1)
+        XCTAssertNil(reconnected.sample)
+
+        let left = ClaudeUsageSession()
+        left.setConnected(true)
+        let host = Host([reading, reading])
+        let task = Task { await follow(left, host) }
+        host.beforeAnswer = { task.cancel() }
+        await task.value
+        XCTAssertEqual(host.looks, 1)
+        XCTAssertNil(left.sample)
+        XCTAssertFalse(left.hadReading)
+    }
+
+    func testTheAgentNameIsReadWithEachAnswer() async {
+        let session = ClaudeUsageSession()
+        session.setConnected(true)
+        let limits = "P 10 ttys001\nF 10\nfive_hour 20\nfive_hour_resets \(Int(Date.now.timeIntervalSince1970) + 600)\n"
+        let host = Host([limits])
+        await follow(session, host)
+        XCTAssertNil(session.sample)
+        host.answers = [limits]
+        await follow(session, host, named: true)
+        XCTAssertEqual(session.sample?.presentation(at: .now)?.fiveHourUsedPercentage, 20)
     }
 }

@@ -25,12 +25,56 @@ final class ClaudeUsageSession {
         }
     }
 
-    /// A current connection's snapshot replaces all previous usage, even when it is empty.
+    /// What a current connection brings replaces all of the previous reading,
+    /// even when it is nothing. A late answer from an old connection does not
+    /// count.
     @discardableResult
-    func receive(_ data: Data, connectionID: UUID, at now: Date = .now) -> Bool {
+    func receive(_ newSample: ClaudeUsageSample?, connectionID: UUID, at now: Date = .now) -> Bool {
         guard self.connectionID == connectionID else { return false }
-        replaceSample(ClaudeUsageNormalizer.sample(from: data, observedAt: now), at: now)
+        replaceSample(newSample?.presentation(at: now) == nil ? nil : newSample, at: now)
         return true
+    }
+
+    /// Switched off for this server: the strip goes too.
+    func clear() {
+        hadReading = false
+        replaceSample(nil, at: .now)
+    }
+
+    /// Before the first look. A connection attaches to its tmux session in this
+    /// time, and an agent name that comes and goes does not start a look each.
+    static let settling: Duration = .seconds(2)
+    static let pauseAfterReading: Duration = .seconds(30)
+    static let pauseAfterNothing: Duration = .seconds(120)
+
+    /// Looks at the host again and again. The terminal's screen owns the task,
+    /// so it is cancelled as soon as the terminal is out of sight or the app
+    /// is not active, and starts afresh after a reconnect.
+    ///
+    /// `look` returns nil when it failed. One failure keeps the reading, which
+    /// expires by itself. Two in a row end it: a look that times out leaves its
+    /// channel open, and a host allows only so many.
+    func follow(
+        look: () async -> String?,
+        claudeNamed: () -> Bool,
+        pause: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async {
+        guard let connectionID else { return }
+        var failures = 0
+        var wait = Self.settling
+        while (try? await pause(wait)) != nil {
+            let answer = await look()
+            guard !Task.isCancelled else { return }
+            if let answer {
+                failures = 0
+                let found = ClaudeUsageHost.sample(from: answer, claudeNamed: claudeNamed(), now: .now)
+                guard receive(found, connectionID: connectionID) else { return }
+            } else {
+                failures += 1
+                if failures == 2 { return }
+            }
+            wait = sample == nil ? Self.pauseAfterNothing : Self.pauseAfterReading
+        }
     }
 
     func expire(at now: Date = .now) {

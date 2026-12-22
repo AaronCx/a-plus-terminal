@@ -17,6 +17,14 @@ final class AppSettings {
         didSet { defaults.set(showClaudeUsageInLiveActivity, forKey: Keys.showClaudeUsageInLiveActivity) }
     }
 
+    /// The servers whose terminals show Claude Code usage. Empty by default:
+    /// the app runs its look (`ClaudeUsageHost`) nowhere else. Kept here and
+    /// not in `Server`, because an open session writes its own older copy of
+    /// the server back whole and would undo a change made meanwhile.
+    var claudeUsageServers: Set<UUID> {
+        didSet { defaults.set(claudeUsageServers.map(\.uuidString).sorted(), forKey: Keys.claudeUsageServers) }
+    }
+
     var autoReattachMultiplexer: Bool {
         didSet { defaults.set(autoReattachMultiplexer, forKey: Keys.autoReattachMultiplexer) }
     }
@@ -178,6 +186,9 @@ final class AppSettings {
         self.showClaudeUsageInLiveActivity = usageConsent.map {
             CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue
         } ?? false
+        // Anything that is not a list of server ids is no consent.
+        self.claudeUsageServers = Set((defaults.array(forKey: Keys.claudeUsageServers) as? [String] ?? [])
+            .compactMap(UUID.init(uuidString:)))
         self.autoReattachMultiplexer = defaults.object(forKey: Keys.autoReattachMultiplexer) as? Bool
             ?? defaults.object(forKey: Keys.legacyAutoReattachTmux) as? Bool
             ?? true
@@ -227,6 +238,7 @@ final class AppSettings {
         static let autoReattachMultiplexer = "autoReattachMultiplexer"
         static let agentMascotIcons = "agentMascotIcons"
         static let showClaudeUsageInLiveActivity = "showClaudeUsageInLiveActivity"
+        static let claudeUsageServers = "claudeUsageServers"
         static let scrollWheelBridge = "scrollWheelBridge"
         static let multiplexerHintShown = "multiplexerHintShown"
         static let autoSendDictation = "autoSendDictation"
