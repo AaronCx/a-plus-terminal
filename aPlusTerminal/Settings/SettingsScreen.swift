@@ -260,7 +260,7 @@ struct ClaudeUsageActivitySection: View {
                 Toggle("Usage warnings in Live Activity", isOn: $settings.showClaudeUsageInLiveActivity)
                     .accessibilityIdentifier("settings.claudeUsageLiveActivity")
             } footer: {
-                Text("When the first open terminal nears a Claude Code usage limit, the compact Dynamic Island can show a warning icon. Usage details stay in the terminal.")
+                Text("When the first open terminal nears a Claude Code usage limit, the Live Activity's small view, such as the one in the Dynamic Island, can show a warning icon. Usage details stay in the terminal.")
             }
         }
     }
