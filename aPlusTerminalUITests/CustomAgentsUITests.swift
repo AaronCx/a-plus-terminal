@@ -144,6 +144,7 @@ final class CustomAgentsUITests: XCTestCase {
         nameField.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         nameField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12))
         nameField.typeText("Renamed Bot")
+        XCTAssertEqual(nameField.value as? String, "Renamed Bot", "typed in full, before anything is saved")
         app.buttons["agentForm.save"].tap()
         XCTAssertTrue(agentRow(named: "Renamed Bot").waitForExistence(timeout: 5))
 
