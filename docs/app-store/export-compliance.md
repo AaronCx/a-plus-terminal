@@ -1,7 +1,8 @@
 # Export compliance (encryption)
 
 a+Terminal uses only **standard, published encryption algorithms**: for SSH,
-and for signing in to the computer the Monitor watches. It contains no
+for signing in to the computer the Monitor watches and, in the beta target
+only, for the Monitor's encrypted Screen Sharing session. It contains no
 proprietary algorithm. Part of that cryptography is not the operating
 system's: the SSH library brings a copy of BoringSSL, and our own VNC client
 does the big-number arithmetic of one login itself. The fact sheet below
@@ -52,8 +53,9 @@ so for 2026 by 1 February 2027.
 
 ## What cryptography the app contains (fact sheet, 2026-12-16, last changed 2026-12-21)
 
-All of it is standard, published algorithms, used for authentication and for
-SSH; none of it is proprietary.
+All of it is standard, published algorithms; none of it is proprietary. In
+the App Store target it is used for authentication and for SSH. The beta
+target also encrypts a Mac's Monitor session with it.
 
 **In both app targets today** (beta and App Store candidate, the shared
 template of `project.yml`):
@@ -66,6 +68,9 @@ template of `project.yml`):
 
 **In the beta target only:** Meshyy (Aaron's own package) imports Apple's
 CryptoKit and Security, in `MeshyyConnection.swift` and `TokenStore.swift`.
+And `PlusARD`, a third product of a-plus-vnc: Apple's own login of type 33
+and an encrypted Screen Sharing session. Its table is below, under "What
+pull request 6c of step 6 adds".
 
 **PlusRFB's logins in detail** (the account login of a Mac came with pull
 request 4d of step 4):
