@@ -28,7 +28,7 @@ enum VNCHostKind: String, Codable, CaseIterable {
 /// monitor: whether a sign-in there proved, with the Mac's own proof, that
 /// the Mac knows the account, and a digest of the Mac's key from that
 /// sign-in. No secret. Mapped to the client's own record in the beta-only
-/// switch (`VNCBackendChoice`).
+/// switch (`VNCMacBackendChoice`).
 struct MacHostRecord: Codable, Equatable, Hashable {
     var hasProvedAccount: Bool
     /// SHA-256 of the Mac's public key, saved after such a proof.
@@ -37,8 +37,8 @@ struct MacHostRecord: Codable, Equatable, Hashable {
 
 /// How a VNC monitor trades picture quality against data: the per-monitor
 /// Quality setting. Lives here, not with the VNC code, because the widget
-/// compiles this file; the settings each preset sends are in
-/// `VNCQualityPreset`, which only the app has.
+/// compiles this file; `VNCBackendFactory`, which only the app has, hands the
+/// preset to the client.
 enum VNCQuality: String, Codable, CaseIterable {
     case sharp
     case balanced
@@ -153,6 +153,19 @@ struct Server: Codable, Identifiable, Equatable, Hashable {
     /// is the whole migration: nothing is rewritten.
     var effectiveVNCHostKind: VNCHostKind {
         vncHostKind ?? ((vncAuthMethod ?? .ard) == .ard ? .mac : .vnc)
+    }
+
+    /// The saved password belongs to an account, not to VNC: the monitor
+    /// signs in with a name and a password. That is the saved method, never
+    /// a guess from what the host asks for. An entry with a name and no
+    /// method (none that 1.0.4's form saved, but its list can hold one) counts
+    /// as the same: a name was only ever kept for that method.
+    var vncPasswordIsAnAccounts: Bool {
+        switch vncAuthMethod {
+        case .ard: return true
+        case .vncPassword, VNCAuthMethod.none?: return false
+        case nil: return !username.isEmpty
+        }
     }
 
     /// The monitor shows a Mac (`effectiveVNCHostKind`).

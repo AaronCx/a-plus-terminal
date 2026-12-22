@@ -212,7 +212,7 @@ struct VNCMonitorEditView: View {
             var text = "Sign in with the Mac's user account — it lands straight on the desktop instead of a login screen. If the Mac's screen is locked you'll see its lock screen: enable Control in the monitor, tap the keyboard button, switch on Secure Typing (the lock on the last page of the key bar) and type the login password, just like sitting at the Mac. The password is stored in this device's Keychain."
             #if MESHYY
             if VNCMacBackendChoice.current == .plusARD {
-                text += " With PlusARD the session is encrypted, and the Mac proves that it knows the account before the session goes on; the password itself never leaves this phone."
+                text += " The session is encrypted, and the Mac proves that it knows the account before the session goes on; the password itself never leaves this phone."
             }
             #endif
             return text
@@ -232,7 +232,7 @@ struct VNCMonitorEditView: View {
         if server.macSessionMode == VNCMacSessionMode.vnc.rawValue {
             return "Your password then goes to this Mac without its proof of who it is, and the screen is not encrypted."
         }
-        return "Automatic starts with the encrypted Standard session and steps down to the basic encrypted session when the Mac sends something this app cannot read. Applies when Settings › Diagnostics › Mac monitor backend is PlusARD."
+        return "Automatic starts with the encrypted Standard session and steps down to the basic encrypted session when the Mac sends something this app cannot read. Applies when Settings › Diagnostics › Mac monitor backend is Encrypted (new)."
     }
     #endif
 

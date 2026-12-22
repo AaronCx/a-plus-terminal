@@ -19,7 +19,9 @@ enum TestSeed {
         /// VNC seeds only: how the monitor signs in ("ard", "vncPassword" or
         /// "none"), which is also what its input defaults follow, so a test
         /// can seed a PC-style monitor. Omitted = the Mac login, also for a
-        /// monitor an earlier run seeded with another one.
+        /// monitor an earlier run seeded with another one. A host with a VNC
+        /// password needs "vncPassword": the Mac login's password is never
+        /// sent for one.
         let auth: VNCAuthMethod?
         /// VNC seeds only: the monitor's pointer mode ("trackpad" or
         /// "touch"). Omitted = the default for how the monitor signs in
@@ -27,11 +29,6 @@ enum TestSeed {
         /// an earlier run left in another one.
         let pointer: VNCPointerMode?
         #if MESHYY
-        /// VNC seeds only, beta builds: the Monitor's backend ("royalvnc" or
-        /// "plusrfb", Settings → Diagnostics → Monitor VNC backend), so a
-        /// perf run can measure either. Omitted = RoyalVNC, also when an
-        /// earlier run left PlusRFB chosen.
-        let backend: VNCBackendChoice?
         /// VNC seeds only, beta builds: true only against our test server
         /// (`scripts/vnc-perf`), whose picture carries a frame marker. The
         /// monitor's telemetry then counts the distinct frames of the
@@ -95,7 +92,9 @@ enum TestSeed {
         }
         print("TESTSEED: vnc monitor seeded, quality \(server.effectiveVNCQuality.rawValue)")
         #if MESHYY
-        applyVNCBackend(of: seed, to: settings)
+        // A seeded monitor always runs the client every monitor has, also
+        // when an earlier run left another one chosen for a Mac.
+        settings.vncMacBackend = .sameAsOthers
         let readsFrameMarker = seed.frameMarker == true
         #endif
         guard let openMS = env["APLUSTERMINAL_TEST_VNC_AUTOOPEN_MS"].flatMap(UInt64.init) else { return }
@@ -121,26 +120,21 @@ enum TestSeed {
     }
 
     /// The VNC seed from its launch variable's JSON. One that does not decode
-    /// (a field of the wrong type, a backend written "PlusRFB") fails with
-    /// the decoder's reason, which names the field; the caller prints it, so
-    /// a run that then finds no monitor has the cause in its log.
+    /// (a field of the wrong type) fails with the decoder's reason, which
+    /// names the field; the caller prints it, so a run that then finds no
+    /// monitor has the cause in its log. A `backend` field fails too: there is
+    /// one VNC client now, and a run that asks for another one must not print
+    /// numbers under that name.
     static func decodeVNCSeed(_ json: String) -> Result<SeedServer, any Error> {
-        Result { try JSONDecoder().decode(SeedServer.self, from: Data(json.utf8)) }
+        Result {
+            let data = Data(json.utf8)
+            if let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any], fields["backend"] != nil {
+                throw DecodingError.dataCorrupted(.init(
+                    codingPath: [], debugDescription: "backend: there is no choice of VNC client any more"))
+            }
+            return try JSONDecoder().decode(SeedServer.self, from: data)
+        }
     }
-
-    #if MESHYY
-    /// Beta builds: the seed's backend, written both ways, as its quality: a
-    /// seed that names no backend gets RoyalVNC, whatever an earlier run left
-    /// in this simulator's settings. Through the setting, so Settings shows
-    /// what the monitor uses.
-    @MainActor
-    static func applyVNCBackend(of seed: SeedServer, to settings: AppSettings) {
-        settings.vncBackend = seed.backend ?? .royalVNC
-        // A seeded run measures the backend it names, on a Mac too.
-        settings.vncMacBackend = .sameAsOthers
-        print("TESTSEED: vnc backend \(settings.vncBackend.rawValue)")
-    }
-    #endif
 
     /// Reads the seeded VNC password out of a file in the app's Documents
     /// directory. Returns nil when the harness did not ask for one, which is

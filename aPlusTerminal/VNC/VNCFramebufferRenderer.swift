@@ -45,9 +45,9 @@ struct VNCPixelRect: Equatable {
 }
 
 /// What changed in the framebuffer since the last copy: the rectangles the
-/// SDK reported, one callback per server rectangle. A short list rather than
+/// backend reported, one callback per server rectangle. A short list rather than
 /// one union, because a window drag dirties a few separate patches; past
-/// `maxRectangles` (a full-screen Tight update arrives as dozens of strips)
+/// `maxRectangles` (a full-screen update can arrive as dozens of strips)
 /// it collapses to their bounding box, which is then nearly the whole screen
 /// anyway and costs one copy instead of dozens.
 struct VNCDirtyRegion: Equatable {
@@ -89,7 +89,7 @@ enum VNCFramebufferCopyPath: Equatable {
     /// `makeTexture(descriptor:iosurface:plane:)` ABORTS the process (a
     /// validation assertion, not a nil return: "bytesPerRow (5464) must be
     /// aligned to 16 bytes") when the surface's row stride is not aligned.
-    /// The SDK's stride is exactly width * 4, so any width not divisible by 4
+    /// The surface's stride is exactly width * 4, so any width not divisible by 4
     /// (a 1366-wide Windows desktop) must never reach that call.
     /// `alignment` is the device's `minimumLinearTextureAlignment` for BGRA;
     /// the check uses at least 16 bytes, upstream's (and Metal's message's)
@@ -138,29 +138,14 @@ final class VNCMetalContext: @unchecked Sendable {
 /// Puts a VNC monitor's remote screen on a `CAMetalLayer`, one per monitor
 /// session for the session's whole life (it survives reconnects).
 ///
-/// Why the copy happens at the end of each message, not on the display link.
-/// The handoff's plan was: on a display-link tick, take the framebuffer's
-/// `allocator.lockReadOnly()`, blit the dirty region out of the IOSurface,
-/// wait, unlock. Two measured facts rule that out:
-///   1. The allocator lock does not exclude the decoder. It is an
-///      `IOSurfaceLock`, which bounds CPU access and is not a mutex: with a
-///      read-write lock held on one thread, a read-only lock on another
-///      returns at once, and the other way round. Locking on the display link
-///      would still read a half-decoded frame.
-///   2. The only moment the surface is consistent is on the SDK's receive
-///      task after a whole FramebufferUpdate message has been decoded and
-///      before the next update request goes out. The vendored
-///      `VNCConnection.framebufferUpdateHandler` is called exactly there; the
-///      per-rectangle `didUpdateFramebuffer` callbacks arrive in a burst just
-///      before it, on the same task.
-/// So `framebufferUpdateDidEnd` copies the dirty region into an app-owned
-/// texture while the decoder is guaranteed idle, and the display link only
-/// presents that texture (`present(in:)`). A presented frame is always one
-/// whole server message: no tearing.
+/// RemoteFrameSink guarantees that the decoder will not write while
+/// framebufferUpdateDidEnd copies the dirty regions. An IOSurface read
+/// lock alone would not exclude the decoder. The display link presents
+/// only the resulting app-owned texture, never a partially decoded frame.
 ///
 /// Threads and the lock. One `NSCondition` guards all state. Three kinds of
 /// caller:
-///   - the SDK (receive task; `didCreateFramebuffer` from a handshake task):
+///   - the backend's decoding thread:
 ///     `framebufferDidChange`, `framebufferDidUpdate`,
 ///     `framebufferUpdateDidEnd`;
 ///   - the main thread's display link: `present(in:)`;
@@ -186,10 +171,10 @@ final class VNCMetalContext: @unchecked Sendable {
 ///     texture (a shared one while PiP wants snapshots, see PiP below),
 ///     committed and waited for before the handler returns (the decoder must
 ///     not write until the GPU has read);
-///   - unaligned ones (1366 wide): a CPU upload from `surfaceAddress`
+///   - unaligned ones (1366 wide): a CPU upload under `withReadAccess`
 ///     (stride width * 4, BGRA, top-down) into a shared texture;
 ///   - no Metal, or a texture that cannot be made: a CGImage per message
-///     (the old CoreImage path), shown as layer contents.
+///     shown as layer contents.
 /// In beta builds every copy reports how long it kept the receive task (the
 /// wait for the last present, then the blit and its completion, or the
 /// upload) as telemetry's present wait.
@@ -223,7 +208,7 @@ final class VNCMetalContext: @unchecked Sendable {
 /// scheduled pass consumes its `trailingGate()`, wanted or not: that call is
 /// what tells the throttle no pass is pending any more.
 ///
-/// Resize. The SDK makes a new framebuffer (and IOSurface) on every resize,
+/// Resize. The backend makes a new framebuffer (and IOSurface) on every resize,
 /// sometimes at the same size, so everything is keyed on surface identity:
 /// the wrapping texture is dropped at once (it would keep a 59 MB surface
 /// alive), the next copy is a full one, and until the new framebuffer has
@@ -329,7 +314,7 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         self.scheduleAfter = scheduleAfter
         self.snapshotThrottle = VNCFrameThrottle(minInterval: Self.snapshotInterval, clock: clock)
         self.fallbackCIContext = metal == nil ? CIContext() : nil
-        // Posted on the main thread; the flag is read by the SDK's threads.
+        // Posted on the main thread; the flag is read by the backend's threads.
         let center = NotificationCenter.default
         appStateObservers = [
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) {
@@ -357,7 +342,7 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         withLock { gpuAllowed = allowed }
     }
 
-    // MARK: Feed (SDK threads)
+    // MARK: Feed (backend threads)
 
     /// A connection is about to start: only its callbacks count from now on
     /// (a closing connection's late ones are ignored).
@@ -404,7 +389,7 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         }
     }
 
-    /// `didCreateFramebuffer` / `didResizeFramebuffer`.
+    /// A new framebuffer, including a resize.
     func framebufferDidChange(_ framebuffer: any RemoteFrameSurface, source: AnyObject) {
         let surface = framebuffer.ioSurface
         let key = surface.map { ObjectIdentifier($0) } ?? ObjectIdentifier(framebuffer)
@@ -426,7 +411,7 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         }
     }
 
-    /// `didUpdateFramebuffer`: one server rectangle, decoded.
+    /// One server rectangle, decoded.
     func framebufferDidUpdate(_ framebuffer: any RemoteFrameSurface, x: Int, y: Int, width: Int, height: Int,
                               source: AnyObject) {
         withLock {
@@ -436,9 +421,8 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         }
     }
 
-    /// The end of a FramebufferUpdate message (the SDK's per-message handler,
-    /// on the receive task): the surface is consistent and the decoder idle
-    /// until this returns. Copies what changed into the presentation texture.
+    /// The decoder holds the surface steady until this call returns.
+    /// Copy the changed rectangles into the presentation texture.
     func framebufferUpdateDidEnd(source: AnyObject) {
         lock.lock()
         guard source === activeSource, let framebuffer, !dirty.isEmpty else {
@@ -460,12 +444,17 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         // presents get a deadline: a GPU that never completes must not stall
         // the decoder for good.
         let presentDeadline = Date(timeIntervalSinceNow: 1)
-        while snapshotReaders > 0 || (presentsInFlight > 0 && Date() < presentDeadline) {
-            if snapshotReaders > 0 {
+        while writing || snapshotReaders > 0 || (presentsInFlight > 0 && Date() < presentDeadline) {
+            if writing || snapshotReaders > 0 {
                 lock.wait()
             } else {
                 _ = lock.wait(until: presentDeadline)
             }
+        }
+        // A reconnect can replace the source while a previous copy drains.
+        guard source === activeSource, framebuffer === self.framebuffer else {
+            lock.unlock()
+            return
         }
         writing = true
         let gpu = gpuAllowed
@@ -530,22 +519,30 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         // after the copy is timed and while the frame cannot be presented yet
         // (`writing` holds presents back), so the present that shows this
         // frame counts its index. Nothing is read while the probe is off.
-        probe?.recordFrameMarker(from: framebuffer)
+        let marker = probe?.readsFrameMarker == true ? VNCFrameMarker.read(framebuffer) : nil
         #endif
 
         lock.lock()
         writing = false
-        if framebuffer === self.framebuffer {
-            if let demotedTo { copyPath = demotedTo }
-            if gpu { self.surfaceTexture = surfaceTexture }
+        guard !isClosed, source === activeSource, framebuffer === self.framebuffer else {
+            // An in-place upload may already have overwritten the texture.
+            // Prevent snapshots and presents from using that abandoned copy.
+            if let target, target === presentationTexture {
+                presentationTexture = nil
+                frameReady = false
+            }
+            lock.broadcast()
+            lock.unlock()
+            return
         }
+        if let demotedTo { copyPath = demotedTo }
+        if gpu { self.surfaceTexture = surfaceTexture }
         let wake: (() -> Void)?
         let snapshot: VNCFrameThrottle.Decision?
-        if isClosed {
-            // Closed during the copy: keep nothing.
-            wake = nil
-            snapshot = nil
-        } else if copied {
+        if copied {
+            #if MESHYY
+            probe?.recordFrameMarker(marker)
+            #endif
             presentationTexture = target
             fallbackImage = image
             frameReady = true
@@ -577,7 +574,8 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         case .emit:
             // The leading edge renders from the IOSurface, here on the
             // receive task, where it is consistent.
-            if let snapshotImage = image ?? makeSnapshotImage(from: framebuffer, gpu: gpu) {
+            if let snapshotImage = image ?? makeSnapshotImage(from: framebuffer, gpu: gpu),
+               withLock({ source === activeSource && framebuffer === self.framebuffer }) {
                 deliverSnapshot(snapshotImage, size: CGSize(width: width, height: height))
             }
         case .suppressed(let trailingAfter):
@@ -647,38 +645,18 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         }
     }
 
-    /// The whole surface, downscaled to `snapshotMaxEdge`: the old adapter's
-    /// CoreImage path, or CoreGraphics when the GPU may not be used. Only call
-    /// where the surface is consistent (the end of a message).
+    /// Wrap the IOSurface while the backend holds it steady. In the
+    /// background, with plain memory or if Core Image fails, scale the
+    /// same top-down BGRA pixels on the CPU.
     private func makeSnapshotImage(from framebuffer: any RemoteFrameSurface, gpu: Bool) -> CGImage? {
         framebuffer.withReadAccess { base in
             let width = framebuffer.pixelWidth
             let height = framebuffer.pixelHeight
-            if !gpu, metal != nil {
-                return Self.cpuDownscale(bytes: base, width: width, height: height, bytesPerRow: width * 4)
+            if gpu, let surface = framebuffer.ioSurface {
+                let image = CIImage(ioSurface: surface, options: [.colorSpace: CGColorSpaceCreateDeviceRGB()])
+                if let rendered = render(image, size: CGSize(width: width, height: height)) { return rendered }
             }
-            #if MESHYY
-            // Beta only until step 5. A surface that brings a picture of its
-            // own (RoyalVNC's) is used as before, nil until its first write.
-            // One that brings none (PlusRFB's) gets a picture built from its
-            // IOSurface, in device RGB as RoyalVNC's own is. PlusRFB stores
-            // 255 in every pixel's fourth byte, which Core Image reads as
-            // alpha.
-            let ciImage: CIImage
-            if let own = framebuffer as? any VNCCoreImageSurface {
-                guard let picture = own.ciImage else { return nil }
-                ciImage = picture
-            } else if let surface = framebuffer.ioSurface {
-                ciImage = CIImage(ioSurface: surface, options: [.colorSpace: CGColorSpaceCreateDeviceRGB()])
-            } else {
-                return nil
-            }
-            #else
-            // The picture is the surface's own when it brings one, as
-            // RoyalVNC's framebuffer does (VNCCoreImageSurface).
-            guard let ciImage = (framebuffer as? any VNCCoreImageSurface)?.ciImage else { return nil }
-            #endif
-            return render(ciImage, size: CGSize(width: width, height: height))
+            return Self.cpuDownscale(bytes: base, width: width, height: height, bytesPerRow: width * 4)
         }
     }
 
@@ -758,14 +736,8 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
             return .busy
         }
         if let image = fallbackImage {
-            frameReady = false
-            #if MESHYY
-            let telemetry = self.telemetry
-            #endif
+            markFramePresented()
             lock.unlock()
-            #if MESHYY
-            telemetry?.recordPresentedFrame()
-            #endif
             return .image(image)
         }
         guard let texture = presentationTexture, let metal else {
@@ -809,15 +781,19 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         }
         noteGPUWork()
         commandBuffer.commit()
-        frameReady = false
-        #if MESHYY
-        let telemetry = self.telemetry
-        #endif
+        markFramePresented()
         lock.unlock()
+        return .presented(size)
+    }
+
+    /// Under the renderer lock, like publication of the frame marker.
+    /// After unlocking, a new update could replace the marker before the
+    /// collector counts the frame we just presented.
+    private func markFramePresented() {
+        frameReady = false
         #if MESHYY
         telemetry?.recordPresentedFrame()
         #endif
-        return .presented(size)
     }
 
     /// A present's command buffer completed (on a Metal thread). `failed`:

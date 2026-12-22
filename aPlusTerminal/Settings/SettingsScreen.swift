@@ -161,12 +161,6 @@ struct SettingsScreen: View {
                     .accessibilityIdentifier("settings.scrollTrace")
                     Toggle("Monitor telemetry overlay", isOn: $settings.vncTelemetryOverlay)
                         .accessibilityIdentifier("settings.vncTelemetry")
-                    Picker("Monitor VNC backend", selection: $settings.vncBackend) {
-                        ForEach(VNCBackendChoice.allCases) { choice in
-                            Text(choice.label).tag(choice)
-                        }
-                    }
-                    .accessibilityIdentifier("settings.vncBackend")
                     Picker("Mac monitor backend", selection: $settings.vncMacBackend) {
                         ForEach(VNCMacBackendChoice.allCases) { choice in
                             Text(choice.label).tag(choice)
@@ -176,7 +170,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text("Diagnostics")
                 } footer: {
-                    Text("The overlay shows frame statistics on the Monitor screen: update rate, decode time, frames presented, data rate and encoding. They are measured on this phone and nothing leaves it. The backend applies the next time a Monitor connects. PlusRFB is our own VNC client, under test. PlusARD is our own Apple Screen Sharing client for Mac monitors, encrypted, under test; it never sends this phone's clipboard.")
+                    Text("The overlay shows frame statistics on the Monitor screen: update rate, decode time, frames presented, data rate and encoding. They are measured on this phone and nothing leaves it. The Mac monitor backend applies the next time a Mac monitor connects. Encrypted (new) uses Apple's own Screen Sharing sign-in and encrypts the session; it is under test, and it never sends this phone's clipboard.")
                 }
                 #endif
 
