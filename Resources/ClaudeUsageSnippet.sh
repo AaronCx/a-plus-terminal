@@ -18,7 +18,7 @@ aplus_in=$(cat)
     s/.*"context_window":{[^{}]*"used_percentage":\([0-9.]*\)[,}].*/context \1/p;g
     s/.*"cost":{[^{}]*"total_cost_usd":\([0-9.]*\)[,}].*/cost_usd \1/p;g
     s/.*"model":{[^{}]*"display_name":"\([A-Za-z0-9 ._()-]*\)"[,}].*/model \1/p
-  ' >"$t" && mv -f "$t" "$d/$p"
+  ' >"$t" && mv -f "$t" "$d/$p" || rm -f "$t"
 ) >/dev/null 2>&1 || :
 exec <<APLUS_END
 $aplus_in
