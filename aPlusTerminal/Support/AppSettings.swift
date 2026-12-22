@@ -152,6 +152,12 @@ final class AppSettings {
         didSet { defaults.set(vncTelemetryOverlay, forKey: Keys.vncTelemetryOverlay) }
     }
 
+    /// FPS counter (Settings → Diagnostics): the one number of that overlay
+    /// most testers want, on its own. OFF by default, beta builds only.
+    var vncFPSCounter: Bool {
+        didSet { defaults.set(vncFPSCounter, forKey: Keys.vncFPSCounter) }
+    }
+
     /// Which client a Mac monitor connects with (Settings → Diagnostics →
     /// Mac monitor backend): every other monitor's unless a tester picks
     /// PlusARD, our own Apple Screen Sharing client. Written under the key
@@ -227,6 +233,7 @@ final class AppSettings {
             ?? false
         #endif
         self.vncTelemetryOverlay = defaults.bool(forKey: Keys.vncTelemetryOverlay)
+        self.vncFPSCounter = defaults.bool(forKey: Keys.vncFPSCounter)
         self.vncMacBackend = VNCMacBackendChoice.stored(in: defaults)
         #endif
         self.laptopLayoutWhenHalfFolded = defaults.object(forKey: Keys.laptopLayoutWhenHalfFolded) as? Bool ?? true
@@ -255,6 +262,7 @@ final class AppSettings {
         static let scrollTraceOverride = "scrollTraceEnabled"
         static let scrollTraceChannelDefault = "scrollTraceChannelDefault"
         static let vncTelemetryOverlay = "vncTelemetryOverlay"
+        static let vncFPSCounter = "vncFPSCounter"
         #endif
         static let notificationSetupCardShown = "notificationSetupCardShown"
         static let laptopLayoutWhenHalfFolded = "laptopLayoutWhenHalfFolded"

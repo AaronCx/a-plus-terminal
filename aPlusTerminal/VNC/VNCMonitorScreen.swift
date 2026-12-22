@@ -179,6 +179,10 @@ struct VNCMonitorScreen: View {
                 VNCTelemetryOverlay(telemetry: session.frameTelemetry)
                     .frame(maxWidth: .infinity, maxHeight: .infinity,
                            alignment: settings.monitorPillCorner == .topLeading ? .topTrailing : .topLeading)
+            } else if settings.vncFPSCounter && session.state == .connected {
+                VNCFPSCounter(telemetry: session.frameTelemetry)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: settings.monitorPillCorner == .topLeading ? .topTrailing : .topLeading)
             }
             #endif
 

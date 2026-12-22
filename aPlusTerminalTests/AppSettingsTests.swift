@@ -140,6 +140,23 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertFalse(AppSettings(defaults: defaults).vncTelemetryOverlay)
     }
 
+    func testVNCFPSCounterDefaultsOffPersistsAndIsObserved() {
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertFalse(settings.vncFPSCounter, "the FPS counter is opt-in")
+        var changed = false
+        withObservationTracking {
+            _ = settings.vncFPSCounter
+        } onChange: {
+            changed = true
+        }
+        settings.vncFPSCounter = true
+        XCTAssertTrue(changed, "the Monitor screen has to hear of the change")
+        XCTAssertTrue(AppSettings(defaults: defaults).vncFPSCounter)
+        XCTAssertFalse(AppSettings(defaults: defaults).vncTelemetryOverlay, "a switch of its own")
+        settings.vncFPSCounter = false
+        XCTAssertFalse(AppSettings(defaults: defaults).vncFPSCounter)
+    }
+
     /// The Monitor screen shows and hides the overlay from this value, so a
     /// change has to reach SwiftUI (the property sits inside `#if MESHYY`).
     func testVNCTelemetryOverlayChangesAreObserved() {

@@ -479,6 +479,12 @@ extension VNCFrameTelemetry.Report {
         return lines
     }
 
+    /// What the FPS counter shows: new pictures put on screen in the last
+    /// second. A screen on which nothing changes shows 0.
+    var fpsText: String {
+        String(format: "%.0f fps", snapshot.presentedPerSecond)
+    }
+
     static func formatRate(bytesPerSecond: Double) -> String {
         switch bytesPerSecond {
         case 1_000_000...: return String(format: "%.2f MB/s", bytesPerSecond / 1_000_000)

@@ -206,6 +206,24 @@ final class MonitorInputUITests: XCTestCase {
         from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 
+    // MARK: - FPS counter
+
+    /// The FPS counter is there when its switch is on, in the corner the pill
+    /// is not in. The recording backend sends no pictures, so it reads 0.
+    func testFPSCounterStaysOutOfThePillsWay() {
+        app.launchArguments += ["-vncFPSCounter", "YES", "-vncTelemetryOverlay", "NO"]
+        launchMonitor()
+        let counter = app.descendants(matching: .any)["monitor.vncFPSCounter"].firstMatch
+        XCTAssertTrue(counter.waitForExistence(timeout: 5), "no FPS counter")
+        XCTAssertEqual(counter.value as? String, "0 fps")
+        XCTAssertFalse(counter.frame.intersects(pill.frame), "\(counter.frame) is under the pill, \(pill.frame)")
+        XCTAssertTrue(window.contains(counter.frame), "\(counter.frame) is not on the screen, \(window)")
+        let picture = XCTAttachment(screenshot: app.screenshot())
+        picture.name = "fps-counter"
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+
     // MARK: - Tests
 
     /// U1. The Monitor opens view-only, with no navigation bar and the canvas
