@@ -148,13 +148,16 @@ struct ClaudeUsageTestScreen: View {
         }
     }
 
-    /// A warning, long values, one field and nothing at all, in turn.
+    /// A warning, long values, one field, another session's limits and nothing
+    /// at all, in turn.
     private func loadNextReading() {
         guard let connectionID = first.connectionID else { return }
         let readings: [ClaudeUsageSample?] = [
             .init(observedAt: .now, fiveHour: .init(usedPercentage: 12), sevenDay: .init(usedPercentage: 100)),
             .init(observedAt: .now, modelDisplayName: String(repeating: "W", count: 64), totalCostUSD: 1234.56),
             .init(observedAt: .now, contextUsedPercentage: 7),
+            .init(observedAt: .now, fiveHour: .init(usedPercentage: 95), sevenDay: .init(usedPercentage: 100),
+                  isOfAnotherSession: true),
             nil
         ]
         first.receive(readings[nextReading % readings.count], connectionID: connectionID)

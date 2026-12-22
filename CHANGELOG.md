@@ -12,8 +12,10 @@ In build 81, App Store and TestFlight alike:
   the model and the cost, and warns you from 90%. The numbers come from your
   own host: switch on "Claude Code usage" in the server's edit screen and add
   the short text from its set-up page to your status line script. Off by
-  default, for each server. In tmux it follows the active pane. An icon in the
-  Live Activity can warn you too, if you allow it in Settings.
+  default, for each server. In tmux it follows the active pane. Where the app
+  cannot tell which Claude Code is on screen, it can show the limits of another
+  one, marked "Other session" and without a warning. An icon in the Live
+  Activity can warn you too, if you allow it in Settings.
 - **Preview:** the list of detected ports keeps refreshing when the host stops
   answering for a moment. It used to stop until you closed the sheet.
 

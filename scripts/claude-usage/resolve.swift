@@ -14,6 +14,7 @@ struct Resolve {
         func text(_ value: Int?) -> String { value.map(String.init) ?? "-" }
         print("5h=\(text(usage.fiveHourUsedPercentage)) 7d=\(text(usage.sevenDayUsedPercentage))"
               + " context=\(text(usage.contextUsedPercentage)) model=\(usage.modelDisplayName ?? "-")"
-              + " usd=\(usage.totalCostUSD.map { "\($0)" } ?? "-")")
+              + " usd=\(usage.totalCostUSD.map { "\($0)" } ?? "-")"
+              + (usage.isOfAnotherSession ? " other session" : "") + (usage.nearLimitUntil == nil ? "" : " warns"))
     }
 }

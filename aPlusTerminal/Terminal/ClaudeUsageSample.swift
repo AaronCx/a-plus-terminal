@@ -38,6 +38,7 @@ struct ClaudeUsageSample: Equatable, Sendable {
     private let contextUsedPercentage: Int?
     private let modelDisplayName: String?
     private let totalCostUSD: Double?
+    private let isOfAnotherSession: Bool
 
     init(
         observedAt: Date,
@@ -45,7 +46,8 @@ struct ClaudeUsageSample: Equatable, Sendable {
         sevenDay: Limit? = nil,
         contextUsedPercentage: Double? = nil,
         modelDisplayName: String? = nil,
-        totalCostUSD: Double? = nil
+        totalCostUSD: Double? = nil,
+        isOfAnotherSession: Bool = false
     ) {
         let freshUntil = observedAt.addingTimeInterval(Self.freshness)
         if observedAt.timeIntervalSinceReferenceDate.isFinite,
@@ -59,6 +61,7 @@ struct ClaudeUsageSample: Equatable, Sendable {
         self.contextUsedPercentage = Self.percentage(contextUsedPercentage)
         self.modelDisplayName = Self.modelLabel(modelDisplayName)
         self.totalCostUSD = totalCostUSD.flatMap { (0...Self.maximumCostUSD).contains($0) ? $0 : nil }
+        self.isOfAnotherSession = isOfAnotherSession
     }
 
     var refreshDates: [Date] {
@@ -86,13 +89,15 @@ struct ClaudeUsageSample: Equatable, Sendable {
         guard fiveHour != nil || sevenDay != nil || contextUsedPercentage != nil ||
                 modelDisplayName != nil || totalCostUSD != nil else { return nil }
 
+        let nearLimitUntil = [fiveHour?.nearLimitUntil, sevenDay?.nearLimitUntil].compactMap { $0 }.max()
         return ClaudeUsagePresentation(
             fiveHourUsedPercentage: fiveHour?.usedPercentage,
             sevenDayUsedPercentage: sevenDay?.usedPercentage,
             contextUsedPercentage: contextUsedPercentage,
             modelDisplayName: modelDisplayName,
             totalCostUSD: totalCostUSD,
-            nearLimitUntil: [fiveHour?.nearLimitUntil, sevenDay?.nearLimitUntil].compactMap { $0 }.max()
+            nearLimitUntil: isOfAnotherSession ? nil : nearLimitUntil,
+            isOfAnotherSession: isOfAnotherSession
         )
     }
 
@@ -124,4 +129,7 @@ struct ClaudeUsagePresentation: Equatable, Sendable {
     let modelDisplayName: String?
     let totalCostUSD: Double?
     let nearLimitUntil: Date?
+    /// The figures are not known to be those of the session on screen. They
+    /// are labelled as another session's, and they never warn.
+    var isOfAnotherSession = false
 }

@@ -124,6 +124,21 @@ final class ClaudeUsageSampleTests: XCTestCase {
         XCTAssertNil(nearLimit.activityWarningUntil(at: reset, isEnabled: true))
     }
 
+    func testLimitsOfAnotherSessionShowAndNeverWarn() {
+        for used in [90.0, 100] {
+            let sample = ClaudeUsageSample(
+                observedAt: observedAt, fiveHour: .init(usedPercentage: used), sevenDay: .init(usedPercentage: used),
+                isOfAnotherSession: true
+            )
+            let presentation = sample.presentation(at: observedAt)
+            XCTAssertEqual(presentation?.fiveHourUsedPercentage, Int(used))
+            XCTAssertEqual(presentation?.sevenDayUsedPercentage, Int(used))
+            XCTAssertEqual(presentation?.isOfAnotherSession, true)
+            XCTAssertNil(presentation?.nearLimitUntil)
+            XCTAssertNil(sample.activityWarningUntil(at: observedAt, isEnabled: true))
+        }
+    }
+
     func testModelAndCostCanMakePresentationWithoutUsagePercentages() {
         let sample = ClaudeUsageSample(observedAt: observedAt, modelDisplayName: "  Sample Model  ", totalCostUSD: 0)
         let presentation = sample.presentation(at: observedAt)
