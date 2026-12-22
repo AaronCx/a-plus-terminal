@@ -2213,6 +2213,14 @@ final class SessionManager {
         self.profiles = profiles
         self.diagnostics = diagnostics ?? BackgroundExitDiagnostics()
         activityController.usageWarningForSession = usageRouter.warningUntil(for:)
+        // Here and not where the button is, so no way to delete a server
+        // leaves its consent behind. An open terminal of it is looked at no more.
+        serverStore.onRemove = { [weak self] id in
+            MainActor.assumeIsolated {
+                self?.settings.claudeUsageServers.remove(id)
+                self?.claudeUsageServersChanged()
+            }
+        }
         // A surviving Live Activity from a previous launch must reflect this
         // process's truth (no sessions yet) instead of stale ones (§4.5).
         // The controller adopts one survivor in its init; this zero push then

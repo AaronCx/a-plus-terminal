@@ -18,6 +18,10 @@ final class ServerStore: @unchecked Sendable {
     /// data loss on next launch.
     private(set) var lastPersistError: String?
 
+    /// Told the id of every server that is deleted, for what is kept about it
+    /// elsewhere.
+    @ObservationIgnored var onRemove: ((UUID) -> Void)?
+
     private let fileURL: URL
 
     init(fileURL: URL = ServerStore.defaultFileURL()) {
@@ -66,6 +70,7 @@ final class ServerStore: @unchecked Sendable {
     func remove(id: UUID) {
         servers.removeAll { $0.id == id }
         persist()
+        onRemove?(id)
     }
 
     /// Lookup by id. Used only by tests today; kept as a natural accessor.

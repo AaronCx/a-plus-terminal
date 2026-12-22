@@ -313,6 +313,33 @@ final class SessionManagerTests: XCTestCase {
         XCTAssertFalse(session.claudeUsage.hadReading)
     }
 
+    /// The consent is for a server. It goes with it, and so do the looks at a
+    /// terminal of it that is still open.
+    func testDeletingAServerTakesItsUsageConsentAndItsReadingAway() async throws {
+        let answer = "P 10 ttys009\nT ttys009\nF 10\ncontext 34\n"
+        let exec = ScriptedExec(replies: [ClaudeUsageHost.lookCommand: answer])
+        server.enableExec(withDelegate: exec)
+        let session = manager.open(server: makeServer())
+        try await waitFor("session to connect") { session.state == .connected }
+        let other = UUID()
+        settings.claudeUsageServers = [session.server.id, other]
+        let looks = Task { await session.followClaudeUsage() }
+        defer { looks.cancel() }
+        try await waitFor("the first reading") { session.claudeUsage.sample != nil }
+
+        serverStore.remove(id: session.server.id)
+        XCTAssertEqual(settings.claudeUsageServers, [other])
+        XCTAssertNil(session.claudeUsage.sample)
+        XCTAssertFalse(session.claudeUsage.hadReading)
+        XCTAssertEqual(session.state, .connected, "The terminal itself stays open")
+
+        looks.cancel()
+        func count() -> Int { exec.started.filter { $0 == ClaudeUsageHost.lookCommand }.count }
+        let before = count()
+        await session.followClaudeUsage()
+        XCTAssertEqual(count(), before)
+    }
+
     func testTOFUPinsHostKeyInStore() async throws {
         let entry = makeServer()
         let session = manager.open(server: entry)
