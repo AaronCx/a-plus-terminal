@@ -40,7 +40,7 @@ You need an iPhone running iOS 26 or later and a computer you can reach over SSH
 
 ## On `develop`
 
-The 1.0.5 development line adds a live Monitor keyboard, trackpad and touch modes, and a floating controls menu. Builds with iPhone Duo laptop mode can put the keyboard below the fold.
+The 1.0.5 development line adds a live Monitor keyboard, trackpad and touch modes, and a floating controls menu. Builds with iPhone Duo laptop mode can put the keyboard below the fold. In TestFlight builds, a Mac's screen can also arrive as encrypted video, at up to 60 pictures a second on the same network.
 
 With agent notifications enabled, a terminal bell or a supported notification sequence can trigger a local alert while the app is running. Tap the alert to open the session. The 1.0.4 release shows agent status without posting these alerts.
 
@@ -127,7 +127,7 @@ make build-appstore test-appstore check-appstore
 
 Edit [`project.yml`](project.yml) and rerun `make generate` to update the Xcode project. The Makefile chooses the first available iPhone simulator unless you set `SIM_NAME`. `make test` runs the source checks plus the app's unit and UI tests. The last command builds the App Store target, runs its UI tests and checks the binary for beta-only code.
 
-The `aPlusTerminal` beta scheme includes meshyy and PlusARD, an optional Screen Sharing client for Macs. `aPlusTerminalAppStore` excludes both. PlusRFB, the VNC client behind every monitor, is in both. Agent notifications have a separate build setting. Real fold detection requires iOS 27.1 or later, a matching or newer SDK and `DUO_SDK_CONDITION=DUO_SDK` on the Xcode build. See [Duo testing](docs/qa/duo-laptop-mode.md) and [Contributing](CONTRIBUTING.md).
+The `aPlusTerminal` beta scheme includes meshyy and PlusARD, an optional Screen Sharing client for Macs that also shows their High Performance video. `aPlusTerminalAppStore` excludes both. PlusRFB, the VNC client behind every monitor, is in both. Agent notifications have a separate build setting. Real fold detection requires iOS 27.1 or later, a matching or newer SDK and `DUO_SDK_CONDITION=DUO_SDK` on the Xcode build. See [Duo testing](docs/qa/duo-laptop-mode.md) and [Contributing](CONTRIBUTING.md).
 
 The Monitor's own clients come from [a-plus-vnc](https://github.com/AaronCx/a-plus-vnc), a separate package pinned to an exact version. Its tests run in that repository.
 
