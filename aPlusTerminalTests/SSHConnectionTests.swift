@@ -1,6 +1,7 @@
 import XCTest
 @preconcurrency import Citadel
 import CryptoKit
+import Network
 import NIOCore
 import NIOSSH
 @testable import aPlusTerminal
@@ -100,6 +101,68 @@ final class ScriptedExec: ExecDelegate, @unchecked Sendable {
             }
         }
         return Context()
+    }
+}
+
+/// A loopback relay to the test server. It can hold everything back while both
+/// connections stay up, as a phone's network does in a tunnel.
+private final class StallingRelay: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "StallingRelay")
+    private let listener: NWListener
+    private var connections: [NWConnection] = []
+    /// What waits for the network to come back. nil while everything passes.
+    private var held: [() -> Void]?
+
+    init(to port: Int) throws {
+        listener = try NWListener(using: .tcp)
+        let server = try XCTUnwrap(NWEndpoint.Port(rawValue: UInt16(port)))
+        listener.newConnectionHandler = { [weak self] near in
+            guard let self else { return }
+            let far = NWConnection(host: "127.0.0.1", port: server, using: .tcp)
+            connections += [near, far]
+            near.start(queue: queue)
+            far.start(queue: queue)
+            pass(from: near, to: far)
+            pass(from: far, to: near)
+        }
+    }
+
+    func start() async throws -> Int {
+        listener.start(queue: queue)
+        for _ in 0..<50 {
+            if let port = queue.sync(execute: { listener.port }), port != .any { return Int(port.rawValue) }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw SSHConnectionError.notConnected
+    }
+
+    func hold() { queue.sync { held = [] } }
+
+    func letGo() {
+        queue.sync {
+            let waiting = held ?? []
+            held = nil
+            for pass in waiting { pass() }
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            listener.cancel()
+            for connection in connections { connection.cancel() }
+        }
+    }
+
+    private func pass(from: NWConnection, to: NWConnection) {
+        from.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isDone, error in
+            guard let self else { return }
+            let send = { [weak self] in
+                if let data { to.send(content: data, completion: .idempotent) }
+                guard !isDone, error == nil else { return to.cancel() }
+                self?.pass(from: from, to: to)
+            }
+            if held == nil { send() } else { held?.append(send) }
+        }
     }
 }
 
@@ -309,15 +372,15 @@ final class SSHConnectionTests: XCTestCase {
 
     func testBoundedCommandGivesUpOnEveryKindOfBadAnswer() async throws {
         let connection = SSHConnection()
-        let unconnected = await connection.runBounded("answer", maxBytes: 16_384, timeout: .seconds(5))
+        let unconnected = await connection.runBounded("answer", for: .portPicker, maxBytes: 16_384, timeout: .seconds(5))
         XCTAssertNil(unconnected)
         try await connection.connect(makeConfig())
 
-        let answer = await connection.runBounded("answer", maxBytes: 16_384, timeout: .seconds(5))
+        let answer = await connection.runBounded("answer", for: .portPicker, maxBytes: 16_384, timeout: .seconds(5))
         XCTAssertEqual(answer, "one line\n")
-        let failed = await connection.runBounded("fail", maxBytes: 16_384, timeout: .seconds(5))
+        let failed = await connection.runBounded("fail", for: .portPicker, maxBytes: 16_384, timeout: .seconds(5))
         XCTAssertNil(failed)
-        let flooded = await connection.runBounded("flood", maxBytes: 16_384, timeout: .seconds(5))
+        let flooded = await connection.runBounded("flood", for: .portPicker, maxBytes: 16_384, timeout: .seconds(5))
         XCTAssertNil(flooded)
         let other = try await connection.runCommand("answer")
         XCTAssertEqual(other, "one line\n", "None of it cost the connection")
@@ -330,12 +393,12 @@ final class SSHConnectionTests: XCTestCase {
 
         // Citadel's plain executeCommand did not come back from this one.
         let begun = Date()
-        let stalled = await connection.runBounded("stall", maxBytes: 16_384, timeout: .seconds(1))
+        let stalled = await connection.runBounded("stall", for: .portPicker, maxBytes: 16_384, timeout: .seconds(1))
         XCTAssertNil(stalled)
         XCTAssertLessThan(Date().timeIntervalSince(begun), 4)
 
         // Leaving the terminal cancels the look long before its timeout.
-        let look = Task { await connection.runBounded("stall", maxBytes: 16_384, timeout: .seconds(60)) }
+        let look = Task { await connection.runBounded("stall", for: .portPicker, maxBytes: 16_384, timeout: .seconds(60)) }
         try await Task.sleep(for: .milliseconds(300))
         let cancelled = Date()
         look.cancel()
@@ -356,11 +419,11 @@ final class SSHConnectionTests: XCTestCase {
             try await connection?.connect(makeConfig())
             let before = exec.started.count
             for _ in 0..<5 {
-                let answer = await connection?.runBounded(command, maxBytes: 16_384, timeout: .milliseconds(500))
+                let answer = await connection?.runBounded(command, for: .portPicker, maxBytes: 16_384, timeout: .milliseconds(500))
                 XCTAssertNil(answer)
             }
             XCTAssertEqual(exec.started.count - before, 2, command)
-            let refused = await connection?.runBounded("answer", maxBytes: 16_384, timeout: .seconds(5))
+            let refused = await connection?.runBounded("answer", for: .portPicker, maxBytes: 16_384, timeout: .seconds(5))
             XCTAssertNil(refused, command)
 
             // What was given up on does not outlive its connection.
@@ -378,14 +441,86 @@ final class SSHConnectionTests: XCTestCase {
         let connection = SSHConnection()
         try await connection.connect(makeConfig())
         for _ in 0..<2 {
-            let late = await connection.runBounded("late", maxBytes: 16_384, timeout: .milliseconds(200))
+            let late = await connection.runBounded("late", for: .portPicker, maxBytes: 16_384, timeout: .milliseconds(200))
             XCTAssertNil(late)
         }
-        let tooEarly = await connection.runBounded("answer", maxBytes: 16_384, timeout: .seconds(5))
+        let tooEarly = await connection.runBounded("answer", for: .portPicker, maxBytes: 16_384, timeout: .seconds(5))
         XCTAssertNil(tooEarly)
         try await Task.sleep(for: .seconds(3))
-        let answer = await connection.runBounded("answer", maxBytes: 16_384, timeout: .seconds(5))
+        let answer = await connection.runBounded("answer", for: .portPicker, maxBytes: 16_384, timeout: .seconds(5))
         XCTAssertEqual(answer, "one line\n")
+        await connection.disconnect()
+    }
+
+    /// The usage look and the port picker use one connection. When the host
+    /// leaves the commands of one unanswered, the other goes on.
+    func testCommandsThatHangLeaveTheOtherUseItsChannels() async throws {
+        let connection = SSHConnection()
+        try await connection.connect(makeConfig())
+        for _ in 0..<2 {
+            let look = await connection.runBounded("stall", for: .usageLook, maxBytes: 16_384, timeout: .milliseconds(500))
+            XCTAssertNil(look)
+        }
+        let look = await connection.runBounded("answer", for: .usageLook, maxBytes: 16_384, timeout: .seconds(5))
+        XCTAssertNil(look)
+        let ports = await connection.runBounded("answer", for: .portPicker, maxBytes: 16_384, timeout: .seconds(5))
+        XCTAssertEqual(ports, "one line\n")
+        await connection.disconnect()
+    }
+
+    /// Nothing closes the channel of a refused command, so the host may keep it
+    /// as long as the connection. Its place comes back, but not without end.
+    func testThePlaceOfALostChannelComesBackUntilTheHostHoldsThree() async throws {
+        let connection = SSHConnection(lostChannelPause: .seconds(1))
+        try await connection.connect(makeConfig())
+        for _ in 0..<2 {
+            let refused = await connection.runBounded("refused", for: .portPicker, maxBytes: 16_384, timeout: .seconds(5))
+            XCTAssertNil(refused)
+        }
+        let tooEarly = await connection.runBounded("answer", for: .portPicker, maxBytes: 16_384, timeout: .seconds(5))
+        XCTAssertNil(tooEarly)
+        try await Task.sleep(for: .milliseconds(1500))
+        let answer = await connection.runBounded("answer", for: .portPicker, maxBytes: 16_384, timeout: .seconds(5))
+        XCTAssertEqual(answer, "one line\n")
+
+        for _ in 0..<4 {
+            _ = await connection.runBounded("refused", for: .portPicker, maxBytes: 16_384, timeout: .seconds(5))
+            try await Task.sleep(for: .milliseconds(1200))
+        }
+        XCTAssertEqual(exec.started.filter { $0 == "refused" }.count, 3)
+        await connection.disconnect()
+    }
+
+    /// The network holds everything back for longer than Citadel waits for a
+    /// channel, and the connection survives. The port picker keeps asking
+    /// meanwhile, and gets its answer when the network is back.
+    func testCommandsGoOnAfterAStallThatOutlastsAChannelsOpening() async throws {
+        let relay = try StallingRelay(to: port)
+        defer { relay.stop() }
+        var config = makeConfig()
+        config.port = try await relay.start()
+        let connection = SSHConnection()
+        try await connection.connect(config, openShell: false)
+        func ports() async -> String? {
+            await connection.runBounded("answer", for: .portPicker, maxBytes: 16_384, timeout: .seconds(1))
+        }
+        let before = await ports()
+        XCTAssertEqual(before, "one line\n")
+
+        relay.hold()
+        let begun = Date()
+        while Date().timeIntervalSince(begun) < 18 {
+            let during = await ports()
+            XCTAssertNil(during)
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        relay.letGo()
+        var after: String?
+        for _ in 0..<5 where after == nil {
+            after = await ports()
+            if after == nil { try await Task.sleep(for: .milliseconds(500)) }
+        }
+        XCTAssertEqual(after, "one line\n")
         await connection.disconnect()
     }
 

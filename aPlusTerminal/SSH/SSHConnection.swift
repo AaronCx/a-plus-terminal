@@ -119,14 +119,32 @@ actor SSHConnection {
     private var client: SSHClient?
     private var writer: TTYStdinWriter?
     private var ptyTask: Task<Void, Never>?
-    /// Channels `runBounded` has opened that may still be open, among them those
-    /// nobody waits for any more.
-    private var openCommands = 0
-    /// A host allows only so many sessions on one connection (sshd: ten, unless
-    /// its owner says otherwise), and the terminal and attachments need theirs.
-    private static let maximumOpenCommands = 2
 
-    init() {
+    /// What `runBounded` runs a command for. Each has channels of its own, so
+    /// one whose commands hang cannot stop the other.
+    enum BoundedUse { case usageLook, portPicker }
+
+    /// The channels of one `BoundedUse`, among them those nobody waits for any
+    /// more. A host allows only so many sessions on one connection (sshd: ten,
+    /// unless its owner says otherwise), and the terminal and attachments need
+    /// theirs. So both uses together never have more than six there.
+    private struct BoundedChannels {
+        /// In use, or lost and not yet given back.
+        var taken = 0
+        /// Those the host may still have open.
+        var onHost = 0
+        /// Asked for, and not open yet. Another one would only meet the same
+        /// stall and be lost with it.
+        var isOpening = false
+
+        var hasRoom: Bool { !isOpening && taken < 2 && onHost < 3 }
+    }
+    private var boundedChannels: [BoundedUse: BoundedChannels] = [:]
+    /// How long a lost channel keeps its place.
+    private let lostChannelPause: Duration
+
+    init(lostChannelPause: Duration = .seconds(60)) {
+        self.lostChannelPause = lostChannelPause
         // Bounded so a runaway/hostile remote (`yes`, `cat /dev/urandom`) can't
         // grow this buffer without limit and OOM the app if the main-actor
         // consumer briefly stalls. The cap is deep enough that normal heavy
@@ -224,16 +242,20 @@ actor SSHConnection {
     ///
     /// An abandoned channel is not closed from here: NIOSSH 0.3.6 traps when
     /// data still arrives on a channel this side has closed. It ends with its
-    /// command, or with the connection. While two are open the answer is nil
-    /// at once and the host hears nothing, whoever asks.
-    func runBounded(_ command: String, maxBytes: Int, timeout: Duration) async -> String? {
-        guard let client, openCommands < Self.maximumOpenCommands else { return nil }
-        openCommands += 1
+    /// command, or with the connection. While `use` has no channel left the
+    /// answer is nil at once and the host hears nothing.
+    func runBounded(
+        _ command: String, for use: BoundedUse, maxBytes: Int, timeout: Duration
+    ) async -> String? {
+        var channels = boundedChannels[use] ?? BoundedChannels()
+        guard let client, channels.hasRoom else { return nil }
+        channels.taken += 1
+        channels.onHost += 1
+        channels.isOpening = true
+        boundedChannels[use] = channels
         let (answers, answer) = AsyncStream<String>.makeStream()
         // A task of its own: it stays with the channel after the caller has gone.
-        Task {
-            if await Self.read(command, on: client, maxBytes: maxBytes, into: answer) { openCommands -= 1 }
-        }
+        Task { await read(command, for: use, on: client, maxBytes: maxBytes, into: answer) }
         let timer = Task {
             try? await Task.sleep(for: timeout)
             answer.finish()
@@ -243,15 +265,21 @@ actor SSHConnection {
         return nil
     }
 
-    /// Yields the whole answer, or finishes without one. Returns when the
-    /// channel has ended, or false when that will never be known.
-    private static func read(
-        _ command: String, on client: SSHClient, maxBytes: Int, into answer: AsyncStream<String>.Continuation
-    ) async -> Bool {
+    /// Yields the whole answer, or finishes without one, and follows the
+    /// channel to its end.
+    private func read(
+        _ command: String, for use: BoundedUse, on client: SSHClient, maxBytes: Int,
+        into answer: AsyncStream<String>.Continuation
+    ) async {
         defer { answer.finish() }
         var text = ByteBuffer()
         do {
-            for try await chunk in try await client.executeCommandStream(command) {
+            let output: AsyncThrowingStream<ExecCommandOutput, Error>
+            do {
+                defer { boundedChannels[use]?.isOpening = false }
+                output = try await client.executeCommandStream(command)
+            }
+            for try await chunk in output {
                 guard case .stdout(let part) = chunk else { continue }
                 if text.readableBytes + part.readableBytes > maxBytes {
                     // Too long. The rest is read and dropped.
@@ -261,14 +289,27 @@ actor SSHConnection {
                 }
             }
             answer.yield(String(buffer: text))
-            return true
         } catch CitadelError.channelFailure, CitadelError.channelCreationFailed {
             // The host refused the command, or had not opened the channel after
-            // 15 seconds. Citadel closes neither channel and then lets go of it.
-            return false
+            // 15 seconds. Citadel closes neither channel and then lets go of it,
+            // and a host that was only slow opens the second one later. So it
+            // counts as open there until the connection ends. Only its place
+            // comes back, after a pause.
+            Task { [weak self, lostChannelPause] in
+                try? await Task.sleep(for: lostChannelPause)
+                await self?.giveBackPlace(of: use)
+            }
+            return
         } catch {
-            return true
+            // The command failed, the host allows no more channels, or the
+            // connection is gone. None of it leaves a channel open.
         }
+        boundedChannels[use]?.onHost -= 1
+        giveBackPlace(of: use)
+    }
+
+    private func giveBackPlace(of use: BoundedUse) {
+        boundedChannels[use]?.taken -= 1
     }
 
     /// Runs a long-lived command on its own exec channel and streams its
