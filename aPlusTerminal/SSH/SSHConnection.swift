@@ -212,6 +212,38 @@ actor SSHConnection {
         return String(buffer: buffer)
     }
 
+    /// `runCommand` for an answer nobody waits for at any price: nil when it is
+    /// longer than `maxBytes`, takes longer than `timeout`, or the command
+    /// fails. Returns early when the caller's task is cancelled.
+    ///
+    /// `mergeStreams` is spelled out on purpose. Without it Swift picks
+    /// Citadel's other `executeCommand`, which ignores cancellation: the group
+    /// below then waits for the command itself and the timeout never ends it.
+    ///
+    /// Opening the channel is the one part that cannot be cancelled. Citadel
+    /// gives up on it after 15 seconds. An abandoned channel is not closed
+    /// from here: NIOSSH 0.3.6 traps when data still arrives on a channel this
+    /// side has closed. It ends with its command, or with the connection.
+    func runBounded(_ command: String, maxBytes: Int, timeout: Duration) async -> String? {
+        guard let client else { return nil }
+        return await withTaskGroup(of: String?.self) { group in
+            group.addTask {
+                // A cancelled read ends early, with what had arrived by then.
+                guard let answer = try? await client.executeCommand(
+                    command, maxResponseSize: maxBytes, mergeStreams: false
+                ), !Task.isCancelled else { return nil }
+                return String(buffer: answer)
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
     /// Runs a long-lived command on its own exec channel and streams its
     /// stdout as complete lines. Used by the VNC cursor bridge. The stream
     /// ends when the command exits or the connection drops; cancel the

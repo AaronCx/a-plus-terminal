@@ -5,6 +5,11 @@ unreleased work accumulates at the top.
 
 ## Unreleased
 
+In build 81, App Store and TestFlight alike:
+
+- **Preview:** the list of detected ports keeps refreshing when the host stops
+  answering for a moment. It used to stop until you closed the sheet.
+
 In the first build after 79, App Store and TestFlight alike:
 
 - **Monitor: a live keyboard.** What you type reaches the remote computer as
