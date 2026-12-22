@@ -12,11 +12,11 @@ final class ClaudeUsageHostTests: XCTestCase {
 
     private func file(
         _ pid: Int, fiveHour: String? = "20", fiveHourResets: Int = 1_797_910_000,
-        sevenDay: String? = "40", context: Int? = nil
+        sevenDay: String? = "40", sevenDayResets: Int = 1_798_300_000, context: Int? = nil
     ) -> String {
         var rows = ["F \(pid)"]
         if let fiveHour { rows += ["five_hour \(fiveHour)", "five_hour_resets \(fiveHourResets)"] }
-        if let sevenDay { rows += ["seven_day \(sevenDay)", "seven_day_resets 1798300000"] }
+        if let sevenDay { rows += ["seven_day \(sevenDay)", "seven_day_resets \(sevenDayResets)"] }
         if let context { rows.append("context \(context)") }
         rows += ["cost_usd 1.5", "model Opus 5.6", "", ""]
         return rows.joined(separator: "\n")
@@ -91,9 +91,33 @@ final class ClaudeUsageHostTests: XCTestCase {
         let files = file(10, context: 11) + file(20, fiveHour: "95", fiveHourResets: 1_797_905_000, context: 22)
         XCTAssertEqual(read(table + "C ttys009 ttys001\n" + files)?.fiveHourUsedPercentage, 20)
         XCTAssertEqual(read(table + "C ttys009 ttys002\n" + files)?.fiveHourUsedPercentage, 95)
-        let unknown = read(table + files, named: true)
-        XCTAssertNil(unknown?.fiveHourUsedPercentage)
-        XCTAssertEqual(unknown?.sevenDayUsedPercentage, 40)
+        XCTAssertNil(read(table + files, named: true), "Either account could be the one on screen")
+    }
+
+    /// The session on screen is 10, and 20 is another one.
+    func testAnotherSessionCountsOnlyWhenItIsOfTheSameAccount() {
+        let ended = 1_797_899_000, other = 1_798_400_000
+        let cases: [(what: String, own: String, another: String, fiveHour: Int?, sevenDay: Int?)] = [
+            ("its own window has ended",
+             file(10, fiveHour: "10", fiveHourResets: ended), file(20, fiveHour: "95"), nil, 40),
+            ("it has no weekly figure",
+             file(10, fiveHour: "10", sevenDay: nil), file(20, fiveHourResets: 1_797_905_000, sevenDay: "97"), 10, nil),
+            ("the five hours end together, the weeks do not",
+             file(10, fiveHour: "10"), file(20, fiveHour: "95", sevenDay: "97", sevenDayResets: other), 10, 40),
+            ("the five hours end together, and no week is known",
+             file(10, fiveHour: "10", sevenDay: nil), file(20, fiveHour: "95", sevenDay: nil), 10, nil),
+            ("the weeks end together, the five hours do not",
+             file(10, fiveHour: "10"), file(20, fiveHour: "95", fiveHourResets: 1_797_905_000, sevenDay: "97"), 10, 40),
+            ("both end together", file(10, fiveHour: "10"), file(20, fiveHour: "35", sevenDay: "41"), 35, 41),
+            ("the same week, and no five hours of its own",
+             file(10, fiveHour: nil), file(20, fiveHour: "35", sevenDay: "41"), 35, 41)
+        ]
+        for each in cases {
+            let usage = read(table + "C ttys009 ttys001\n" + each.own + each.another)
+            XCTAssertEqual(usage?.fiveHourUsedPercentage, each.fiveHour, each.what)
+            XCTAssertEqual(usage?.sevenDayUsedPercentage, each.sevenDay, each.what)
+            XCTAssertNil(usage?.nearLimitUntil, each.what)
+        }
     }
 
     func testASessionThatIsPaidPerUseDoesNotShowAnotherSessionsLimits() {
