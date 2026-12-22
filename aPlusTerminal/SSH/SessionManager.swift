@@ -912,14 +912,15 @@ final class TerminalSession: Identifiable, Hashable {
     ///
     /// The timeout is the other half of that report: an exec channel that
     /// stalls (a busy transport, a half-dead link) never returns, so the poll
-    /// loop simply stopped. `runBounded` really ends at its timeout, and it
-    /// asks nothing more of a host that has left two commands unanswered.
+    /// loop simply stopped. `runBounded` really ends at its timeout. It asks
+    /// nothing more of a host that has left two of these unanswered, and goes
+    /// on when they end or, for channels that never opened, after a minute.
     @discardableResult
     func refreshListenerSnapshot(timeout: Duration = .seconds(6)) async -> Bool {
         guard state == .connected else { return false }
         // A megabyte: `netstat -an` of a busy host is long, but not that long.
         guard let output = await connection.runBounded(
-            PortDetector.listenerCommand, maxBytes: 1 << 20, timeout: timeout
+            PortDetector.listenerCommand, for: .portPicker, maxBytes: 1 << 20, timeout: timeout
         ) else { return false }
         portDetector.applyListenerSnapshot(output)
         return true
@@ -933,6 +934,7 @@ final class TerminalSession: Identifiable, Hashable {
         } look: {
             await self.connection.runBounded(
                 ClaudeUsageHost.lookCommand,
+                for: .usageLook,
                 maxBytes: ClaudeUsageHost.maximumAnswerBytes,
                 timeout: ClaudeUsageHost.lookTimeout
             )
