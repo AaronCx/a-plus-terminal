@@ -12,19 +12,18 @@ encodes.
 - **Zero data collection is enforced, not aspirational.**
   `scripts/check-network-surface.sh` fails the build if a network-capable
   symbol appears outside the audited SSH / meshyy / VNC / local-network
-  layers. The VNC layer includes PlusRFB, our own client in
-  `Packages/PlusRemote`: its sources; its tests, which open loopback sockets
-  only; and the package's scripts, whose capture relay, run by hand, listens
-  on loopback only and connects to the one upstream host its operator names.
-  The rest of that package, `RemoteCore` included, is outside the list. If your change legitimately needs network
-  access, it belongs in an audited layer — or the allowlist grows in the same
-  PR, where a reviewer sees both.
+  layers. If your change legitimately needs network access, it belongs in an
+  audited layer — or the allowlist grows in the same PR, where a reviewer
+  sees both. The gate reads this repository; our own VNC clients live in
+  [a-plus-vnc](https://github.com/AaronCx/a-plus-vnc).
 - **Dependency policy is closed.** SwiftTerm, Citadel, swift-crypto, meshyy,
-  XcodeGen (build-time), and the vendored RoyalVNCKit. Proposing a new
-  dependency is a design discussion, not a commit, and
-  `scripts/check-deps.sh` fails the build on one. `Packages/PlusRemote` is
-  the project's own code with no dependencies; it has its own rules in
-  `Packages/PlusRemote/CLAUDE.md`, including which sources may be read.
+  a-plus-vnc, XcodeGen (build-time), and the vendored RoyalVNCKit. Proposing
+  a new dependency is a design discussion, not a commit, and
+  `scripts/check-deps.sh` fails the build on one.
+  [a-plus-vnc](https://github.com/AaronCx/a-plus-vnc) (the package
+  `PlusRemote`) is the project's own code with no dependencies, pinned to an
+  exact version. Changes to it go there, under the rules in its `CLAUDE.md`,
+  including which sources may be read.
 - **The Xcode project is generated.** Edit `project.yml`, run
   `make generate`; never commit `aPlusTerminal.xcodeproj` edits.
 - **Tests ride with the change.** Live meshyy tests skip cleanly on machines
@@ -50,11 +49,7 @@ make generate   # XcodeGen → project
 make build      # first available iPhone simulator
 make test       # full suite
 make build-appstore test-appstore check-appstore   # App Store candidate (no meshyy)
-make test-plusremote       # Packages/PlusRemote alone: swift build, swift test, a type-check of its capture tool (also part of make test)
-make test-plusremote-release # the same tests in an optimised build (CI runs it)
-make test-plusremote-ios   # the same package, built and tested for the iOS simulator
-make test-plusrfb-live     # PlusRFB against two TigerVNC test containers on loopback (needs Docker; by hand)
-make bench-plusremote      # the package's decoder benchmarks, optimised (by hand)
+make test-plusrfb-live     # PlusRFB against two TigerVNC test containers on loopback (needs Docker and a checkout of a-plus-vnc beside this one; by hand)
 ```
 
 ## Reporting bugs

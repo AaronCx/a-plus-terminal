@@ -11,11 +11,12 @@ XCBUILD := xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal -de
 # no Meshyy package). See project.yml targetTemplates.
 XCBUILD_APPSTORE := xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminalAppStore -destination '$(DEST)'
 
-# Packages/PlusRemote (RemoteCore, PlusRFB, PlusARD). Built and tested alone,
-# with no Xcode project: the package has to keep working outside this repo.
-PLUSREMOTE := Packages/PlusRemote
+# A checkout of https://github.com/AaronCx/a-plus-vnc, for `test-plusrfb-live`
+# only: the app takes that package at a pinned version, and the package tests
+# itself in its own repository.
+APLUS_VNC ?= ../a-plus-vnc
 
-.PHONY: generate build test build-appstore test-appstore check-appstore check-deps check-plusremote test-plusremote test-plusremote-ios test-plusremote-release test-plusrfb-live bench-plusremote test-meshyy-live test-scroll-oracle clean
+.PHONY: generate build test build-appstore test-appstore check-appstore check-deps check-plusremote test-plusrfb-live test-meshyy-live test-scroll-oracle clean
 
 generate:
 	xcodegen generate
@@ -23,7 +24,7 @@ generate:
 build: generate
 	$(XCBUILD) build
 
-test: generate check-deps check-plusremote test-plusremote
+test: generate check-deps check-plusremote
 	$(XCBUILD) test
 
 build-appstore: generate
@@ -43,33 +44,14 @@ check-appstore:
 check-deps:
 	./scripts/check-deps.sh
 
-# The rules that keep Packages/PlusRemote ready to move to its own repo, and
-# RoyalVNC behind RemoteDesktopBackend. Bash only.
+# Which app file may import which VNC client. Bash only.
 check-plusremote:
 	./scripts/check-plusremote.sh
 
-# The package alone on macOS. Uses Xcode's toolchain through DEVELOPER_DIR
-# (exported above): the command line tools alone have no XCTest. The capture
-# tool is one file run as a script that nothing else compiles, so it is
-# type-checked here, in the package's language mode.
-test-plusremote:
-	cd $(PLUSREMOTE) && swift build && swift test && xcrun swiftc -typecheck -swift-version 6 scripts/rfbcap.swift
-
-# The same tests in an optimised build, which is what ships. It is not the
-# same check: an overlapping access to memory stopped PlusRFB's client here
-# while every test of the debug build passed. CI runs it; `make test` runs the
-# debug build.
-test-plusremote-release:
-	cd $(PLUSREMOTE) && swift test -c release -Xswiftc -enable-testing
-
-# The package alone for the iOS simulator. `swift test` cannot run on a
-# simulator; xcodebuild inside the package folder builds the package's own
-# scheme and runs all three test targets there.
-test-plusremote-ios:
-	cd $(PLUSREMOTE) && xcodebuild -scheme PlusRemote-Package -destination '$(DEST)' test
-
 # PlusRFB against our own TigerVNC test container (scripts/vnc-perf), by hand:
-# not part of `make test` and not in CI. Needs Docker. Two instances on
+# not part of `make test` and not in CI. Needs Docker, and a checkout of the
+# package in $(APLUS_VNC): the live tests are the package's, the container is
+# this repository's. Two instances on
 # loopback, the second behind an emulated slow link; both are stopped however
 # the run ends. Names and ports can be given on the command line, for a Mac
 # where those are taken.
@@ -80,19 +62,14 @@ PLUSRFB_LIVE_LINK_NAME ?= aplus-vnc-plusrfb-link
 SERVE := $(CURDIR)/scripts/vnc-perf/serve.sh
 
 test-plusrfb-live:
+	@test -f $(APLUS_VNC)/Package.swift || { echo "no checkout of a-plus-vnc in $(APLUS_VNC); set APLUS_VNC=<folder>" >&2; exit 1; }
 	@trap '$(SERVE) stop --name $(PLUSRFB_LIVE_NAME); $(SERVE) stop --name $(PLUSRFB_LIVE_LINK_NAME)' EXIT; \
 	  $(SERVE) start --geometry 800x600 --port $(PLUSRFB_LIVE_PORT) --name $(PLUSRFB_LIVE_NAME) && \
 	  $(SERVE) start --geometry 800x600 --port $(PLUSRFB_LIVE_LINK_PORT) --name $(PLUSRFB_LIVE_LINK_NAME) \
 	    --netem 'delay 40ms rate 20mbit' && \
-	  cd $(PLUSREMOTE) && \
+	  cd $(APLUS_VNC) && \
 	  PLUSRFB_LIVE_SERVER=127.0.0.1:$(PLUSRFB_LIVE_PORT) PLUSRFB_LIVE_SERVER_LINK=127.0.0.1:$(PLUSRFB_LIVE_LINK_PORT) \
 	    swift test --filter LiveServerTests
-
-# The decoders' benchmarks, optimised, at 1920x1080 and 5120x2880, with their
-# limits held. By hand, before a pull request that touches a decoder;
-# Packages/PlusRemote/docs/benchmarks.md holds the last table.
-bench-plusremote:
-	cd $(PLUSREMOTE) && PLUSRFB_BENCH=1 swift test -c release -Xswiftc -enable-testing --filter DecoderBenchmarks
 
 # Live meshyy tests against a real local meshyyd.
 #

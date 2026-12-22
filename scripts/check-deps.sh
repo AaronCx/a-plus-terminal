@@ -3,8 +3,8 @@
 #
 # The allowed list is closed: SwiftTerm, Citadel (with what it pulls in),
 # Aaron's own Meshyy, the vendored RoyalVNCKit with its CryptoSwift fork
-# (both go when our own VNC client replaces them), and Aaron's own in-repo
-# package Packages/PlusRemote, which has no dependencies at all. A new
+# (both go when our own VNC client replaces them), and Aaron's own a-plus-vnc
+# (the package PlusRemote), which has no dependencies at all. A new
 # dependency is a design decision, not a commit, so this gate fails when one
 # appears by any of the ways it can arrive:
 #   1. a new remote package, direct or transitive: a new identity in the
@@ -40,7 +40,8 @@ cd "$root"
 # identity, then location in lower case without a trailing ".git" or "/".
 # Location is pinned as well as identity: an identity is only the last part
 # of the URL, so a fork under the same name would otherwise pass.
-allowed_pins='bigint https://github.com/attaswift/bigint
+allowed_pins='a-plus-vnc https://github.com/aaroncx/a-plus-vnc
+bigint https://github.com/attaswift/bigint
 citadel https://github.com/orlandos-nl/citadel
 cryptoswift https://github.com/royalapplications/cryptoswift
 meshyy https://github.com/aaroncx/meshyy
@@ -60,10 +61,9 @@ allowed_packages='Citadel url https://github.com/orlandos-nl/Citadel.git
 SwiftTerm url https://github.com/migueldeicaza/SwiftTerm.git
 RoyalVNCKit path Vendor/royalvnc
 Meshyy url https://github.com/AaronCx/meshyy.git
-PlusRemote path Packages/PlusRemote'
+PlusRemote url https://github.com/AaronCx/a-plus-vnc.git'
 
-allowed_manifests='Packages/PlusRemote/Package.swift
-Vendor/royalvnc/Package.swift'
+allowed_manifests='Vendor/royalvnc/Package.swift'
 
 app_lockfile='aPlusTerminal.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
 # The second one is a stale copy inside the vendored tree. The build does not
@@ -104,7 +104,7 @@ fi
 while IFS= read -r lockfile; do
     [[ -n $lockfile ]] || continue
     listed "$lockfile" "$allowed_lockfiles" \
-        || bad "$lockfile: a Package.resolved outside the known two. Packages/PlusRemote has no dependencies and must not have one."
+        || bad "$lockfile: a Package.resolved outside the known two."
     [[ -f $lockfile ]] || continue
     status=0
     pins=$(python3 -I -c '
@@ -200,7 +200,7 @@ fi
 #    white space before its parenthesis: both compile.
 while IFS= read -r manifest; do
     [[ -n $manifest ]] || continue
-    listed "$manifest" "$allowed_manifests" || bad "$manifest: a package manifest outside the known two."
+    listed "$manifest" "$allowed_manifests" || bad "$manifest: a package manifest outside the known one."
 done < <(files | grep -E '(^|/)Package(@swift-[0-9.]+)?\.swift$' || true)
 
 if [[ -f Vendor/royalvnc/Package.swift ]]; then
@@ -208,12 +208,6 @@ if [[ -f Vendor/royalvnc/Package.swift ]]; then
     if [[ $count -ne 1 ]] || ! grep -qF '.package(url: "https://github.com/royalapplications/CryptoSwift.git"' Vendor/royalvnc/Package.swift; then
         bad "Vendor/royalvnc/Package.swift: expected exactly one dependency, the CryptoSwift fork; found $count \".package(\" entries."
     fi
-fi
-if [[ -f Packages/PlusRemote/Package.swift ]]; then
-    lines=$(grep -nE '\.package[[:space:]]*\(' Packages/PlusRemote/Package.swift || true)
-    [[ -z $lines ]] || bad "Packages/PlusRemote/Package.swift declares a dependency; the package has none, by rule: $lines"
-    grep -qE '^[[:space:]]*dependencies:[[:space:]]*\[[[:space:]]*\],?[[:space:]]*$' Packages/PlusRemote/Package.swift \
-        || bad "Packages/PlusRemote/Package.swift no longer has the line \"dependencies: [],\"."
 fi
 while IFS= read -r manifest; do
     [[ -n $manifest && -f $manifest ]] || continue

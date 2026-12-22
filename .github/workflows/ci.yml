@@ -32,7 +32,7 @@ jobs:
       - name: Dependencies are the allowed list
         run: scripts/check-deps.sh
 
-      - name: PlusRemote keeps its layout and takes nothing from the app
+      - name: Each VNC client has its one importer
         run: scripts/check-plusremote.sh
 
       # The versions are printed because nothing pins them here: this job
@@ -42,21 +42,6 @@ jobs:
           echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
           xcodebuild -version
           swift --version
-
-      # Packages/PlusRemote alone, with no Xcode project and before the app
-      # is built: it must keep building outside this repo, for macOS and for
-      # the iOS simulator. The second step is the job's first simulator boot.
-      # Its own work takes minutes, so each step has a limit of its own: a
-      # stalled build or boot ends here and not at the job's 90 minutes.
-      # The macOS run is optimised, as a shipped build is; the debug build's
-      # run is part of `make test` below.
-      - name: PlusRemote alone, optimised (swift test -c release, macOS)
-        timeout-minutes: 15
-        run: make test-plusremote-release
-
-      - name: PlusRemote alone (build and test, iOS simulator)
-        timeout-minutes: 20
-        run: make test-plusremote-ios
 
       # The two texts of the usage chip that run on a person's host, in every
       # shell of this Mac and in a real tmux, with the app's own reader. It
@@ -88,8 +73,9 @@ jobs:
       - name: Build
         run: make build
 
-      # The package's debug tests on macOS, the app's unit tests and its UI
-      # tests. About 30 minutes on a slow runner.
+      # The app's unit tests and its UI tests. About 30 minutes on a slow
+      # runner. The VNC clients' own tests run in their repository
+      # (AaronCx/a-plus-vnc).
       - name: Test
         timeout-minutes: 60
         run: make test
