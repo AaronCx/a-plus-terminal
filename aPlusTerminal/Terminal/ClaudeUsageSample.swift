@@ -101,9 +101,11 @@ struct ClaudeUsageSample: Equatable, Sendable {
         return presentation(at: now)?.nearLimitUntil
     }
 
+    /// More than all of it is all of it. Dropping the figure would hide the
+    /// limit, and its warning, just when it is used up.
     private static func percentage(_ value: Double?) -> Int? {
-        guard let value, value.isFinite, (0...100).contains(value) else { return nil }
-        return Int(value)
+        guard let value, value.isFinite, value >= 0 else { return nil }
+        return Int(min(value, 100))
     }
 
     private static func modelLabel(_ value: String?) -> String? {
