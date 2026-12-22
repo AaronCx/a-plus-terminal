@@ -18,6 +18,8 @@ struct VNCMonitorEditView: View {
     @State private var errorMessage: String?
 
     private let isNew: Bool
+    /// The entry the form was opened with.
+    private let opened: Server
 
     init(server: Server? = nil) {
         let initial = server ?? Server(
@@ -30,6 +32,7 @@ struct VNCMonitorEditView: View {
         _authMethod = State(initialValue: initial.effectiveVNCHostKind == .mac ? .ard : (initial.vncAuthMethod ?? .ard))
         _hostKind = State(initialValue: initial.effectiveVNCHostKind)
         isNew = server == nil
+        opened = initial
     }
 
     var body: some View {
@@ -117,7 +120,7 @@ struct VNCMonitorEditView: View {
                     } header: {
                         Text("Session")
                     } footer: {
-                        Text(sessionFooterText)
+                        Text(VNCMacBackendChoice.sessionNote(for: asSaved))
                     }
                 }
                 #endif
@@ -211,8 +214,8 @@ struct VNCMonitorEditView: View {
         if hostKind == .mac {
             var text = "Sign in with the Mac's user account — it lands straight on the desktop instead of a login screen. If the Mac's screen is locked you'll see its lock screen: enable Control in the monitor, tap the keyboard button, switch on Secure Typing (the lock on the last page of the key bar) and type the login password, just like sitting at the Mac. The password is stored in this device's Keychain."
             #if MESHYY
-            if VNCMacBackendChoice.current == .plusARD {
-                text += " The session is encrypted, and the Mac proves that it knows the account before the session goes on; the password itself never leaves this phone."
+            if VNCMacBackendChoice.current == .plusARD, let note = VNCMacBackendChoice.signInNote(for: asSaved) {
+                text += " " + note
             }
             #endif
             return text
@@ -228,11 +231,17 @@ struct VNCMonitorEditView: View {
     }
 
     #if MESHYY
-    private var sessionFooterText: String {
-        if server.macSessionMode == VNCMacSessionMode.vnc.rawValue {
-            return "Your password then goes to this Mac without its proof of who it is, and the screen is not encrypted."
+    /// The entry as Save would store it now, for the footers: another
+    /// address is another computer, whose proof is not on record
+    /// (`ServerStore` drops it the same way).
+    private var asSaved: Server {
+        var entry = server
+        entry.port = Int(portText) ?? 5900
+        entry.vncHostKind = hostKind
+        if !entry.sharesMacAddress(with: opened) {
+            entry.macHostRecord = nil
         }
-        return "Automatic starts with the encrypted Standard session and steps down to the basic encrypted session when the Mac sends something this app cannot read. Applies when Settings › Diagnostics › Mac monitor backend is Encrypted (new)."
+        return entry
     }
     #endif
 

@@ -170,7 +170,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text("Diagnostics")
                 } footer: {
-                    Text("The overlay shows frame statistics on the Monitor screen: update rate, decode time, frames presented, data rate and encoding. They are measured on this phone and nothing leaves it. The Mac monitor backend applies the next time a Mac monitor connects. Encrypted (new) uses Apple's own Screen Sharing sign-in and encrypts the session; it is under test, and it never sends this phone's clipboard.")
+                    Text("The overlay shows frame statistics on the Monitor screen: update rate, decode time, frames presented, data rate and encoding. They are measured on this phone and nothing leaves it. The Mac monitor backend applies the next time a Mac monitor connects. Encrypted (new) asks for Apple's own Screen Sharing sign-in and an encrypted session. A computer that has never proved who it is may not offer them: the Monitor may then go on with plain VNC, not encrypted, the password goes to that computer, and the Monitor says so. Edit Monitor can rule that out for each Mac. It is under test, and it never sends this phone's clipboard.")
                 }
                 #endif
 

@@ -118,6 +118,36 @@ enum VNCMacBackendChoice: String, CaseIterable, Identifiable {
             unencryptedFallback: .ifNeverProved)
     }
 
+    /// What a connection to this Mac may do by itself is go on with plain VNC,
+    /// where the account's password goes to a computer that has not proved who
+    /// it is: only in Automatic, and only as long as no computer at this
+    /// address ever proved itself (`Attempts.mayFallBack` in PlusARD).
+    static func mayGoOnUnencrypted(_ server: Server) -> Bool {
+        let configuration = configuration(for: server)
+        return configuration.mode == .automatic && !configuration.hostRecord.hasProvedAccount
+            && configuration.unencryptedFallback == .ifNeverProved
+    }
+
+    /// The edit form's words about the sign-in of a Mac with PlusARD, for the
+    /// entry as it would be saved. They promise only what `configuration`
+    /// holds to. Nil when the person pinned plain VNC: the Session footer
+    /// says what that means.
+    static func signInNote(for server: Server) -> String? {
+        if configuration(for: server).mode == .vnc { return nil }
+        if mayGoOnUnencrypted(server) {
+            return "The app asks for an encrypted session first: in it the Mac proves that it knows the account, and the password itself never leaves this phone. A computer that has never done so here may not offer it. The app may then go on with plain VNC, not encrypted, and the password goes to a computer that has not proved who it is. To rule that out, choose Standard under Session."
+        }
+        return "The session is encrypted, and the Mac proves that it knows the account before the session goes on; the password itself never leaves this phone."
+    }
+
+    /// The footer of the edit form's Session picker.
+    static func sessionNote(for server: Server) -> String {
+        if configuration(for: server).mode == .vnc {
+            return "Your password then goes to this Mac without its proof of who it is, and the screen is not encrypted."
+        }
+        return "Automatic starts with the encrypted Standard session and steps down to the basic encrypted session when the Mac sends something this app cannot read. With a computer that has never proved who it is, it may also go on with plain VNC, not encrypted, and the password then goes to that computer; the Monitor says so when it happens. Standard and Standard (basic) never do that by themselves. Applies when Settings › Diagnostics › Mac monitor backend is Encrypted (new)."
+    }
+
     /// A new, unconnected PlusARD backend for this Mac monitor.
     @MainActor
     static func makePlusARD(for server: Server) -> any RemoteDesktopBackend {

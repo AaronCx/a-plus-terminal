@@ -153,6 +153,46 @@ final class PlusARDSwitchTests: XCTestCase {
         }
     }
 
+    /// The edit form promises that the session is encrypted and that the
+    /// password stays on the phone only where PlusARD is told to hold to it:
+    /// with an encrypted session pinned, or in Automatic with a Mac that has
+    /// proved itself. Everywhere else it says where the password may go.
+    func testTheFormPromisesEncryptionOnlyWhereItHolds() {
+        let promise = "The session is encrypted, and the Mac proves that it knows the account before the session goes on; the password itself never leaves this phone."
+        let proof = MacHostRecord(hasProvedAccount: true, publicKeyDigest: Data([1]))
+        let cases: [(mode: String?, record: MacHostRecord?, mayGoOnUnencrypted: Bool, promised: Bool)] = [
+            (nil, nil, true, false),
+            (nil, MacHostRecord(hasProvedAccount: false, publicKeyDigest: nil), true, false),
+            (nil, proof, false, true),
+            // A mode this build does not know is Automatic.
+            ("turbo", nil, true, false),
+            ("standard", nil, false, true),
+            ("standardBasic", nil, false, true),
+            ("standard", proof, false, true),
+            ("vnc", nil, false, false),
+            ("vnc", proof, false, false),
+        ]
+        for (mode, record, unencrypted, promised) in cases {
+            var server = mac()
+            server.macSessionMode = mode
+            server.macHostRecord = record
+            let label = "\(mode ?? "nil"), proved: \(record?.hasProvedAccount == true)"
+            XCTAssertEqual(VNCMacBackendChoice.mayGoOnUnencrypted(server), unencrypted, label)
+            let note = VNCMacBackendChoice.signInNote(for: server)
+            XCTAssertEqual(note == promise, promised, label)
+            if unencrypted {
+                XCTAssertTrue(note?.contains("not encrypted") == true, label)
+                XCTAssertTrue(note?.contains("has not proved who it is") == true, label)
+            }
+            let session = VNCMacBackendChoice.sessionNote(for: server)
+            XCTAssertTrue(session.contains("not encrypted"), label)
+            if mode == "vnc" {
+                XCTAssertNil(note, "the Session footer says it: \(label)")
+                XCTAssertTrue(session.hasPrefix("Your password then goes to this Mac"), label)
+            }
+        }
+    }
+
     func testTheRecordMapsBothWays() {
         let ours = MacHostRecord(hasProvedAccount: true, publicKeyDigest: Data(repeating: 9, count: 32))
         XCTAssertEqual(MacHostRecord(PlusARDConfiguration.HostRecord(ours)), ours)
