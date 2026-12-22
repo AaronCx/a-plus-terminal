@@ -28,7 +28,16 @@ for text in README.md Resources/PrivacyPolicy.md docs/privacy/index.md aPlusTerm
     grep -q "running processes and tmux clients" "$text" ||
         { echo "FAIL: $text does not say that the look goes through processes and tmux clients"; exit 1; }
 done
-echo "ok    the texts name everything the look goes through"
+# And the answer holds the figures of every running Claude Code, not only of
+# the one on screen.
+for text in README.md Resources/PrivacyPolicy.md docs/privacy/index.md docs/app-store/privacy-questionnaire.md \
+    aPlusTerminal/Servers/ClaudeUsageSetupView.swift; do
+    grep -q "up to 24, also those in other terminals" "$text" ||
+        { echo "FAIL: $text does not say that the figures of all running Claude Codes come back"; exit 1; }
+done
+[ "$(grep '^\*\*Claude Code usage\*\*' Resources/PrivacyPolicy.md)" = "$(grep '^\*\*Claude Code usage\*\*' docs/privacy/index.md)" ] ||
+    { echo "FAIL: the two privacy policies differ on Claude Code usage"; exit 1; }
+echo "ok    the texts name everything the look goes through and brings back"
 
 python3 -I scripts/claude-usage/snippet_test.py "$snippet"
 
