@@ -22,6 +22,14 @@ if "```sh\n" + snippet + "```\n" not in readme:
 print("ok    README.md shows the snippet the app copies")
 PY
 
+# The look also goes through processes and tmux clients. Every text that says
+# what the app reads has to say so.
+for text in README.md Resources/PrivacyPolicy.md docs/privacy/index.md aPlusTerminal/Servers/ClaudeUsageSetupView.swift; do
+    grep -q "running processes and tmux clients" "$text" ||
+        { echo "FAIL: $text does not say that the look goes through processes and tmux clients"; exit 1; }
+done
+echo "ok    the texts name everything the look goes through"
+
 python3 -I scripts/claude-usage/snippet_test.py "$snippet"
 
 build=$(mktemp -d)

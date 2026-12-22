@@ -12,7 +12,7 @@ struct ClaudeUsageSetupView: View {
             } header: {
                 Text("1. Add this to your status line script")
             } footer: {
-                Text("It writes your usage limits, context, model name and cost to a private folder in your home folder on this server, .aplusterminal-usage. Nothing else is written.")
+                Text("It writes your usage limits, context, model name and cost to a private folder in your home folder on this server, .aplusterminal-usage. Nothing else is written. The file of a Claude Code that has ended is deleted when another one starts, once it is two days old.")
             }
 
             Section {
@@ -25,7 +25,7 @@ struct ClaudeUsageSetupView: View {
             }
 
             Section {
-                Text("While a terminal of this server is on screen, a+Terminal looks at that folder about every 30 seconds over the connection you already have.")
+                Text("While a terminal of this server is on screen, a+Terminal looks at that folder about every 30 seconds over the connection you already have. To find the Claude Code on screen, it also goes through the running processes and tmux clients there, and takes back only their process numbers and terminal names.")
             } header: {
                 Text("2. Switch on “Claude Code usage” for this server")
             }

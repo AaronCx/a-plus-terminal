@@ -16,7 +16,7 @@ The only traffic a+Terminal sends off your network is the connections **you** in
 
 **Attaching an image or file** sends the selected item over that same existing SSH connection to your own server; it is sent nowhere else.
 
-**Claude Code usage** (off until you switch it on for a server) reads a small file that a snippet you add yourself writes on your own server: your Claude Code usage limits and their reset times, context use, model name and session cost. While that terminal is on screen, the app reads it over your existing SSH connection about every 30 seconds. The values are kept in memory only, are never saved or logged, and are sent nowhere. If you also switch on usage warnings in Live Activity, only the time a warning ends is shared with the Live Activity.
+**Claude Code usage** (off until you switch it on for a server) reads a small file that a snippet you add yourself writes on your own server: your Claude Code usage limits and their reset times, context use, model name and session cost. While that terminal is on screen, the app reads it over your existing SSH connection about every 30 seconds. To find the Claude Code on screen, the same command goes through the running processes and tmux clients on your server; only process numbers and terminal names of them come back to the app. All of this is kept in memory only, is never saved or logged, and is sent nowhere. If you also switch on usage warnings in Live Activity, only the time a warning ends is shared with the Live Activity.
 
 **Voice dictation** is transcribed entirely on your iPhone using Apple's on-device speech recognition. a+Terminal refuses to run dictation if on-device recognition is unavailable — it never falls back to cloud transcription.
 

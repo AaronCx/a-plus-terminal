@@ -46,7 +46,7 @@ With agent notifications enabled, a terminal bell or a supported notification se
 
 ### Claude Code usage for Build 81
 
-**Shows real numbers from your own host.** Switch on **Claude Code usage** for a server and paste the short snippet from its set-up page into your Claude Code status line script. The snippet writes your usage limits, context, model name and cost to a private folder on that host. While the terminal is on screen, the app looks at it about every 30 seconds over the existing SSH connection. It is off by default, and the app runs nothing for it until you switch it on.
+**Shows real numbers from your own host.** Switch on **Claude Code usage** for a server and paste the short snippet from its set-up page into your Claude Code status line script. The snippet writes your usage limits, context, model name and cost to a private folder on that host. While the terminal is on screen, the app looks at it about every 30 seconds over the existing SSH connection. To find the Claude Code on screen, the same look goes through the host's running processes and tmux clients, and only process numbers and terminal names of them come back. It is off by default, and the app runs nothing for it until you switch it on.
 
 Context, model and cost appear only when the app can tell which Claude Code is in the terminal on screen, including the active tmux pane. Otherwise it shows the account's limits alone, or nothing.
 
@@ -96,7 +96,7 @@ If you have no status line script, save the text as `~/.claude/statusline.sh` wi
 
 If your status line runs something else, such as a Python script or a single command, do the same and put your present command on the last line.
 
-The lines write one small file for each running Claude Code to `~/.aplusterminal-usage`, which only your user can read. They write the seven fields named in them and nothing else: no folder, no session text, no account. To remove it all, switch it off in the app and delete the lines and that folder.
+The lines write one small file for each running Claude Code to `~/.aplusterminal-usage`, which only your user can read. They write the seven fields named in them and nothing else: no folder, no session text, no account. The file of a Claude Code that has ended is deleted when another one starts, once it is two days old. To remove it all, switch it off in the app and delete the lines and that folder.
 
 #### Limits of the reading
 
