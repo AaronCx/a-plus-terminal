@@ -211,15 +211,35 @@ final class MonitorInputUITests: XCTestCase {
     /// The FPS counter is there when its switch is on, in the corner the pill
     /// is not in. The recording backend sends no pictures, so it reads 0.
     func testFPSCounterStaysOutOfThePillsWay() {
-        app.launchArguments += ["-vncFPSCounter", "YES", "-vncTelemetryOverlay", "NO"]
+        assertFPSCounterIsClearOfThePill(parkedAt: "topTrailing")
+    }
+
+    /// With the pill parked where the counter usually is, the counter goes to
+    /// the other side.
+    func testFPSCounterMakesRoomForAPillAtTheTopLeft() {
+        assertFPSCounterIsClearOfThePill(parkedAt: "topLeading")
+    }
+
+    /// The telemetry overlay has the same number, so with both switches on
+    /// only the overlay is shown.
+    func testTheTelemetryOverlayTakesThePlaceOfTheFPSCounter() {
+        app.launchArguments += ["-vncFPSCounter", "YES", "-vncTelemetryOverlay", "YES"]
+        launchMonitor()
+        XCTAssertTrue(app.descendants(matching: .any)["vnc.telemetry"].firstMatch.waitForExistence(timeout: 5), "no overlay")
+        XCTAssertFalse(app.descendants(matching: .any)["monitor.vncFPSCounter"].firstMatch.exists, "both are shown")
+    }
+
+    private func assertFPSCounterIsClearOfThePill(parkedAt corner: String, file: StaticString = #filePath, line: UInt = #line) {
+        app.launchArguments += ["-vncFPSCounter", "YES", "-vncTelemetryOverlay", "NO", "-monitorPillCorner", corner]
         launchMonitor()
         let counter = app.descendants(matching: .any)["monitor.vncFPSCounter"].firstMatch
-        XCTAssertTrue(counter.waitForExistence(timeout: 5), "no FPS counter")
-        XCTAssertEqual(counter.value as? String, "0 fps")
-        XCTAssertFalse(counter.frame.intersects(pill.frame), "\(counter.frame) is under the pill, \(pill.frame)")
-        XCTAssertTrue(window.contains(counter.frame), "\(counter.frame) is not on the screen, \(window)")
+        XCTAssertTrue(counter.waitForExistence(timeout: 5), "no FPS counter", file: file, line: line)
+        XCTAssertEqual(counter.value as? String, "0 fps", file: file, line: line)
+        XCTAssertEqual(pill.frame.midX < window.midX, corner == "topLeading", "the pill is not at \(corner): \(pill.frame)", file: file, line: line)
+        XCTAssertFalse(counter.frame.intersects(pill.frame), "\(counter.frame) is under the pill, \(pill.frame)", file: file, line: line)
+        XCTAssertTrue(window.contains(counter.frame), "\(counter.frame) is not on the screen, \(window)", file: file, line: line)
         let picture = XCTAttachment(screenshot: app.screenshot())
-        picture.name = "fps-counter"
+        picture.name = "fps-counter-\(corner)"
         picture.lifetime = .keepAlways
         add(picture)
     }
