@@ -91,12 +91,16 @@ grep 'VNCPERF: {' <the xcodebuild log>
 | socket wait | `readWaitMeanMs` | Time per update spent waiting on the socket for the update's bytes. It grows on a slow link. |
 | callback | `callbackMeanMs` | Time per update in the app's own code, called while the update is read. With the old renderer this is the full-frame redraw. |
 | present wait | `presentWaitMeanMs` | Time per update to copy its changed area into the texture the screen shows, including any wait for a frame still being drawn. A.2 and later only; the old renderer reports none. |
+| video in, shown | `videoDecodedPerSec`, `videoShownPerSec` | Pictures of a video stream that came from the decoder, and those that were on the glass. The shown ones count as presented frames too. The overlay has the video lines only once the connection has sent video. |
+| video dropped, doubled | `videoDroppedPerSec`, `videoDoubledPerSec` | Pictures let go without being shown, and refreshes that showed a picture once more because the next one was late (not when the host sent none for more than a tenth of a second). |
+| video age | `videoAgeMeanMs`, `videoAgeMaxMs` | From the arrival of a picture's first byte to the refresh that showed it. The simulator does not tell when that was: there it is the end of the GPU's work. |
 | bytes/s | `bytesPerSec` | Update data received. |
 | encodings | `encodings` | Rectangles per encoding. The overlay shows the most common one. |
 | backend | `backend` | The backend of the connection, named from the object that was built. |
 
 The times are means over the last second, so a table cell is a median of
-per-second means.
+per-second means. `totalVideoDecoded`, `totalVideoShown`, `totalVideoDropped`
+and `totalVideoDoubled` are the sums since the connection began.
 
 ## 2. Simulator results
 
@@ -616,3 +620,30 @@ exist. This measurement is from the same day.
   255, from JPEG.
 - **Not covered:** the keyboard and the mouse on Windows, a phone, a Mac, and
   a slow link.
+
+## 9. A Mac's video: what only a phone shows
+
+The tests decide when the glass refreshes, which drawable it shows and which it
+skips. What a real screen does is left to these checks, with the overlay on:
+
+- **The time on the glass:** "video shown" is not 0 while video moves. If it
+  is, the phone reports no presented time; then "dropped" and "age" mean
+  nothing either.
+- **The last place wins:** zoomed in, move the pointer to the edge and stop.
+  The picture stands where the pointer and the taps say it is, and stays there.
+- **No wait:** the same while video moves: "shown" stays at 60, and the pointer
+  does not lag.
+- **The turns:** from updates to video and back there is no flash of black and
+  no older picture for a moment.
+- **Moves:** a pinch past both ends, a rotation, a fold and the keyboard's way
+  up and down show no black strip that stays and no stretched picture.
+- **Low Power Mode:** a window dragged slowly moves evenly. Zoomed in, a fast
+  pan shows no black edge, with Low Power Mode on and off.
+- **Colours:** a strong red looks the same before and after a turn, and like
+  the red on the Mac. That a Mac's updates are Display P3 as its video is was
+  measured at one Mac (Q37 in the package's docs/protocol/ard.md);
+  `VNCMacBackendChoice.surfaceColourSpace` is the line to change.
+- **Memory:** after video ends, and after the Monitor is closed, Xcode's memory
+  gauge goes back to where it was before.
+- **Text and heat:** small text is sharp at its usual zoom, and ten minutes of
+  video leave the phone no more than warm.
