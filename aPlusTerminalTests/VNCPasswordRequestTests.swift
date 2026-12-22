@@ -89,7 +89,10 @@ final class VNCPasswordRequestTests: XCTestCase {
         XCTAssertEqual(session.state, .failed(VNCErrorMapper.passwordKeptBack))
         XCTAssertEqual(factory.created.count, 1, "no quiet retry: the answer would be the same")
         let text = VNCErrorMapper.passwordKeptBack
-        XCTAssertTrue(text.contains("asks for a VNC password only"), text)
+        XCTAssertTrue(text.contains("asks for a VNC password, not for an account"), text)
+        // True also of a host that offers an account sign-in this app does
+        // not speak: the sentence says nothing about what the host offers.
+        XCTAssertTrue(text.contains("this app can use with this host"), text)
         XCTAssertTrue(text.contains("was not sent"), text)
         // The words of the edit form, so the person finds them there.
         for label in ["Edit Monitor", "Other computer (VNC)", "VNC Password"] {
