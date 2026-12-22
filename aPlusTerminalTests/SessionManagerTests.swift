@@ -269,6 +269,19 @@ final class SessionManagerTests: XCTestCase {
         XCTAssertNotNil(session.server.knownHostKey, "host key should be pinned after first connect")
     }
 
+    /// The port picker stopped for good when the host never answered: its
+    /// timeout waited for the command it was there to give up on.
+    func testListenerSnapshotGivesUpOnAHostThatNeverAnswers() async throws {
+        // This test only: elsewhere commands have to fail at once.
+        server.enableExec(withDelegate: ScriptedExec())
+        let session = manager.open(server: makeServer())
+        try await waitFor("session to connect") { session.state == .connected }
+        let begun = Date()
+        let landed = await session.refreshListenerSnapshot(timeout: .seconds(1))
+        XCTAssertFalse(landed)
+        XCTAssertLessThan(Date().timeIntervalSince(begun), 5)
+    }
+
     func testTOFUPinsHostKeyInStore() async throws {
         let entry = makeServer()
         let session = manager.open(server: entry)

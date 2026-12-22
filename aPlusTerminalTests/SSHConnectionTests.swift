@@ -1,5 +1,5 @@
 import XCTest
-import Citadel
+@preconcurrency import Citadel
 import CryptoKit
 import NIOCore
 import NIOSSH
@@ -51,6 +51,38 @@ struct EchoShell: ShellDelegate {
     }
 }
 
+/// A host whose commands answer, fail, never end, or never stop talking.
+final class ScriptedExec: ExecDelegate {
+    struct Context: ExecCommandContext {
+        func terminate() async throws {}
+    }
+
+    func setEnvironmentValue(_ value: String, forKey key: String) async throws {}
+
+    func start(command: String, outputHandler: ExecOutputHandler) async throws -> ExecCommandContext {
+        let out = outputHandler.stdoutPipe.fileHandleForWriting
+        DispatchQueue.global().async {
+            switch command {
+            case "answer", "fail":
+                try? out.write(contentsOf: Data("one line\n".utf8))
+                // The exit status must not overtake the output.
+                usleep(150_000)
+                try? out.close()
+                outputHandler.succeed(exitCode: command == "fail" ? 1 : 0)
+            case "flood":
+                signal(SIGPIPE, SIG_IGN)
+                for _ in 0..<1024 {
+                    guard (try? out.write(contentsOf: Data(count: 1024))) != nil else { return }
+                }
+            default:
+                // Something arrives, and then nothing more, ever.
+                try? out.write(contentsOf: Data("one line\n".utf8))
+            }
+        }
+        return Context()
+    }
+}
+
 final class SSHConnectionTests: XCTestCase {
     var server: SSHServer!
     var hostKey: Curve25519.Signing.PrivateKey!
@@ -79,6 +111,7 @@ final class SSHConnectionTests: XCTestCase {
                     )
                 )
                 server.enableShell(withDelegate: EchoShell())
+                server.enableExec(withDelegate: ScriptedExec())
                 port = candidate
                 break
             } catch {
@@ -251,6 +284,40 @@ final class SSHConnectionTests: XCTestCase {
             XCTAssertLessThan(Date().timeIntervalSince(start), 10,
                               "the configured connect budget must bound the attempt")
         }
+    }
+
+    func testBoundedCommandGivesUpOnEveryKindOfBadAnswer() async throws {
+        let connection = SSHConnection()
+        let unconnected = await connection.runBounded("answer", maxBytes: 16_384, timeout: .seconds(5))
+        XCTAssertNil(unconnected)
+        try await connection.connect(makeConfig())
+
+        let answer = await connection.runBounded("answer", maxBytes: 16_384, timeout: .seconds(5))
+        XCTAssertEqual(answer, "one line\n")
+        let failed = await connection.runBounded("fail", maxBytes: 16_384, timeout: .seconds(5))
+        XCTAssertNil(failed)
+        let flooded = await connection.runBounded("flood", maxBytes: 16_384, timeout: .seconds(5))
+        XCTAssertNil(flooded)
+
+        // Citadel's plain executeCommand did not come back from this one.
+        let begun = Date()
+        let stalled = await connection.runBounded("stall", maxBytes: 16_384, timeout: .seconds(1))
+        XCTAssertNil(stalled)
+        XCTAssertLessThan(Date().timeIntervalSince(begun), 4)
+
+        // Leaving the terminal cancels the look long before its timeout.
+        let look = Task { await connection.runBounded("stall", maxBytes: 16_384, timeout: .seconds(60)) }
+        try await Task.sleep(for: .milliseconds(300))
+        let cancelled = Date()
+        look.cancel()
+        let left = await look.value
+        XCTAssertNil(left)
+        XCTAssertLessThan(Date().timeIntervalSince(cancelled), 4)
+
+        // None of it cost the connection.
+        let again = await connection.runBounded("answer", maxBytes: 16_384, timeout: .seconds(5))
+        XCTAssertEqual(again, "one line\n")
+        await connection.disconnect()
     }
 
     func testSendBeforeConnectThrows() async throws {

@@ -903,26 +903,16 @@ final class TerminalSession: Identifiable, Hashable {
     /// which it previously could not, and so showed the empty-state text while
     /// the very first check was still in flight.
     ///
-    /// The timeout is the other half of that report: `runCommand` has none of
-    /// its own, and an exec channel that stalls (a busy transport, a half-dead
-    /// link) never returns, so the poll loop simply stopped. Backgrounding the
-    /// sheet and coming back appeared to "fix" it because that tears down the
-    /// task and starts a fresh one.
+    /// The timeout is the other half of that report: an exec channel that
+    /// stalls (a busy transport, a half-dead link) never returns, so the poll
+    /// loop simply stopped. Only `runBounded` really ends at its timeout.
     @discardableResult
     func refreshListenerSnapshot(timeout: Duration = .seconds(6)) async -> Bool {
         guard state == .connected else { return false }
-        let connection = self.connection
-        let output = await withTaskGroup(of: String?.self) { group in
-            group.addTask { try? await connection.runCommand(PortDetector.listenerCommand) }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
-        guard let output else { return false }
+        // A megabyte: `netstat -an` of a busy host is long, but not that long.
+        guard let output = await connection.runBounded(
+            PortDetector.listenerCommand, maxBytes: 1 << 20, timeout: timeout
+        ) else { return false }
         portDetector.applyListenerSnapshot(output)
         return true
     }
