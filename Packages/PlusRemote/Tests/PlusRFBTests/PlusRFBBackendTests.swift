@@ -546,9 +546,19 @@ final class PlusRFBBackendTests: XCTestCase {
     func testAPositionFollowsTheSizeTheOwnerWasTold() {
         let run = EngineRun([.send(ServerBytes.handshake(width: 8, height: 8) + update([ServerBytes.desktopSize(width: 20, height: 5)]))]).connected()
         XCTAssertTrue(run.wait { run.delegate.events.contains(.size(width: 20, height: 5)) })
+        let before = run.stream.written.count
         run.backend?.pointer(x: 100, y: 100, buttons: [])
         run.settle()
-        XCTAssertEqual(Array(run.stream.written.suffix(6)), hex("05 00 00 13 00 04"))
+        // The request for the next update leaves at a time of its own, before
+        // the position or after it.
+        var rest = Array(run.stream.written.dropFirst(before))[...]
+        var positions: [[UInt8]] = []
+        while let type = rest.first {
+            let length = type == 3 ? 10 : 6
+            if type != 3 { positions.append(Array(rest.prefix(length))) }
+            rest = rest.dropFirst(length)
+        }
+        XCTAssertEqual(positions, [hex("05 00 00 13 00 04")])
     }
 
     // MARK: A host that does not read
