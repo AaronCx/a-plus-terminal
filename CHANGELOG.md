@@ -5,6 +5,14 @@ unreleased work accumulates at the top.
 
 ## Unreleased
 
+In the first build after 81, App Store and TestFlight alike:
+
+- **Monitor: a Mac's picture no longer freezes.** In build 81 it could stand
+  still for good after a second or two, when the Mac's pictures came faster than
+  the network could carry them. When a computer falls silent the app now asks
+  again by itself, and at once when you type or touch. (In TestFlight builds
+  this was the setting "Same as other monitors".)
+
 In build 81, App Store and TestFlight alike:
 
 - **Claude Code usage above the keyboard.** A line above the key bar shows how
