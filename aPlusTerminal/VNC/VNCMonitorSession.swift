@@ -239,14 +239,19 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// Whether taps/keys are forwarded to the host. Per-session, defaults
     /// off — the monitor stays view-only until the user opts in.
     private(set) var controlEnabled = false
-    /// The kind of session the current connection runs, as a backend that
-    /// can run more than one reports it (PlusARD); nil for any other, and
-    /// until the first report.
-    private(set) var mode: RemoteSessionMode?
     /// The last mode notice of the current connection, for the line under
-    /// the pill (the pill's menu keeps `mode.notice`).
+    /// the pill.
     private(set) var modeNotice: VNCModeNotice?
     @ObservationIgnored private var modeNoticeSerial = 0
+    #if MESHYY
+    // Beta only until 6f: what only PlusARD has (its kinds of session, the
+    // host's displays, the offer of a session that is not encrypted). In the
+    // App Store build none of it could ever happen, so none of it is there.
+
+    /// The kind of session the current connection runs, as its backend
+    /// reported it; nil until the first report. The pill's menu keeps its
+    /// notice.
+    private(set) var mode: RemoteSessionMode?
     /// The host's displays and the one shown (nil: all of them), as a
     /// backend with `.displayChoice` reports them.
     private(set) var displays: [RemoteDisplay] = []
@@ -258,6 +263,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// that is not encrypted (`RemoteBackendError.offersUnencryptedRetry`):
     /// the card then offers it, for one connection.
     private(set) var failureOffersUnencryptedRetry = false
+    #endif
 
     /// Remote cursor shape from the server (nil until one arrives).
     private(set) var cursorShape: CGImage?
@@ -840,6 +846,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
         framebufferRenderer.releaseResources()
     }
 
+    #if MESHYY
     private func forgetDisplays() {
         displays = []
         currentDisplay = nil
@@ -858,11 +865,9 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// after a failure whose backend offered it.
     func retryWithoutEncryption() {
         guard isFailed, failureOffersUnencryptedRetry else { return }
-        #if MESHYY
         reconnectAttempted = false
         quietRetryBackend = VNCMacBackendChoice.unencryptedRetry(for: server)
         openConnection(as: .connecting)
-        #endif
     }
 
     /// Shows one display of the host, or all of them with nil.
@@ -870,6 +875,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
         guard state == .connected, canChooseDisplay else { return }
         _ = connection?.chooseDisplay(id)
     }
+    #endif
 
     private var isFailed: Bool {
         if case .failed = state { return true }
@@ -920,11 +926,13 @@ final class VNCMonitorSession: Identifiable, Hashable {
         // one's input went with it), and its mode and displays are its own.
         connectionUpSince = nil
         keptPasswordBack = false
-        mode = nil
         modeNotice = nil
-        forgetDisplays()
         bridgeIsPointerSource = false
+        #if MESHYY
+        mode = nil
+        forgetDisplays()
         failureOffersUnencryptedRetry = false
+        #endif
         fresh.delegate = self
         state = newState
         fresh.connect()
@@ -983,8 +991,10 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
             // connection would.
             if state == .connected {
                 forgetInput()
-                forgetDisplays()
                 bridgeIsPointerSource = false
+                #if MESHYY
+                forgetDisplays()
+                #endif
             }
             if state != .authenticating && state != .reconnecting {
                 state = .connecting
@@ -992,7 +1002,9 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
         case .connected:
             if connectionUpSince == nil { connectionUpSince = inputClock.now() }
             state = .connected
+            #if MESHYY
             updateDisplayChoice()
+            #endif
         case .disconnecting:
             break
         case .disconnected(let error):
@@ -1036,7 +1048,6 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
 
     func backend(_ backend: any RemoteDesktopBackend, didChangeMode mode: RemoteSessionMode) {
         guard backend === self.connection else { return }
-        self.mode = mode
         if let notice = mode.notice {
             modeNoticeSerial += 1
             modeNotice = VNCModeNotice(text: notice, serial: modeNoticeSerial)
@@ -1046,24 +1057,29 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
             modeNotice = nil
         }
         #if MESHYY
+        self.mode = mode
         frameTelemetry.recordMode(mode.name + (mode.isEncrypted ? ", encrypted" : ", not encrypted"))
         #endif
     }
 
+    #if MESHYY
     func backend(_ backend: any RemoteDesktopBackend, didUpdateDisplays displays: [RemoteDisplay], current: UInt32?) {
         guard backend === self.connection else { return }
         self.displays = displays
         currentDisplay = current
         updateDisplayChoice()
     }
+    #endif
 
     private func handleDisconnect(_ error: RemoteBackendError?) {
         // The connection is gone: there is nobody to send a release to.
         forgetInput()
         if state == .closed { return }
+        #if MESHYY
         // Before the state moves: the card reads both at once. Never for an
         // authentication failure, whatever the error says.
         failureOffersUnencryptedRetry = error.map { $0.offersUnencryptedRetry && $0.category != .authentication } ?? false
+        #endif
         if VNCErrorMapper.isAuthenticationFailure(error) {
             state = .failed(keptPasswordBack ? VNCErrorMapper.passwordKeptBack : VNCErrorMapper.message(for: error))
         } else if state == .connected, takeQuietRetry() {
