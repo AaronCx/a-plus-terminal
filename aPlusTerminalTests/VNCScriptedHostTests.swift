@@ -23,7 +23,8 @@ final class VNCScriptedHostTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func open(_ types: [UInt8], method: VNCAuthMethod, name: String) async throws -> VNCMonitorSession {
+    private func open(_ types: [UInt8], method: VNCAuthMethod, name: String,
+                      quality: VNCQuality? = nil) async throws -> VNCMonitorSession {
         host = try ScriptedVNCHost(securityTypes: types)
         let port = try await host.start()
         var server = Server(name: "scripted", host: "127.0.0.1", port: port, username: name, kind: .vncMonitor,
@@ -31,6 +32,7 @@ final class VNCScriptedHostTests: XCTestCase {
         let ref = UUID()
         try passwords.setPassword("pw", for: ref) // lastgate-ignore (test fixture)
         server.passwordRef = ref
+        server.vncQuality = quality
         let session = VNCMonitorSession(server: server, passwords: passwords,
                                         makeConnection: { VNCBackendFactory.makeBackend(for: $0) })
         session.connect()
@@ -97,11 +99,33 @@ final class VNCScriptedHostTests: XCTestCase {
         XCTAssertEqual(host.record.sessions, 2)
         session.close()
     }
+
+    /// What a host reads when a monitor connects at each Quality. The
+    /// pointer's shape (-239) is asked for, so a host may leave it out of the
+    /// picture and the canvas draws it. The pointer's place (-232), which the
+    /// client before this one also asked for, is not: a version of the
+    /// package that does it again needs a word in the changelog, as this one
+    /// has. And Fast has fewer colours, which the edit form says.
+    func testWhatAHostIsAskedForAtEachQuality() async throws {
+        for (quality, bits) in [(VNCQuality.sharp, UInt8(32)), (.balanced, 32), (.fast, 16)] {
+            let session = try await open([1], method: .none, name: "", quality: quality)
+            _ = try await failure(of: session)
+            XCTAssertEqual(host.record.bitsPerPixel, [bits, bits], "\(quality), the connection and its retry")
+            XCTAssertEqual(host.record.encodings.count, 2, "\(quality)")
+            for encodings in host.record.encodings {
+                XCTAssertTrue(encodings.contains(-239), "\(quality): the pointer's shape, in \(encodings)")
+                XCTAssertFalse(encodings.contains(-232), "\(quality): the pointer's place, in \(encodings)")
+            }
+            session.close()
+            host.stop()
+        }
+    }
 }
 
 /// A VNC host with a script and no screen: it greets, offers the sign-in
 /// types it is given, and
-/// - for type 1 (none) starts a session and closes it in an orderly way;
+/// - for type 1 (none) starts a session, reads what the client asks for and
+///   closes it in an orderly way;
 /// - for type 2 (VNC password) sends a challenge, waits for the answer and
 ///   refuses it.
 /// Loopback only, and nothing it receives is kept but counts.
@@ -111,6 +135,9 @@ private final class ScriptedVNCHost: @unchecked Sendable {
         var chosenTypes: [UInt8] = []
         var answers = 0
         var sessions = 0
+        /// Of SetPixelFormat and of SetEncodings, one entry a session.
+        var bitsPerPixel: [UInt8] = []
+        var encodings: [[Int32]] = []
     }
 
     private let lock = NSLock()
@@ -181,14 +208,43 @@ private final class ScriptedVNCHost: @unchecked Sendable {
     }
 
     /// SecurityResult, the client's one byte, then ServerInit: 64 by 48
-    /// pixels, 32 bits, a name; and the orderly end.
+    /// pixels, 32 bits, a name; the client's wishes; and the orderly end.
     private func startSession(_ link: NWConnection) {
         send([0, 0, 0, 0], on: link)
         read(1, on: link) { [self] _ in
             note { $0.sessions += 1 }
             let format: [UInt8] = [32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]
-            send([0, 64, 0, 48] + format + [0, 0, 0, 1, 0x61], on: link, last: true)
+            send([0, 64, 0, 48] + format + [0, 0, 0, 1, 0x61], on: link)
+            readWishes(link)
         }
+    }
+
+    /// The messages up to SetEncodings, which is the last the client sends
+    /// before it asks for a picture. Any other than the two ends it too.
+    private func readWishes(_ link: NWConnection) {
+        read(4, on: link) { [self] head in
+            switch head[0] {
+            case 0:
+                read(16, on: link) { [self] format in
+                    note { $0.bitsPerPixel.append(format[0]) }
+                    readWishes(link)
+                }
+            case 2 where head[3] > 0:
+                read(4 * Int(head[3]), on: link) { [self] bytes in
+                    let numbers = stride(from: 0, to: bytes.count, by: 4).map { at in
+                        Int32(bitPattern: bytes[at..<(at + 4)].reduce(0) { $0 << 8 | UInt32($1) })
+                    }
+                    note { $0.encodings.append(numbers) }
+                    hangUp(link)
+                }
+            default:
+                hangUp(link)
+            }
+        }
+    }
+
+    private func hangUp(_ link: NWConnection) {
+        link.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
     }
 
     private func send(_ bytes: [UInt8], on link: NWConnection, last: Bool = false) {

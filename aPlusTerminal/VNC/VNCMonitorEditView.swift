@@ -136,7 +136,7 @@ struct VNCMonitorEditView: View {
                 } header: {
                     Text("Quality")
                 } footer: {
-                    Text("Sharp uses more data. Fast suits slow connections.")
+                    Text(qualityFooterText)
                 }
 
                 Section {
@@ -244,6 +244,17 @@ struct VNCMonitorEditView: View {
         return entry
     }
     #endif
+
+    /// Fast is 16 bits a pixel with the VNC client. PlusARD (beta) shows
+    /// every quality in full colour.
+    private var qualityFooterText: String {
+        #if MESHYY
+        if hostKind == .mac, VNCMacBackendChoice.current == .plusARD {
+            return "Sharp uses more data. Fast suits slow connections."
+        }
+        #endif
+        return "Sharp uses more data. Fast suits slow connections and shows fewer colors."
+    }
 
     private var isValid: Bool {
         let hasHost = !server.name.trimmingCharacters(in: .whitespaces).isEmpty
