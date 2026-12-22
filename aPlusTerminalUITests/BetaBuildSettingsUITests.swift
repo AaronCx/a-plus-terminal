@@ -68,8 +68,10 @@ final class BetaBuildSettingsUITests: XCTestCase {
         // effect and what the new one does, and names no client.
         XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("applies the next time a Mac monitor connects") },
                       "the Diagnostics footer does not say when the backend choice applies")
-        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Encrypted (new) uses Apple's own Screen Sharing sign-in") },
+        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Encrypted (new) asks for Apple's own Screen Sharing sign-in") },
                       "the Diagnostics footer does not say what the new choice does")
+        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("may then go on with plain VNC, not encrypted") },
+                      "the Diagnostics footer does not say that the session may not be encrypted")
         for name in ["PlusRFB", "PlusARD", "RoyalVNC"] {
             let hits = texts.filter { $0.localizedCaseInsensitiveContains(name) }
             XCTAssertTrue(hits.isEmpty, "\(name) is named to a person: \(hits)")

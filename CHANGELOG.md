@@ -16,6 +16,43 @@ In build 81, App Store and TestFlight alike:
   cannot tell which Claude Code is on screen, it can show the limits of another
   one, marked "Other session" and without a warning. An icon in the Live
   Activity can warn you too, if you allow it in Settings.
+- **Monitor: a VNC client of our own.** Every monitor now connects with the
+  app's own client in place of the third-party one. At Sharp and Balanced
+  the colours are exact, where the old one could be slightly off. Pictures
+  took 2.5 to 5 times the data of before in the one comparison so far, against
+  a Windows server, so choose Fast on a slow connection; better compression
+  is to come. Fast now shows fewer colours (16 bits a pixel, where it had 24
+  before).
+- **"This Computer Is" in the monitor form.** A new monitor asks whether the
+  computer is a Mac or another computer (VNC). A Mac signs in with its user
+  account and has no sign-in method to choose any more; for a Mac that you
+  reach with a VNC password, choose Other computer (VNC). Monitors you have
+  already saved keep their sign-in method.
+- **The host's own pointer:** the old client followed the pointer when the
+  host reported where it was. The new one does not read that report. The
+  pointer still follows what you do here, and an SSH server linked to the
+  monitor for its cursor still moves it when somebody moves the mouse over
+  there. Few hosts send the report, and a Mac does not.
+- **Very large screens:** a host whose whole screen has more than 40 million
+  pixels, for example two 6K displays side by side, is refused with a message.
+  The old client had no such limit.
+- **Hosts that offer only MS-Logon II or only Tight's own sign-in** can no
+  longer sign in: the old client knew these two, the new one does not. The
+  Monitor says that the host offers no sign-in this app supports. Choose
+  another sign-in method in the server's settings, for example a VNC password.
+- **Your account's password stays home.** When the only sign-in the app can
+  use with a host is a VNC password, and the monitor signs in with a name and
+  a password, the app does not send that password any more. That includes a
+  host that offers MS-Logon II beside its VNC password. The Monitor says so,
+  and tells you what to choose in Edit Monitor if the saved password is a VNC
+  password.
+- **Monitor: one quiet reconnect, also when the host hangs up.** A host that
+  closes a running session is reconnected to once. If it closes the new one
+  soon after, the Monitor says so and waits for your Retry.
+- **Monitor: Quality on a Mac.** After a change of quality, or when you open
+  the same Mac again right away, the app waits up to a second before it
+  connects. A Mac could hang up on an earlier connection, and the change of
+  quality then ended in an error.
 - **Preview:** the list of detected ports keeps refreshing when the host stops
   answering for a moment. It used to stop until you closed the sheet.
 
@@ -56,42 +93,6 @@ In the first build after 79, App Store and TestFlight alike:
   A remote screen taller than it is wide can need more than the largest zoom
   in the half-height pose; it then shows a little smaller there, and stays
   that size when you unfold.
-
-In build 81, App Store and TestFlight alike:
-
-- **Monitor: a VNC client of our own.** Every monitor now connects with the
-  app's own client in place of the third-party one. At Sharp and Balanced
-  the colours are exact, where the old one could be slightly off. Pictures
-  took 2.5 to 5 times the data of before in the one comparison so far, against
-  a Windows server, so choose Fast on a slow connection; better compression
-  is to come. Fast now shows fewer colours (16 bits a pixel, where it had 24
-  before).
-- **"This Computer Is" in the monitor form.** A new monitor asks whether the
-  computer is a Mac or another computer (VNC). A Mac signs in with its user
-  account and has no sign-in method to choose any more; for a Mac that you
-  reach with a VNC password, choose Other computer (VNC). Monitors you have
-  already saved keep their sign-in method.
-- **The host's own pointer:** the old client followed the pointer when the
-  host reported where it was. The new one does not read that report. The
-  pointer still follows what you do here, and an SSH server linked to the
-  monitor for its cursor still moves it when somebody moves the mouse over
-  there. Few hosts send the report, and a Mac does not.
-- **Very large screens:** a host whose whole screen has more than 40 million
-  pixels, for example two 6K displays side by side, is refused with a message.
-  The old client had no such limit.
-- **Hosts that offer only MS-Logon II or only Tight's own sign-in** can no
-  longer sign in: the old client knew these two, the new one does not. The
-  Monitor says that the host offers no sign-in this app supports. Choose
-  another sign-in method in the server's settings, for example a VNC password.
-- **Your account's password stays home.** When the only sign-in the app can
-  use with a host is a VNC password, and the monitor signs in with a name and
-  a password, the app does not send that password any more. That includes a
-  host that offers MS-Logon II beside its VNC password. The Monitor says so,
-  and tells you what to choose in Edit Monitor if the saved password is a VNC
-  password.
-- **Monitor: one quiet reconnect, also when the host hangs up.** A host that
-  closes a running session is reconnected to once. If it closes the new one
-  soon after, the Monitor says so and waits for your Retry.
 
 The rest is compiled out of the 1.0.4 and 1.0.5 App Store builds; TestFlight
 builds from `develop` carry it.

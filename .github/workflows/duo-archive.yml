@@ -50,6 +50,7 @@ jobs:
 
       - name: Generate project and resolve packages
         run: |
+          set -o pipefail
           brew install xcodegen
           xcodegen generate
           xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminalAppStore -resolvePackageDependencies | tail -3
