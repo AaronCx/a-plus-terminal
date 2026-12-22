@@ -12,6 +12,16 @@ In the first build after 81, App Store and TestFlight alike:
   the network could carry them. When a computer falls silent the app now asks
   again by itself, and at once when you type or touch. (In TestFlight builds
   this was the setting "Same as other monitors".)
+- **Monitor: a Mac's screen as video, at up to 60 pictures a second**
+  (TestFlight builds, with "Encrypted (new)"). On the same network the app asks
+  a Mac for what Apple calls High Performance: the ordinary picture comes
+  first, and a moment later the encrypted video takes over. Where it cannot,
+  over a tunnel or with a Mac that does not offer it, the ordinary picture
+  stays. Quality "Fast" shows no video. The request says nothing about your
+  phone: no model, no iOS version, no name. Sound is not played yet.
+- **Monitor: stronger colours from a Mac** (TestFlight builds, with "Encrypted
+  (new)"). A Mac sends its colours for a wide-colour screen; the app now shows
+  them that way instead of a little dull.
 - **SwiftTerm 1.21.0.** The terminal inside the app moves up from 1.13.0, with
   the fixes for the advisories its author published on 2026-12-01:
   GHSA-9jmh-5x69-6m2p, GHSA-45h2-xwcc-qjvw, GHSA-5f3c-w4m7-9mfw,

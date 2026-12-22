@@ -120,8 +120,8 @@ enum VNCMacBackendChoice: String, CaseIterable, Identifiable {
     /// What PlusARD is told about this Mac: the monitor's Quality, never a
     /// clipboard, the mode pinned in the edit form (Automatic when none is,
     /// or one this build does not know), the host record kept with the
-    /// monitor, and plain VNC by itself only on a Mac that never proved
-    /// itself.
+    /// monitor, plain VNC by itself only on a Mac that never proved itself, and
+    /// video (Apple's High Performance) unless the monitor's Quality is Fast.
     static func configuration(for server: Server) -> PlusARDConfiguration {
         PlusARDConfiguration(
             host: server.host, port: server.port,
@@ -129,7 +129,8 @@ enum VNCMacBackendChoice: String, CaseIterable, Identifiable {
             clipboard: .off,
             mode: server.macSessionMode.flatMap(VNCMacSessionMode.init(rawValue:))?.plusARDMode ?? .automatic,
             hostRecord: server.macHostRecord.map(PlusARDConfiguration.HostRecord.init) ?? .init(),
-            unencryptedFallback: .ifNeverProved)
+            unencryptedFallback: .ifNeverProved,
+            highPerformance: server.effectiveVNCQuality != .fast)
     }
 
     /// What a connection to this Mac may do by itself is go on with plain VNC,

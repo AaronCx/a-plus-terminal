@@ -153,6 +153,18 @@ final class PlusARDSwitchTests: XCTestCase {
         }
     }
 
+    /// Fast is the setting for a slow network, and the way out for a Mac whose
+    /// video does not look right.
+    func testAMacsScreenMayComeAsVideoUnlessFastIsChosen() {
+        var server = mac()
+        XCTAssertTrue(VNCMacBackendChoice.configuration(for: server).highPerformance, "no quality chosen")
+        for quality in VNCQuality.allCases {
+            server.vncQuality = quality
+            XCTAssertEqual(VNCMacBackendChoice.configuration(for: server).highPerformance, quality != .fast,
+                           quality.rawValue)
+        }
+    }
+
     /// The edit form promises that the session is encrypted and that the
     /// password stays on the phone only where PlusARD is told to hold to it:
     /// with an encrypted session pinned, or in Automatic with a Mac that has
