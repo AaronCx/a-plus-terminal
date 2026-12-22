@@ -152,18 +152,12 @@ final class AppSettings {
         didSet { defaults.set(vncTelemetryOverlay, forKey: Keys.vncTelemetryOverlay) }
     }
 
-    /// Which client a Monitor connects with (Settings → Diagnostics →
-    /// Monitor VNC backend): RoyalVNC unless a tester picks PlusRFB, our own.
-    /// Written under the key the Monitor's factory reads at every connect
-    /// (`VNCBackendChoice.current`), so a change applies at the next connect.
-    var vncBackend: VNCBackendChoice {
-        didSet { defaults.set(vncBackend.rawValue, forKey: VNCBackendChoice.defaultsKey) }
-    }
-
     /// Which client a Mac monitor connects with (Settings → Diagnostics →
-    /// Mac monitor backend): the Monitor VNC backend's unless a tester picks
-    /// PlusARD, our own Apple Screen Sharing client. Read at every connect
-    /// (`VNCMacBackendChoice.current`).
+    /// Mac monitor backend): every other monitor's unless a tester picks
+    /// PlusARD, our own Apple Screen Sharing client. Written under the key
+    /// the Monitor's factory reads at every connect
+    /// (`VNCMacBackendChoice.current`), so a change applies at the next
+    /// connect.
     var vncMacBackend: VNCMacBackendChoice {
         didSet { defaults.set(vncMacBackend.rawValue, forKey: VNCMacBackendChoice.defaultsKey) }
     }
@@ -233,7 +227,6 @@ final class AppSettings {
             ?? false
         #endif
         self.vncTelemetryOverlay = defaults.bool(forKey: Keys.vncTelemetryOverlay)
-        self.vncBackend = VNCBackendChoice.stored(in: defaults)
         self.vncMacBackend = VNCMacBackendChoice.stored(in: defaults)
         #endif
         self.laptopLayoutWhenHalfFolded = defaults.object(forKey: Keys.laptopLayoutWhenHalfFolded) as? Bool ?? true

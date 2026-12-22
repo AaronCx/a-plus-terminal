@@ -8,21 +8,15 @@ import RemoteCore
 /// Frame statistics for one VNC monitor session (Settings → Diagnostics →
 /// Monitor telemetry overlay).
 ///
-/// Fed from two threads: the SDK's receive task reports each decoded
+/// Fed from two threads: the backend's receive task reports each decoded
 /// FramebufferUpdate message, and the main thread reports each frame put on
 /// screen. Read on the main actor about twice a second by the overlay. One
 /// lock guards everything; the arithmetic lives in `Core`, which takes its
 /// timestamps as arguments so tests never sleep.
 ///
-/// The time a message takes is kept in three parts, because the SDK's total
-/// (`FramebufferUpdateInfo.duration`) covers all of them and only one is
-/// decoding:
-///   - read wait: waiting on the socket for the message's bytes, measured by
-///     the SDK (`FramebufferUpdateInfo.readWaitDuration`);
-///   - callbacks: the app's own work in the SDK delegate callbacks the message
-///     causes, measured by the adapter with a `CallbackTimer`. With the
-///     CoreImage renderer that is the full-frame render;
-///   - decode: what is left, total − read wait − callbacks.
+/// PlusRFB reports the total duration, the time spent reading and the
+/// time spent calling the frame sink for each update. Subtracting the
+/// latter two from the total gives the decode time.
 ///
 /// Local only: nothing is written to disk and nothing leaves the phone.
 final class VNCFrameTelemetry: @unchecked Sendable {
@@ -37,10 +31,10 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         var decodeMeanMs = 0.0
         var decodeMaxMs = 0.0
         /// Time per message spent waiting on the socket for its bytes: inside
-        /// the SDK's reads, so the wait for data to arrive plus the cost of
+        /// the backend's reads, so the wait for data to arrive plus the cost of
         /// the read calls themselves.
         var readWaitMeanMs = 0.0
-        /// Time per message spent in the app's own SDK delegate callbacks
+        /// Time per message spent in the app's frame callbacks
         /// (the frame render), which run on the receive task.
         var callbackMeanMs = 0.0
         /// Total time per message: decode + read wait + callbacks.
@@ -166,10 +160,12 @@ final class VNCFrameTelemetry: @unchecked Sendable {
             }
         }
 
-        /// The frame marker as it was read at the end of an update, before
-        /// that update can be presented. A marker that is not whole is
-        /// counted and leaves the index as it was.
-        mutating func recordFrameMarker(_ reading: VNCFrameMarker.Reading) {
+        /// Only the newest picture can be presented. A missing or torn
+        /// marker replaces any queued index, but leaves the last index
+        /// actually counted on screen alone.
+        mutating func recordFrameMarker(_ reading: VNCFrameMarker.Reading?) {
+            markerIndex = nil
+            guard let reading else { return }
             if reading.torn {
                 sums.tornMarkers += 1
             } else {
@@ -255,7 +251,7 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         /// The Quality preset the session's current connection was built with.
         var quality = VNCQuality.balanced
         /// The backend of the current connection, as the session named the
-        /// object it built (`VNCBackendChoice.shortName`). Empty until then.
+        /// object it built (`VNCMacBackendChoice.shortName`). Empty until then.
         var backend = ""
         /// The current connection's session mode, as its backend reported
         /// it (PlusARD). Empty for a backend with one kind.
@@ -285,10 +281,10 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         self.core = Core(now: clock())
     }
 
-    /// One decoded FramebufferUpdate message (called on the SDK's receive
+    /// One decoded FramebufferUpdate message (called on the backend's receive
     /// task). `duration` is the message's total time; `readWait` is the part
     /// of it spent waiting on the socket and `callbackTime` the part spent in
-    /// the app's own SDK delegate callbacks. Decode time is what is left.
+    /// the app's frame callbacks. Decode time is what is left.
     func recordUpdate(rectangleEncodings: [Int32], duration: TimeInterval, readWait: TimeInterval,
                       callbackTime: TimeInterval, byteCount: Int) {
         lock.lock()
@@ -371,12 +367,9 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         }
     }
 
-    /// Called by the renderer at the end of an update, where the surface is
-    /// whole, and before the update can be presented, so the present that
-    /// shows it counts its index. One code path for every backend. Reads
-    /// nothing while the probe is off.
-    func recordFrameMarker(from surface: any RemoteFrameSurface) {
-        guard readsFrameMarker, let reading = VNCFrameMarker.read(surface) else { return }
+    /// Called when the renderer publishes a picture. A nil reading
+    /// means the probe is off or this surface has no readable marker.
+    func recordFrameMarker(_ reading: VNCFrameMarker.Reading?) {
         lock.lock()
         defer { lock.unlock() }
         core.recordFrameMarker(reading)
@@ -412,58 +405,12 @@ final class VNCFrameTelemetry: @unchecked Sendable {
     }
 }
 
-// MARK: - Callback time
-
-extension VNCFrameTelemetry {
-    /// Adds up the time the app spends in its own SDK delegate callbacks while
-    /// one FramebufferUpdate message is processed.
-    ///
-    /// The SDK makes those callbacks synchronously on its receive task, so
-    /// their time is inside the total the SDK reports for the message and has
-    /// to be taken out to leave decode time. The SDK's per-message handler
-    /// runs on the same task after the last of them: it takes the sum with
-    /// `takeElapsed()`, which starts the next message from zero. Lock-guarded,
-    /// so it does not depend on that ordering to be safe.
-    final class CallbackTimer: @unchecked Sendable {
-        private let lock = NSLock()
-        private let clock: () -> TimeInterval
-        private var elapsed: TimeInterval = 0
-
-        /// The default clock is system uptime (monotonic), as the collector's.
-        init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-            self.clock = clock
-        }
-
-        /// Call on entering a callback; hand the result to `end(_:)` on the
-        /// way out.
-        func begin() -> TimeInterval {
-            clock()
-        }
-
-        func end(_ start: TimeInterval) {
-            let spent = clock() - start
-            lock.lock()
-            defer { lock.unlock() }
-            elapsed += spent
-        }
-
-        /// The time measured since the last call, which it resets to zero.
-        func takeElapsed() -> TimeInterval {
-            lock.lock()
-            defer { lock.unlock() }
-            let taken = elapsed
-            elapsed = 0
-            return taken
-        }
-    }
-}
-
 // MARK: - Encoding names
 
 extension VNCFrameTelemetry {
     static let noEncodingName = "none"
 
-    /// RFB frame encoding numbers as the names RoyalVNCKit uses; anything
+    /// Stable overlay names for RFB frame encodings. Anything
     /// else is shown as its number.
     static func encodingName(_ type: Int32) -> String {
         switch type {

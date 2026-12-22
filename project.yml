@@ -73,8 +73,8 @@ packages:
     exactVersion: "0.1.22"
   # Aaron's own remote desktop stack, in its own repository since 0.1.0 (it
   # was Packages/PlusRemote here): RemoteCore (the backend interface the
-  # Monitor talks to), PlusRFB (our own VNC client, beta only until it
-  # replaces RoyalVNCKit) and PlusARD (our own Apple Screen Sharing client).
+  # Monitor talks to), PlusRFB (our own VNC client, in both app targets) and
+  # PlusARD (our own Apple Screen Sharing client, beta only).
   # MIT, zero dependencies, with its own rules and its own tests: read
   # CLAUDE.md there before touching it. The key stays PlusRemote, which is
   # the package's name; its identity in Package.resolved is a-plus-vnc, from
@@ -90,11 +90,11 @@ packages:
 # the SAME app minus meshyy (brief 1.0.4 §1: App Review tests the uploaded
 # binary, and guideline 2.3.1 forbids dormant features, so a runtime "off"
 # isn't enough). Two targets, one template:
-#   aPlusTerminal          beta/TestFlight — links Meshyy, PlusRFB, PlusARD and
+#   aPlusTerminal          beta/TestFlight — links Meshyy and PlusARD and
 #                          compiles with MESHYY. What develop, CI, Run and
 #                          Test use.
-#   aPlusTerminalAppStore  App Store candidate — no Meshyy, no PlusRFB or PlusARD,
-#                          no MESHYY.
+#   aPlusTerminalAppStore  App Store candidate — no Meshyy, no PlusARD, no
+#                          MESHYY.
 #                          Same bundle id, Info.plist, entitlements and widget.
 # Every meshyy entry point in the sources is wrapped in `#if MESHYY`.
 targetTemplates:
@@ -119,11 +119,13 @@ targetTemplates:
       - package: Citadel
       - package: SwiftTerm
       - package: RoyalVNCKit
-      # Only RemoteCore. A product listed here is linked into BOTH app
-      # targets, so a beta-only backend belongs in aPlusTerminal's own list
-      # instead, like Meshyy: PlusRFB and PlusARD are there.
+      # A product listed here is linked into BOTH app targets, so a beta-only
+      # backend belongs in aPlusTerminal's own list instead, like Meshyy:
+      # PlusARD is there (scripts/check-plusremote.sh holds it to that).
       - package: PlusRemote
         product: RemoteCore
+      - package: PlusRemote
+        product: PlusRFB
     settings:
       base:
         # Locks into App Store Connect at first upload — do not rename after that.
@@ -169,13 +171,10 @@ targets:
         product: MeshyyKit
       - package: Meshyy
         product: MeshyyCore
-      # Beta only until it replaces RoyalVNCKit (step 5): our own VNC client,
-      # behind Settings, Diagnostics. Never in the template: a product listed
-      # there is linked into the App Store target too.
-      - package: PlusRemote
-        product: PlusRFB
       # Beta only until 6f makes it the Mac's default: our own Apple Screen
       # Sharing client, behind Settings, Diagnostics, Mac monitor backend.
+      # Never in the template: a product listed there is linked into the App
+      # Store target too.
       - package: PlusRemote
         product: PlusARD
     settings:
@@ -278,13 +277,14 @@ targets:
       - package: PlusRemote
         product: RemoteCore
         link: false
-      # Compile against PlusRFB, which the app's module imports under the
-      # beta condition these tests are built with; resolve its symbols from
-      # the host app at run time (the RemoteCore entry above says why).
+      # Compile against PlusRFB, which the app's module imports; resolve its
+      # symbols from the host app at run time (the RemoteCore entry above
+      # says why).
       - package: PlusRemote
         product: PlusRFB
         link: false
-      # The same for PlusARD, which the same file imports.
+      # The same for PlusARD, which it imports under the beta condition
+      # these tests are built with.
       - package: PlusRemote
         product: PlusARD
         link: false

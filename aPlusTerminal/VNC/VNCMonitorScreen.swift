@@ -898,7 +898,7 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     }
 
     /// A frame became ready while the link idled: wake it (one hop per wake,
-    /// not per frame). Built nonisolated: the renderer calls it on the SDK's
+    /// not per frame). Built nonisolated: the renderer calls it on the backend's
     /// receive task.
     private nonisolated static func wakeHandler(for canvas: VNCCanvasScrollView) -> () -> Void {
         { [weak canvas] in
