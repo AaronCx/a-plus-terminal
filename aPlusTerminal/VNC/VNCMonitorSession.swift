@@ -270,9 +270,14 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// Remote cursor shape from the server (nil until one arrives).
     private(set) var cursorShape: CGImage?
     private(set) var cursorHotspot: CGPoint = .zero
-    /// Best-known remote cursor position (framebuffer pixels): last
-    /// injected position, or server-reported when the host sends PointerPos.
-    /// Nil until either source produces one (overlay hidden).
+    /// Best-known remote cursor position (framebuffer pixels): the last
+    /// injected position, a sample of the cursor bridge, or a backend's own
+    /// report. Of the backends only PlusARD reports one. PlusRFB asks no host
+    /// for its pointer's place: the pseudo-encoding for it (-232), which the
+    /// client before it read, has no layout written down that the package may
+    /// rely on (docs/protocol/rfb.md 8.5 there). So a view-only monitor
+    /// without the bridge shows no pointer unless the host paints one. Nil
+    /// until a source produces one (overlay hidden).
     private(set) var cursorPosition: CGPoint?
     /// The pointer was last moved from the trackpad below the fold, and not
     /// by a touch on the remote picture: the canvas then follows it in Touch
