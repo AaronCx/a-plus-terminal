@@ -83,9 +83,28 @@ final class MonitorSessionModeTests: XCTestCase {
         let basic = RemoteSessionMode(name: "Standard (basic)", isEncrypted: true, notice: "The Mac sent something odd.")
         XCTAssertEqual(VNCPillMenu.quality(current: .balanced, framebufferSize: size, mode: basic).title,
                        "Standard (basic), encrypted · 2560 × 1440\nThe Mac sent something odd.")
-        let plain = RemoteSessionMode(name: "VNC", isEncrypted: false, notice: nil)
-        XCTAssertEqual(VNCPillMenu.quality(current: .fast, framebufferSize: .zero, mode: plain).title,
-                       "VNC, not encrypted")
+        let stepped = RemoteSessionMode(name: "VNC", isEncrypted: false, notice: "This Mac offered no better sign-in.")
+        XCTAssertEqual(VNCPillMenu.quality(current: .fast, framebufferSize: .zero, mode: stepped).title,
+                       "VNC, not encrypted\nThis Mac offered no better sign-in.")
+    }
+
+    /// Our VNC client reports no mode, except when it had to try a host
+    /// again: then it says so, and names plain VNC once the host answered.
+    /// The menu reads the same after either way in.
+    func testAPlainVNCSessionReadsTheSameWithAndWithoutARetriedGreeting() {
+        let size = CGSize(width: 1920, height: 1080)
+        func title(after modes: [RemoteSessionMode]) -> String {
+            let session = session()
+            for mode in modes { session.backend(latest, didChangeMode: mode) }
+            latest.delegate?.backend(latest, didChangeState: .connected)
+            defer { session.close() }
+            return VNCPillMenu.quality(current: .balanced, framebufferSize: size, mode: session.mode).title
+        }
+        let trying = RemoteSessionMode(name: "VNC", isEncrypted: false,
+                                       notice: "VNC: the host closed the connection before it answered; trying again")
+        let answered = RemoteSessionMode(name: "VNC", isEncrypted: false, notice: nil)
+        XCTAssertEqual(title(after: []), "VNC · 1920 × 1080")
+        XCTAssertEqual(title(after: [trying, answered]), "VNC · 1920 × 1080")
     }
 
     // MARK: Displays
