@@ -615,7 +615,7 @@ final class PortPickerDiscoveryTests: XCTestCase {
     }
 
     func testOtherAddressesNotReachable() {
-        for address in ["100.79.92.82:8090", "192.168.1.4:5173", "10.0.0.2.5173", "[fe80::1]:5173"] {
+        for address in ["100.64.0.7:8090", "192.168.1.4:5173", "10.0.0.2.5173", "[fe80::1]:5173"] {
             XCTAssertFalse(PortDetector.reachesLoopback(address), "\(address) should NOT be reachable")
         }
     }
@@ -624,7 +624,7 @@ final class PortPickerDiscoveryTests: XCTestCase {
     /// through the tunnel, because the tunnel dials the far end's loopback.
     func testLanOnlyServerListedButFlagged() {
         let detector = PortDetector()
-        detector.applyListenerSnapshot("Python 42 acx 5u IPv4 0x0 0t0 TCP 100.79.92.82:8090 (LISTEN)")
+        detector.applyListenerSnapshot("Python 42 acx 5u IPv4 0x0 0t0 TCP 100.64.0.7:8090 (LISTEN)")
         let entry = detector.ports.first { $0.port == 8090 }
         XCTAssertNotNil(entry, "a non-loopback listener is still a real listener and must be shown")
         XCTAssertFalse(entry?.reachableOnLoopback ?? true, "it cannot be tunnelled and must say so")
@@ -633,10 +633,10 @@ final class PortPickerDiscoveryTests: XCTestCase {
     /// One server, several address families — one loopback binding is all the
     /// tunnel needs, whichever order the rows arrive in.
     func testAnyLoopbackBindingWins() {
-        for lines in [["Python 42 acx 5u IPv4 0x0 0t0 TCP 100.79.92.82:8090 (LISTEN)",
+        for lines in [["Python 42 acx 5u IPv4 0x0 0t0 TCP 100.64.0.7:8090 (LISTEN)",
                        "Python 42 acx 6u IPv4 0x0 0t0 TCP 127.0.0.1:8090 (LISTEN)"],
                       ["Python 42 acx 6u IPv4 0x0 0t0 TCP 127.0.0.1:8090 (LISTEN)",
-                       "Python 42 acx 5u IPv4 0x0 0t0 TCP 100.79.92.82:8090 (LISTEN)"]] {
+                       "Python 42 acx 5u IPv4 0x0 0t0 TCP 100.64.0.7:8090 (LISTEN)"]] {
             let detector = PortDetector()
             detector.applyListenerSnapshot(lines.joined(separator: "\n"))
             XCTAssertTrue(detector.ports.first { $0.port == 8090 }?.reachableOnLoopback ?? false,
@@ -648,7 +648,7 @@ final class PortPickerDiscoveryTests: XCTestCase {
     /// established, or the warning would flicker away on the next printed URL.
     func testAScrapeDoesNotClearTheFlagASnapshotSet() {
         let detector = PortDetector()
-        detector.applyListenerSnapshot("Python 42 acx 5u IPv4 0x0 0t0 TCP 100.79.92.82:8090 (LISTEN)")
+        detector.applyListenerSnapshot("Python 42 acx 5u IPv4 0x0 0t0 TCP 100.64.0.7:8090 (LISTEN)")
         detector.observe(Array("serving on http://localhost:8090/\n".utf8))
         XCTAssertFalse(detector.ports.first { $0.port == 8090 }?.reachableOnLoopback ?? true)
     }
