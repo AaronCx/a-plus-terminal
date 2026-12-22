@@ -18,7 +18,7 @@ struct ScrollBridgeCore {
     /// Arrow lines sent per tick in Mode B.
     static let linesPerArrowTick = 3
 
-    // Note: SwiftTerm 1.13.0 doesn't publicly expose the negotiated mouse
+    // Note: SwiftTerm 1.21.0 doesn't publicly expose the negotiated mouse
     // *encoding* (only `mouseMode`), so Mode A always emits SGR (1006) wheel
     // events. That's correct for effectively all modern apps that enable mouse
     // reporting; a legacy app that enables mouse without SGR (X10 only) would
@@ -248,6 +248,7 @@ final class ScrollBridge: NSObject, UIGestureRecognizerDelegate {
     func injectSwipe(ticks: Int, up: Bool, at point: CGPoint) -> Data {
         core.reset()
         let travel = CGFloat(ticks) * ScrollBridgeCore.pointsPerTick
+        let point = terminalView.map { Self.onScreen(point, in: $0) } ?? point
         #if MESHYY
         return emit(deltaY: up ? travel : -travel, location: point, traceID: traceID)
         #else
@@ -259,7 +260,7 @@ final class ScrollBridge: NSObject, UIGestureRecognizerDelegate {
     /// sign: positive = finger moving down = wheel up), running the SAME momentum decay
     /// as a real pan's `.ended`. The gesture's record closes when it dies out.
     func injectRelease(velocityY: CGFloat, at point: CGPoint) {
-        startMomentum(velocityY: velocityY, location: point)
+        startMomentum(velocityY: velocityY, location: terminalView.map { Self.onScreen(point, in: $0) } ?? point)
     }
 
     #if MESHYY
@@ -320,12 +321,12 @@ final class ScrollBridge: NSObject, UIGestureRecognizerDelegate {
             let deltaY = pan.translation(in: view).y
             pan.setTranslation(.zero, in: view)
             #if MESHYY
-            emit(deltaY: deltaY, location: pan.location(in: view), traceID: traceID)
+            emit(deltaY: deltaY, location: Self.onScreen(pan.location(in: view), in: view), traceID: traceID)
             #else
-            emit(deltaY: deltaY, location: pan.location(in: view))
+            emit(deltaY: deltaY, location: Self.onScreen(pan.location(in: view), in: view))
             #endif
         case .ended:
-            startMomentum(velocityY: pan.velocity(in: view).y, location: pan.location(in: view))
+            startMomentum(velocityY: pan.velocity(in: view).y, location: Self.onScreen(pan.location(in: view), in: view))
         case .cancelled, .failed:
             core.reset()
             #if MESHYY
@@ -334,6 +335,13 @@ final class ScrollBridge: NSObject, UIGestureRecognizerDelegate {
         default:
             break
         }
+    }
+
+    /// A place in the view's own coordinates, which count from the oldest line
+    /// of the scrollback, as a place on the screen. A flick keeps the place
+    /// where the finger lifted while output scrolls below it.
+    private static func onScreen(_ point: CGPoint, in view: UIView) -> CGPoint {
+        CGPoint(x: point.x - view.bounds.minX, y: point.y - view.bounds.minY)
     }
 
     /// The single producer of scroll bytes: pan, momentum and `injectSwipe`
@@ -430,8 +438,9 @@ final class ScrollBridge: NSObject, UIGestureRecognizerDelegate {
 
     /// Approximate 1-based cell under `point`, assuming the grid fills the
     /// view's bounds with uniform cells (no content inset, single pane). That
-    /// holds for the common full-screen terminal; SwiftTerm 1.13.0 doesn't
-    /// expose precise cell metrics/origin to refine multi-pane targeting.
+    /// holds for the common full-screen terminal, and is close enough for a
+    /// wheel event: it can be off by the part of a cell left at the edges.
+    /// `point` counts from the top left corner of the screen (`onScreen`).
     private func cellCoordinate(for point: CGPoint, in view: UIView, cols: Int, rows: Int) -> (col: Int, row: Int) {
         guard cols > 0, rows > 0, view.bounds.width > 0, view.bounds.height > 0 else { return (1, 1) }
         let col = min(max(Int(point.x / (view.bounds.width / CGFloat(cols))) + 1, 1), cols)

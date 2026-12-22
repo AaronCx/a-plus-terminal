@@ -327,13 +327,15 @@ final class AgentTransitionTests: XCTestCase {
         session.onSendInput = { writes.append(($0, $1)) }
         session.noteAgentSignal(.bell)
         session.markViewed()
+        // Asking for the reports is answered with the first one at once.
         feed(session, "\u{1B}[?1004h")
         session.terminalView.getTerminal().setTerminalFocus(false)
         session.terminalView.getTerminal().setTerminalFocus(true)
         // A device-attributes query in the output: SwiftTerm answers it.
         feed(session, "\u{1B}[c")
-        XCTAssertEqual(writes.map(\.0).prefix(2), [Data("\u{1B}[O".utf8), Data("\u{1B}[I".utf8)])
-        XCTAssertGreaterThanOrEqual(writes.count, 3, "SwiftTerm did not answer the DA query")
+        XCTAssertEqual(writes.map(\.0).prefix(3),
+                       [Data("\u{1B}[I".utf8), Data("\u{1B}[O".utf8), Data("\u{1B}[I".utf8)])
+        XCTAssertGreaterThanOrEqual(writes.count, 4, "SwiftTerm did not answer the DA query")
         XCTAssertTrue(writes.allSatisfy { !$0.1 }, "a terminal-generated write counted as the user's answer")
         XCTAssertEqual(session.noteAgentSignal(.bell), .seenUnanswered,
                        "a focus report or query reply counted as the user answering")

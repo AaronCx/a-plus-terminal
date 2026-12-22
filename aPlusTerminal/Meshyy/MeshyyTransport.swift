@@ -530,8 +530,9 @@ final class MeshyyTransport {
             // after every relaunch while tmux believed it was on, so
             // scroll input simply vanished. Locally synthesized like
             // the geometry reset above — never counted as resumed
-            // output — and idempotent on an emulator that already
-            // agrees.
+            // output — and an emulator that already agrees stays as it
+            // is. It does answer each `?1004h` with a focus report, as
+            // xterm does: one more goes to a program that asked for them.
             self.outputContinuation.yield(Self.modeEscapes(active: active))
             // Scroll trace: what the far side last said it had armed.
             let at = Date()
@@ -613,12 +614,11 @@ final class MeshyyTransport {
     /// red the moment this synthesis went live). Within the family: set the
     /// actives, and reset only when the whole family is off.
     ///
-    /// 1006 (the SGR encoding) belongs to that special handling too, in
-    /// order: SwiftTerm reads `?1006l` as "mouse off" outright — it resets
-    /// `mouseMode`, not just the encoding — so the encoding must settle
-    /// BEFORE the family. Emitted after it, a reset of an inactive 1006
-    /// cancelled the very arming this synthesis exists to assert (a program
-    /// that arms mouse without SGR ended up believed off).
+    /// 1006 (the SGR encoding) goes BEFORE the family. SwiftTerm 1.13.0 read
+    /// `?1006l` as "mouse off" outright, so emitted after it, a reset of an
+    /// inactive 1006 cancelled the very arming this synthesis exists to
+    /// assert (a program that arms mouse without SGR ended up believed off).
+    /// 1.21.0 resets only the encoding; this order is right for both.
     static func modeEscapes(active: Set<Int>) -> Data {
         var out = "\u{1B}[?1006\(active.contains(1006) ? "h" : "l")"
         let mouseFamily: [Int] = [1000, 1002, 1003]

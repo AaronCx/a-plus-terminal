@@ -54,7 +54,7 @@ enum PiPElapsedFormatter {
     }
 }
 
-/// Last-N-rows extraction from the emulator's visible grid.
+/// Last-N-rows extraction from the emulator's live screen.
 enum TerminalTailWindow {
     /// The row range to show: the last `tail` rows ending at the cursor row
     /// in the primary buffer (skipping the blank rows below a short
@@ -78,8 +78,12 @@ enum TerminalTailWindow {
             isAlternate: terminal.isCurrentBufferAlternate,
             tail: tail
         )
+        // `getLine(row:)` counts from the top of the view, which a finger
+        // moves up the scrollback. The live screen is the buffer's last rows.
+        var top = terminal.getTopVisibleRow()
+        while terminal.bufferLine(atRow: top + terminal.rows) != nil { top += 1 }
         return window.map { row in
-            guard let line = terminal.getLine(row: row) else { return "" }
+            guard let line = terminal.bufferLine(atRow: top + row) else { return "" }
             var text = ""
             for col in 0..<terminal.cols {
                 text.append(line[col].getCharacter())

@@ -88,6 +88,18 @@ final class TerminalTailWindowTests: XCTestCase {
         XCTAssertEqual(rows, ["D", "E"], "the window follows the tail through scrollback")
     }
 
+    func testAScrolledUpTerminalStillShowsTheLiveTail() {
+        // The scrollback moves with the finger; the pop-out is for watching
+        // what the session does now.
+        let view = makeTerminalView(cols: 20, rows: 4)
+        feed(view, (1...40).map { "line \($0)" }.joined(separator: "\r\n"))
+        view.scrollUp(lines: 20)
+        XCTAssertLessThan(view.scrollPosition, 1)
+        XCTAssertEqual(TerminalTailWindow.text(from: view.getTerminal(), tail: 2), ["line 39", "line 40"])
+        feed(view, "\r\nline 41")
+        XCTAssertEqual(TerminalTailWindow.text(from: view.getTerminal(), tail: 2), ["line 40", "line 41"])
+    }
+
     func testExtractionSurvivesTerminalResize() {
         let view = makeTerminalView(cols: 40, rows: 10)
         feed(view, "before resize")
