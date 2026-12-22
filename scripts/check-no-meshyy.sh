@@ -123,6 +123,8 @@ icase_needles=("scroll trace" "aplus-scroll-trace" "scrolltrace" "scrollgesturet
 # targets, and they are timings any client could use. The App Store build
 # sets no such sink.
 icase_needles+=("vncframetelemetry" "vnctelemetry" "vnc_telemetry")
+# The FPS counter beside it: its view, setting, key and both identifiers.
+icase_needles+=("vncfpscounter")
 # PlusARD is linked into the beta target only until 6f makes it the Mac's
 # default: the module's name (in every one of its symbols and type names) and
 # the Mac monitor switch's type and key (VNCMacBackendChoice,

@@ -105,6 +105,11 @@ builds from `develop` carry it.
   Monitor says so. Session → Standard in Edit Monitor rules that out. Off by
   default; TestFlight (beta) builds only.
 
+- **Monitor: FPS counter (diagnostics).** Settings → Diagnostics → FPS counter
+  shows in a corner of the Monitor how many new pictures a second reach your
+  screen. A computer sends pictures only when something changes there, so a
+  still screen shows 0. Off by default; TestFlight (beta) builds only.
+
 - **Scroll trace (diagnostics):** Settings → Diagnostics → Scroll trace
   records, on this iPhone only, how each recent swipe was routed and what it
   sent, so a scroll that goes dead can be shared (share sheet or your

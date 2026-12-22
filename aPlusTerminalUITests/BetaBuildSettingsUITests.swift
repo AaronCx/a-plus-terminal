@@ -56,6 +56,7 @@ final class BetaBuildSettingsUITests: XCTestCase {
         XCTAssertTrue(texts.contains("settings.vncTelemetry"), "Monitor telemetry toggle identifier not found by the walk")
         XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Monitor telemetry overlay") },
                       "walk never saw the Monitor telemetry overlay row")
+        XCTAssertTrue(texts.contains("settings.vncFPSCounter"), "FPS counter toggle identifier not found by the walk")
         // There is one VNC client and so no switch between two of them.
         XCTAssertFalse(texts.contains("settings.vncBackend"), "the removed Monitor VNC backend picker is back")
         // The Mac monitor's switch is the section's third beta-only row. The

@@ -546,6 +546,15 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
         ])
     }
 
+    /// The FPS counter says what was put on screen, not what arrived.
+    func testFPSText() {
+        var report = makeReport()
+        XCTAssertEqual(report.fpsText, "15 fps")
+        report.snapshot.presentedPerSecond = 60
+        XCTAssertEqual(report.fpsText, "60 fps")
+        XCTAssertEqual(VNCFrameTelemetry.Report().fpsText, "0 fps")
+    }
+
     func testRateFormatting() {
         XCTAssertEqual(VNCFrameTelemetry.Report.formatRate(bytesPerSecond: 0), "0 B/s")
         XCTAssertEqual(VNCFrameTelemetry.Report.formatRate(bytesPerSecond: 999), "999 B/s")

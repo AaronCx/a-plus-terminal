@@ -24,6 +24,8 @@ the sections on RoyalVNC stay as they were measured:
   (`aPlusTerminalAppStore`).
 - When it is on, a small panel on the Monitor screen shows the numbers for
   the last second. They are measured on the phone and nothing leaves it.
+- **FPS counter**, the switch above it, shows only the panel's "presented fps",
+  as one number. With both on, the Monitor shows the panel.
 - Its last line shows the framebuffer size, the monitor's Quality preset and
   the backend that is running: `vnc`, or `screen-sharing` for a Mac monitor
   when Settings → Diagnostics → **Mac monitor backend** is Encrypted (new)
