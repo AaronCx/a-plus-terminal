@@ -912,7 +912,8 @@ final class TerminalSession: Identifiable, Hashable {
     ///
     /// The timeout is the other half of that report: an exec channel that
     /// stalls (a busy transport, a half-dead link) never returns, so the poll
-    /// loop simply stopped. Only `runBounded` really ends at its timeout.
+    /// loop simply stopped. `runBounded` really ends at its timeout, and it
+    /// asks nothing more of a host that has left two commands unanswered.
     @discardableResult
     func refreshListenerSnapshot(timeout: Duration = .seconds(6)) async -> Bool {
         guard state == .connected else { return false }
