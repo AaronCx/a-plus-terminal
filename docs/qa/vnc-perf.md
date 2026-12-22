@@ -283,6 +283,10 @@ The server picks from that list.
 
 - Our own client also lists Cursor, DesktopSize and LastRect. It does not read
   Tight, and so no JPEG, yet: the known gap (section 8).
+- It does not list PointerPos (-232), so a host's report of where its pointer
+  is no longer moves the pointer the app draws. No source the package may use
+  gives its layout (docs/protocol/rfb.md 8.5 in a-plus-vnc). Every build before
+  it listed it. The owner has not decided yet whether that stays.
 - The rest of this list is about the builds before it. Every one of them also
   lists LastRect, ContinuousUpdates, ExtendedDesktopSize, DesktopSize,
   DesktopName, Cursor and PointerPos. None lists Fence.
