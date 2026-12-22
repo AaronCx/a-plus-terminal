@@ -106,6 +106,56 @@ final class VNCFrameMarkerProbeTests: XCTestCase {
         XCTAssertEqual(totals.tornMarkers, 1)
     }
 
+    func testOnlyTheNewestMarkerBetweenDisplayTicksIsCounted() throws {
+        let telemetry = VNCFrameTelemetry()
+        telemetry.readsFrameMarker = true
+        let renderer = VNCFramebufferRenderer(metal: nil)
+        renderer.frameTelemetry = telemetry
+        let feed = try PlainSurfaceFeed(renderer: renderer, width: 800, height: 600)
+        let view = VNCMetalLayerView(frame: .zero)
+
+        func queue(_ index: Int, tornBelow: Int? = nil) {
+            paintFrameMarker(on: feed.surface, index: index, tornBelow: tornBelow)
+            renderer.framebufferDidUpdate(feed.surface, x: 0, y: 0, width: 800, height: 600, source: feed.source)
+            feed.endUpdate()
+        }
+        queue(4)
+        queue(5)
+        XCTAssertEqual(telemetry.totals().serverFrames, 0)
+        guard case .image = renderer.present(in: view.metalLayer) else { return XCTFail("No first picture") }
+        XCTAssertEqual(telemetry.totals().serverFrames, 1)
+
+        // The refresh repeats the visible picture. Frame 4 never reached
+        // the display, so two presentations still show only one server frame.
+        queue(5)
+        guard case .image = renderer.present(in: view.metalLayer) else { return XCTFail("No refresh") }
+        XCTAssertEqual(telemetry.totals().serverFrames, 1)
+        queue(6)
+        guard case .image = renderer.present(in: view.metalLayer) else { return XCTFail("No next picture") }
+        XCTAssertEqual(telemetry.totals().serverFrames, 2)
+        XCTAssertEqual(telemetry.totals().framesPresented, 3)
+
+        // A torn replacement hides frame 7 before the next display tick.
+        queue(7)
+        queue(8, tornBelow: 400)
+        guard case .image = renderer.present(in: view.metalLayer) else { return XCTFail("No torn picture") }
+        XCTAssertEqual(telemetry.totals().tornMarkers, 1)
+        XCTAssertEqual(telemetry.totals().serverFrames, 2)
+        queue(6)
+        guard case .image = renderer.present(in: view.metalLayer) else { return XCTFail("No repeat") }
+        XCTAssertEqual(telemetry.totals().serverFrames, 2, "the last whole picture shown was still frame 6")
+
+        // A new surface too small for a marker also replaces a queued frame.
+        queue(9)
+        try feed.resize(width: 120, height: 30)
+        feed.write(feed.full, pattern: rendererTestPattern(seed: 2))
+        feed.endUpdate()
+        guard case .image = renderer.present(in: view.metalLayer) else { return XCTFail("No resized picture") }
+        XCTAssertEqual(telemetry.totals().framesPresented, 6)
+        XCTAssertEqual(telemetry.totals().tornMarkers, 1)
+        XCTAssertEqual(telemetry.totals().serverFrames, 2)
+    }
+
     func testWithTheProbeOffNothingIsRead() throws {
         let totals = try run(probe: false)
         XCTAssertEqual(totals.framesPresented, 5)
@@ -116,44 +166,22 @@ final class VNCFrameMarkerProbeTests: XCTestCase {
 
 // MARK: - The Monitor's factory names what it built
 
-/// A monitor opened through the manager's own factory connects with the
-/// backend the setting names, and the overlay says which. The address is a
-/// loopback port nobody listens on: each connection fails at once, which is
-/// all this needs.
+/// Exercise the actual default factory. Port zero fails local validation
+/// before any socket is created. Telemetry names the instance it received.
 @MainActor
 final class VNCBackendFactoryTests: XCTestCase {
-    private var saved: Any?
-
-    override func setUp() {
-        super.setUp()
-        saved = UserDefaults.standard.object(forKey: VNCBackendChoice.defaultsKey)
-    }
-
-    override func tearDown() {
-        if let saved {
-            UserDefaults.standard.set(saved, forKey: VNCBackendChoice.defaultsKey)
-        } else {
-            UserDefaults.standard.removeObject(forKey: VNCBackendChoice.defaultsKey)
-        }
-        super.tearDown()
-    }
-
-    private func backendOfANewMonitor() -> String {
+    func testDefaultFactoryUsesTheVNCClientForEveryQuality() {
         let manager = VNCMonitorManager(passwords: PasswordStore(secrets: InMemorySecretStore()))
-        let server = Server(name: "factory", host: "127.0.0.1", port: 1, username: "", kind: .vncMonitor,
-                            vncAuthMethod: VNCAuthMethod.none)
-        let session = manager.open(server: server)
-        defer { manager.close(session) }
-        return session.frameTelemetry.report().backend
-    }
-
-    func testTheFactoryBuildsTheBackendTheSettingNames() {
-        UserDefaults.standard.removeObject(forKey: VNCBackendChoice.defaultsKey)
-        XCTAssertEqual(backendOfANewMonitor(), "royalvnc", "nothing chosen: RoyalVNC")
-        UserDefaults.standard.set("plusrfb", forKey: VNCBackendChoice.defaultsKey)
-        XCTAssertEqual(backendOfANewMonitor(), "plusrfb")
-        UserDefaults.standard.set("royalvnc", forKey: VNCBackendChoice.defaultsKey)
-        XCTAssertEqual(backendOfANewMonitor(), "royalvnc")
+        for quality in [VNCQuality?.none] + VNCQuality.allCases.map(Optional.some) {
+            let server = Server(name: "factory", host: "127.0.0.1", port: 0, username: "",
+                                kind: .vncMonitor, vncAuthMethod: VNCAuthMethod.none, vncQuality: quality)
+            let session = manager.open(server: server)
+            let report = session.frameTelemetry.report()
+            XCTAssertEqual(report.backend, "vnc")
+            XCTAssertEqual(report.quality, quality ?? .balanced)
+            XCTAssertFalse(session.controlEnabled)
+            manager.close(session)
+        }
     }
 }
 #endif

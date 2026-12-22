@@ -1,4 +1,3 @@
-#if MESHYY
 import CoreGraphics
 import IOSurface
 import Metal
@@ -11,11 +10,8 @@ import RemoteCore
 
 /// A frame surface as PlusRFB hands one over: an IOSurface of 32-bit BGRA
 /// pixels, rows top-down, a row stride of exactly `pixelWidth * 4` bytes, and
-/// 255 in every pixel's fourth byte. Unlike RoyalVNC's framebuffer it is no
-/// `VNCCoreImageSurface`: it brings no Core Image picture. The app cannot
-/// make PlusRFB's own framebuffer (its initialiser is internal to the
-/// package), so the renderer is fed this one, through the five calls of
-/// `RemoteFrameSink`.
+/// 255 in every pixel's fourth byte. The renderer only sees the
+/// RemoteFrameSurface contract, as it does in the app.
 final class PlainFrameSurface: RemoteFrameSurface {
     let pixelWidth: Int
     let pixelHeight: Int
@@ -87,11 +83,16 @@ final class PlainSurfaceFeed {
         renderer.framebufferDidChange(surface, source: source)
     }
 
+    func resize(width: Int, height: Int) throws {
+        surface = try PlainFrameSurface(width: width, height: height)
+        renderer.framebufferDidChange(surface, source: source)
+    }
+
     var full: VNCPixelRect {
         VNCPixelRect(x: 0, y: 0, width: surface.pixelWidth, height: surface.pixelHeight)
     }
 
-    func write(_ rect: VNCPixelRect, pattern: @escaping (Int, Int) -> (blue: UInt8, green: UInt8, red: UInt8)) {
+    func write(_ rect: VNCPixelRect, pattern: (Int, Int) -> (blue: UInt8, green: UInt8, red: UInt8)) {
         surface.write(rect, pattern: pattern)
         renderer.framebufferDidUpdate(surface, x: rect.x, y: rect.y, width: rect.width, height: rect.height,
                                       source: source)
@@ -106,6 +107,28 @@ final class PlainSurfaceFeed {
     }
 }
 
+/// No IOSurface. The top pixel is red, the bottom one blue. A test can
+/// change the active connection precisely during a copy without sleeping.
+private final class MemoryFrameSurface: RemoteFrameSurface {
+    let pixelWidth = 1
+    let pixelHeight = 2
+    var ioSurface: IOSurface? { nil }
+    var onRead: (() -> Void)?
+    private let pixels: [UInt8] = [0, 0, 255, 255, 255, 0, 0, 255]
+
+    func withReadAccess<R>(_ body: (UnsafeRawPointer) throws -> R) rethrows -> R {
+        onRead?()
+        return try pixels.withUnsafeBytes { try body($0.baseAddress!) }
+    }
+
+    func send(to renderer: VNCFramebufferRenderer, source: AnyObject) {
+        renderer.attach(source: source)
+        renderer.framebufferDidChange(self, source: source)
+        renderer.framebufferDidUpdate(self, x: 0, y: 0, width: 1, height: 2, source: source)
+        renderer.framebufferUpdateDidEnd(source: source)
+    }
+}
+
 /// Top half red, bottom half blue: tells a flipped picture from a right one.
 private func redOverBlue(height: Int) -> (Int, Int) -> (blue: UInt8, green: UInt8, red: UInt8) {
     { _, y in y < height / 2 ? (0, 0, 255) : (255, 0, 0) }
@@ -113,12 +136,59 @@ private func redOverBlue(height: Int) -> (Int, Int) -> (blue: UInt8, green: UInt
 
 // MARK: - The renderer with a surface that brings no picture
 
-/// What PlusRFB's surfaces need from the renderer, which until now was fed
-/// RoyalVNC's framebuffers only: the GPU and CPU copies, a picture on the
-/// no-Metal path, and Picture in Picture snapshots. A picture for the last
-/// two is built from the IOSurface (beta builds only, until step 5).
+/// The same first-party surface must support both copy paths, image-only
+/// fallback and Picture in Picture, in both targets.
 @MainActor
 final class VNCPlainSurfaceRendererTests: XCTestCase {
+    func testPlainMemoryCanBeShownAndSnapshottedWithoutMetal() throws {
+        let renderer = VNCFramebufferRenderer(metal: nil)
+        let surface = MemoryFrameSurface()
+        surface.send(to: renderer, source: NSObject())
+        let image = try XCTUnwrap(renderer.snapshotNow())
+        XCTAssertEqual(image.width, 1)
+        XCTAssertEqual(image.height, 2)
+        XCTAssertGreaterThan(rgba(of: image, x: 0, y: 0)[0], 200)
+        XCTAssertGreaterThan(rgba(of: image, x: 0, y: 1)[2], 200)
+        XCTAssertEqual(renderer.debugState.gpuWork, 0)
+        guard case .image = renderer.present(in: CAMetalLayer()) else {
+            return XCTFail("a plain-memory picture was not presented")
+        }
+    }
+
+    func testBackgroundWithNoMetalDoesNotSubmitCoreImageWork() throws {
+        let renderer = VNCFramebufferRenderer(metal: nil)
+        renderer.setGPUAllowed(false)
+        let feed = try PlainSurfaceFeed(renderer: renderer, width: 64, height: 48)
+        feed.write(feed.full, pattern: redOverBlue(height: 48))
+        feed.endUpdate()
+        let image = try XCTUnwrap(renderer.snapshotNow())
+        XCTAssertGreaterThan(rgba(of: image, x: 2, y: 2)[0], 200)
+        XCTAssertGreaterThan(rgba(of: image, x: 2, y: 40)[2], 200)
+        XCTAssertEqual(renderer.debugState.gpuWork, 0)
+    }
+
+    func testConnectionReplacedDuringCopyCannotPublishOrWakeTheConsumer() throws {
+        let renderer = VNCFramebufferRenderer(metal: nil)
+        let replacement = NSObject()
+        let old = MemoryFrameSurface()
+        var wakes = 0
+        renderer.setFrameReadyHandler { wakes += 1 }
+        XCTAssertTrue(renderer.consumerWillIdle())
+        old.onRead = { renderer.attach(source: replacement) }
+        old.send(to: renderer, source: NSObject())
+        XCTAssertFalse(renderer.debugState.frameReady)
+        XCTAssertNil(renderer.snapshotNow())
+        XCTAssertEqual(wakes, 0)
+
+        let fresh = MemoryFrameSurface()
+        renderer.framebufferDidChange(fresh, source: replacement)
+        renderer.framebufferDidUpdate(fresh, x: 0, y: 0, width: 1, height: 2, source: replacement)
+        renderer.framebufferUpdateDidEnd(source: replacement)
+        XCTAssertTrue(renderer.debugState.frameReady)
+        XCTAssertNotNil(renderer.snapshotNow())
+        XCTAssertEqual(wakes, 1)
+    }
+
     private func metalOrSkip() throws -> VNCMetalContext {
         guard let metal = VNCMetalContext.shared else {
             throw XCTSkip("no Metal device in this simulator: MTLCreateSystemDefaultDevice() returned nil")
@@ -213,4 +283,3 @@ final class VNCPlainSurfaceRendererTests: XCTestCase {
         XCTAssertGreaterThan(rgba(of: bound, x: 10, y: 2)[0], 200)
     }
 }
-#endif

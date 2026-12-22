@@ -58,13 +58,14 @@ final class AppStoreBuildSettingsUITests: XCTestCase {
         let diagnostics = texts.filter { $0.caseInsensitiveCompare("Diagnostics") == .orderedSame }
         XCTAssertTrue(diagnostics.isEmpty, "the scroll-trace \"Diagnostics\" section is present")
         XCTAssertFalse(texts.contains("settings.scrollTrace"), "the Scroll trace row is present")
-        // Nor the Monitor's VNC backend picker: PlusRFB, our own client, is
-        // beta-only until it replaces RoyalVNC (the beta mirror sees it).
+        // Nor a choice of VNC client, or any client's name: there is one, and
+        // every monitor uses it.
         XCTAssertFalse(texts.contains("settings.vncBackend"), "the Monitor VNC backend picker is present")
         let backendHits = texts.filter {
             $0.localizedCaseInsensitiveContains("VNC backend") || $0.localizedCaseInsensitiveContains("PlusRFB")
+                || $0.localizedCaseInsensitiveContains("RoyalVNC")
         }
-        XCTAssertTrue(backendHits.isEmpty, "the VNC backend switch in the App Store build's Settings: \(backendHits)")
+        XCTAssertTrue(backendHits.isEmpty, "a VNC client in the App Store build's Settings: \(backendHits)")
         // Nor the Mac monitor's switch to PlusARD, our own Apple Screen
         // Sharing client, beta-only until 6f (the beta mirror sees it).
         XCTAssertFalse(texts.contains("settings.vncMacBackend"), "the Mac monitor backend picker is present")

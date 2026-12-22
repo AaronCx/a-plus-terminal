@@ -177,7 +177,7 @@ final class MonitorSessionModeTests: XCTestCase {
         session.retryWithoutEncryption()
         XCTAssertEqual(built.count, count, "not the factory: Settings may name another backend")
         XCTAssertEqual(session.state, .connecting)
-        XCTAssertEqual(session.frameTelemetry.report().backend, "plusard")
+        XCTAssertEqual(session.frameTelemetry.report().backend, "screen-sharing")
         XCTAssertNil(session.server.macSessionMode, "nothing saved")
         XCTAssertFalse(session.failureOffersUnencryptedRetry)
         session.close()

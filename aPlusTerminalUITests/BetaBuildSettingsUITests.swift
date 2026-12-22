@@ -2,7 +2,7 @@ import XCTest
 
 /// Mirror of `AppStoreBuildSettingsUITests` against the BETA app (MESHYY set):
 /// the same form walk must find the meshyy toggle (and the Diagnostics rows:
-/// Scroll trace, the Monitor telemetry overlay toggle and the Monitor VNC
+/// Scroll trace, the Monitor telemetry overlay toggle and the Mac monitor
 /// backend picker) here. This is what
 /// makes the App Store test's "found nothing" mean something — a walk that
 /// cannot see the row would pass there for the wrong reason.
@@ -56,23 +56,24 @@ final class BetaBuildSettingsUITests: XCTestCase {
         XCTAssertTrue(texts.contains("settings.vncTelemetry"), "Monitor telemetry toggle identifier not found by the walk")
         XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Monitor telemetry overlay") },
                       "walk never saw the Monitor telemetry overlay row")
-        // The Monitor's VNC backend picker (RoyalVNC or PlusRFB, our own
-        // client) is the section's third beta-only row. The App Store test
-        // asserts that neither its identifier nor its label is there.
-        XCTAssertTrue(texts.contains("settings.vncBackend"), "Monitor VNC backend picker identifier not found by the walk")
-        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Monitor VNC backend") },
-                      "walk never saw the Monitor VNC backend row")
-        // The Mac monitor's switch to PlusARD sits under it; the App Store
-        // test asserts that neither its identifier nor its label is there.
+        // There is one VNC client and so no switch between two of them.
+        XCTAssertFalse(texts.contains("settings.vncBackend"), "the removed Monitor VNC backend picker is back")
+        // The Mac monitor's switch is the section's third beta-only row. The
+        // App Store test asserts that neither its identifier nor its label is
+        // there.
         XCTAssertTrue(texts.contains("settings.vncMacBackend"), "Mac monitor backend picker identifier not found by the walk")
         XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Mac monitor backend") },
                       "walk never saw the Mac monitor backend row")
-        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("PlusARD is our own Apple Screen Sharing client") },
-                      "the Diagnostics footer does not say what PlusARD is")
-        // Where the choice is made, the footer says what PlusRFB is and when
-        // a change takes effect.
-        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("applies the next time a Monitor connects. PlusRFB is our own VNC client, under test.") },
-                      "the Diagnostics footer does not say what the backend choice does")
+        // Where the choice is made, the footer says when a change takes
+        // effect and what the new one does, and names no client.
+        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("applies the next time a Mac monitor connects") },
+                      "the Diagnostics footer does not say when the backend choice applies")
+        XCTAssertTrue(texts.contains { $0.localizedCaseInsensitiveContains("Encrypted (new) uses Apple's own Screen Sharing sign-in") },
+                      "the Diagnostics footer does not say what the new choice does")
+        for name in ["PlusRFB", "PlusARD", "RoyalVNC"] {
+            let hits = texts.filter { $0.localizedCaseInsensitiveContains(name) }
+            XCTAssertTrue(hits.isEmpty, "\(name) is named to a person: \(hits)")
+        }
         // Same coverage landmarks as the App Store test.
         for landmark in ["Capture console output", "Customize key bar", "Third-Party Notices"] {
             XCTAssertTrue(texts.contains(landmark), "walk never reached \"\(landmark)\"")

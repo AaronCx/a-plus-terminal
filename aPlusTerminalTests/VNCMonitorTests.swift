@@ -1,11 +1,6 @@
 import CoreGraphics
 import XCTest
 import RemoteCore
-// @testable: VNCCursorEncodingTests pins the vendored patch via the
-// internal orderedEncodingTypes(), and VNCFramebufferUpdateHookTests drives
-// the internal receive step with a scripted reader. Xcode builds SPM deps
-// with testability in Debug, which is the only configuration tests run in.
-@testable import RoyalVNCKit
 @testable import aPlusTerminal
 
 /// Scripted `RemoteDesktopBackend` for driving the session state machine
@@ -48,16 +43,12 @@ private final class MockVNCConnection: RemoteDesktopBackend {
         delegate?.backend(self, didChangeState: state)
     }
 
-    /// Asks as the adapter does when RoyalVNC wants a credential of this
-    /// type, so the tests keep scripting the SDK's own authentication types.
+    /// Ask through the public delegate contract, without opening a socket.
     func requestCredential(
-        _ authenticationType: VNCAuthenticationType,
+        _ form: RemoteCredentialRequest.Form,
         completion: @escaping @MainActor (RemoteCredential?) -> Void
     ) {
-        guard let request = RoyalVNCConnectionAdapter.credentialRequest(for: authenticationType) else {
-            return XCTFail("no request for \(authenticationType)")
-        }
-        delegate?.backend(self, didRequest: request, completion: completion)
+        delegate?.backend(self, didRequest: RemoteCredentialRequest(form: form), completion: completion)
     }
 
     func emitFramebufferSize(_ size: CGSize) {
@@ -86,12 +77,6 @@ private final class MockConnectionFactory {
         servers.append(server)
         return connection
     }
-}
-
-/// A RoyalVNC error as the adapter reports it to the session: the tests below
-/// script the same SDK errors as before, through the conversion the app uses.
-private func wireError(_ error: VNCError) -> RemoteBackendError {
-    RoyalVNCConnectionAdapter.backendError(for: error)
 }
 
 private func testImage() -> CGImage {
@@ -135,7 +120,7 @@ final class VNCMonitorSessionTests: XCTestCase {
         XCTAssertEqual(factory.latest.connectCalls, 1)
 
         var supplied: RemoteCredential??
-        factory.latest.requestCredential(.appleRemoteDesktop) { supplied = $0 }
+        factory.latest.requestCredential(.usernameAndPassword) { supplied = $0 }
         XCTAssertEqual(session.state, .authenticating, "a credential request marks the session authenticating")
         XCTAssertEqual(supplied, .usernamePassword(username: "aaron", password: "sekret")) // lastgate-ignore (test fixture)
 
@@ -147,7 +132,7 @@ final class VNCMonitorSessionTests: XCTestCase {
         let session = try makeSession(authMethod: .vncPassword)
         session.connect()
         var supplied: RemoteCredential??
-        factory.latest.requestCredential(.vnc) { supplied = $0 }
+        factory.latest.requestCredential(.password) { supplied = $0 }
         XCTAssertEqual(supplied, .password("sekret")) // lastgate-ignore (test fixture)
     }
 
@@ -155,18 +140,46 @@ final class VNCMonitorSessionTests: XCTestCase {
         let session = try makeSession(password: nil)
         session.connect()
         var supplied: RemoteCredential? = .password("sentinel")
-        factory.latest.requestCredential(.appleRemoteDesktop) { supplied = $0 }
+        factory.latest.requestCredential(.usernameAndPassword) { supplied = $0 }
         XCTAssertNil(supplied, "no stored password → nil credential, auth failure surfaces normally")
     }
 
     func testAuthFailureProducesReadableError() throws {
         let session = try makeSession()
         session.connect()
-        factory.latest.emit(.disconnected(wireError(.authentication(.ardAuthenticationFailed))))
+        factory.latest.emit(.disconnected(RemoteBackendError(.authentication, message: "Request refused.")))
         guard case .failed(let message) = session.state else {
             return XCTFail("expected .failed, got \(session.state)")
         }
         XCTAssertTrue(message.contains("Authentication failed"), "auth failures name the problem: \(message)")
+    }
+
+    func testAuthenticationFailureAfterConnectDoesNotTriggerAQuietRetry() throws {
+        let session = try makeSession()
+        session.connect()
+        factory.latest.emit(.connected)
+        factory.latest.emit(.disconnected(.init(.authentication, message: "Request refused.")))
+        XCTAssertEqual(factory.created.count, 1)
+        XCTAssertEqual(session.state, .failed("Authentication failed — check the username and password. Request refused."))
+    }
+
+    func testReplacedBackendCannotRequestCredentialsOrChangeTheNewSession() throws {
+        let session = try makeSession()
+        session.connect()
+        let old = factory.latest
+        old.emit(.connected)
+        old.emit(.disconnected(.init(.connection, message: "Transport closed.")))
+        XCTAssertEqual(factory.created.count, 2)
+        var completions = 0
+        session.backend(old, didRequest: .init(form: .usernameAndPassword)) { credential in
+            XCTAssertNil(credential)
+            completions += 1
+        }
+        XCTAssertEqual(completions, 1)
+        session.backend(old, didChangeState: .connected)
+        session.backend(old, didChangeFramebufferSize: CGSize(width: 1, height: 1))
+        XCTAssertEqual(session.state, .reconnecting)
+        XCTAssertEqual(session.framebufferSize, .zero)
     }
 
     func testTransportDropRetriesOnceThenFails() throws {
@@ -175,12 +188,12 @@ final class VNCMonitorSessionTests: XCTestCase {
         factory.latest.emit(.connected)
         XCTAssertEqual(session.state, .connected)
 
-        factory.latest.emit(.disconnected(wireError(.connection(.failed(nil)))))
+        factory.latest.emit(.disconnected(RemoteBackendError(.connection, message: "Transport closed.")))
         XCTAssertEqual(session.state, .reconnecting, "an established monitor retries a transport drop once")
         XCTAssertEqual(factory.created.count, 2, "the retry opens a fresh connection")
         XCTAssertEqual(factory.latest.connectCalls, 1)
 
-        factory.latest.emit(.disconnected(wireError(.connection(.failed(nil)))))
+        factory.latest.emit(.disconnected(RemoteBackendError(.connection, message: "Transport closed.")))
         guard case .failed = session.state else {
             return XCTFail("second failure surfaces, got \(session.state)")
         }
@@ -203,12 +216,18 @@ final class VNCMonitorSessionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(session.connectedAt), first)
     }
 
-    func testHostClosingTheConnectionSurfacesAsFailure() throws {
+    /// An orderly close by the host is retried once too (all of its cases
+    /// are in `VNCOrderlyCloseTests`); a second one surfaces.
+    func testHostClosingTheConnectionSurfacesAsFailureAfterOneRetry() throws {
         let session = try makeSession()
         session.connect()
         factory.latest.emit(.connected)
         factory.latest.emit(.disconnected(nil))
+        XCTAssertEqual(session.state, .reconnecting)
+        factory.latest.emit(.connected)
+        factory.latest.emit(.disconnected(nil))
         XCTAssertEqual(session.state, .failed("The host closed the connection."))
+        XCTAssertEqual(factory.created.count, 2)
     }
 
     func testSuspendThenRetryReconnects() throws {
@@ -220,12 +239,37 @@ final class VNCMonitorSessionTests: XCTestCase {
         session.suspend()
         XCTAssertEqual(session.state, .suspended)
         XCTAssertEqual(first.disconnectCalls, 1)
+        XCTAssertNil(first.delegate)
+        session.backend(first, didChangeState: .connected)
+        XCTAssertEqual(session.state, .suspended, "a pending event cannot resume viewing")
         first.emit(.disconnected(nil))
         XCTAssertEqual(session.state, .suspended, "the wire's late disconnect event keeps the suspended state")
 
         session.retry()
         XCTAssertEqual(session.state, .connecting)
         XCTAssertEqual(factory.created.count, 2)
+        session.backend(first, didChangeState: .disconnected(nil))
+        XCTAssertEqual(session.state, .connecting)
+        XCTAssertEqual(first.disconnectCalls, 1, "resuming must not close the old client twice")
+    }
+
+    func testReconnectBeforeCloseCallbackStillRetriesTheNextTransportDropOnce() throws {
+        let session = try makeSession()
+        session.connect()
+        factory.latest.emit(.connected)
+        let suspended = factory.latest
+        session.suspend()
+        session.retry()
+        factory.latest.emit(.connected)
+        session.backend(suspended, didChangeState: .disconnected(nil))
+        XCTAssertEqual(session.state, .connected)
+        let drop = RemoteBackendError(.connection, message: "Dropped.")
+        factory.latest.emit(.disconnected(drop))
+        XCTAssertEqual(session.state, .reconnecting)
+        XCTAssertEqual(factory.created.count, 3)
+        factory.latest.emit(.disconnected(drop))
+        XCTAssertEqual(session.state, .failed("Dropped."))
+        XCTAssertEqual(factory.created.count, 3)
     }
 
     /// A handshake in flight when the app goes to the background (the quiet
@@ -235,7 +279,7 @@ final class VNCMonitorSessionTests: XCTestCase {
         let session = try makeSession()
         session.connect()
         factory.latest.emit(.connected)
-        factory.latest.emit(.disconnected(wireError(.connection(.failed(nil)))))
+        factory.latest.emit(.disconnected(RemoteBackendError(.connection, message: "Transport closed.")))
         XCTAssertEqual(session.state, .reconnecting)
         let inFlight = factory.latest
 
@@ -274,10 +318,10 @@ final class VNCMonitorSessionTests: XCTestCase {
         factory.latest.emitFramebufferSize(CGSize(width: 4, height: 4))
         XCTAssertEqual(session.framebufferSize, CGSize(width: 4, height: 4))
 
-        // The connection feeds the renderer (as the adapter does).
-        let feed = VNCRendererFeed(renderer: renderer, width: 4, height: 4)
+        // Feed the renderer through the same surface contract as the client.
+        let feed = try PlainSurfaceFeed(renderer: renderer, width: 4, height: 4)
         feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-        feed.endMessage()
+        feed.endUpdate()
         try await Task.sleep(nanoseconds: 5_000_000)
         XCTAssertNil(session.lastFrame, "no PiP: no snapshot is rendered at all")
 
@@ -289,7 +333,7 @@ final class VNCMonitorSessionTests: XCTestCase {
 
         clock.now += 0.1
         feed.write(feed.full, pattern: rendererTestPattern(seed: 2))
-        feed.endMessage()
+        feed.endUpdate()
         try await Task.sleep(nanoseconds: 5_000_000)
         XCTAssertTrue(session.lastFrame === bound, "inside 0.2 s of the last snapshot: not yet")
         XCTAssertEqual(trailingPasses.count, 1, "but owed, by a trailing pass")
@@ -302,156 +346,31 @@ final class VNCMonitorSessionTests: XCTestCase {
 
         clock.now += 0.25
         feed.write(feed.full, pattern: rendererTestPattern(seed: 3))
-        feed.endMessage()
+        feed.endUpdate()
         try await Task.sleep(nanoseconds: 5_000_000)
         XCTAssertEqual(invalidations, 2, "past the window an update refreshes it directly")
 
         session.pipInvalidate = nil
         clock.now += 1
         feed.write(feed.full, pattern: rendererTestPattern(seed: 4))
-        feed.endMessage()
+        feed.endUpdate()
         try await Task.sleep(nanoseconds: 5_000_000)
         XCTAssertEqual(invalidations, 2, "unbound: no more snapshots")
     }
 }
 
-/// Pins the vendored cursor strategy (supersedes the build-33 approach —
-/// macOS composites no cursor regardless, probe-verified 2026-07-24): the
-/// client renders the cursor itself, so Cursor (shape) AND PointerPos
-/// (position, where servers support it) must both be advertised.
-final class VNCCursorEncodingTests: XCTestCase {
-    func testCursorAndPointerPosAreAdvertisedForClientSideRendering() throws {
-        let settings = VNCConnection.Settings(
-            isDebugLoggingEnabled: false, hostname: "example.invalid", port: 5900,
-            isShared: true, isScalingEnabled: false, useDisplayLink: false,
-            inputMode: .none, isClipboardRedirectionEnabled: false,
-            colorDepth: .depth24Bit, frameEncodings: .default
-        )
-        let connection = VNCConnection(settings: settings)
-        let advertised = try connection.orderedEncodingTypes()
-        XCTAssertTrue(advertised.contains(VNCPseudoEncodingType.cursor.rawValue),
-                      "Cursor (shape) must be advertised for the client-side cursor")
-        XCTAssertTrue(advertised.contains(VNCPseudoEncodingType.pointerPos.rawValue),
-                      "PointerPos (vendored patch) must be advertised for server-reported position")
-        XCTAssertTrue(advertised.contains(VNCFrameEncodingType.zrle.rawValue),
-                      "frame encodings still advertised")
-    }
-}
-
-/// Pins the vendored per-connection JPEG quality and compression level (see
-/// the header of Vendor/royalvnc/Package.swift) through the SetEncodings list
-/// the SDK sends at the handshake: JPEGQualityLevel is -32 + level and
-/// CompressionLevel is -256 + level.
-final class VNCQualityEncodingTests: XCTestCase {
-    private func settings(colorDepth: VNCConnection.Settings.ColorDepth = .depth24Bit,
-                          frameEncodings: [VNCFrameEncodingType] = .default,
-                          jpeg: UInt8? = nil, compression: UInt8? = nil) -> VNCConnection.Settings {
-        if let jpeg, let compression {
-            return VNCConnection.Settings(
-                isDebugLoggingEnabled: false, hostname: "example.invalid", port: 5900,
-                isShared: true, isScalingEnabled: false, useDisplayLink: false,
-                inputMode: .none, isClipboardRedirectionEnabled: false,
-                colorDepth: colorDepth, frameEncodings: frameEncodings,
-                jpegQualityLevel: jpeg, compressionLevel: compression
-            )
-        }
-        // The pre-patch call, as every existing call site makes it.
-        return VNCConnection.Settings(
-            isDebugLoggingEnabled: false, hostname: "example.invalid", port: 5900,
-            isShared: true, isScalingEnabled: false, useDisplayLink: false,
-            inputMode: .none, isClipboardRedirectionEnabled: false,
-            colorDepth: colorDepth, frameEncodings: frameEncodings
-        )
-    }
-
-    /// The list as the handshake builds it: the pixel format is set first, and
-    /// it decides whether Tight (and so the JPEG level) survives.
-    private func handshakeEncodings(_ settings: VNCConnection.Settings) throws -> [Int64] {
-        let connection = VNCConnection(settings: settings)
-        connection.state.pixelFormat = VNCProtocol.PixelFormat(depth: settings.colorDepth.rawValue)
-        return try connection.orderedEncodingTypes().map(\.rawValue)
-    }
-
-    private func jpegLevels(in list: [Int64]) -> [Int64] { list.filter { (-32 ... -23).contains($0) } }
-    private func compressionLevels(in list: [Int64]) -> [Int64] { list.filter { (-256 ... -247).contains($0) } }
-
-    func testDefaultsSendTheLevelsUpstreamHardCoded() throws {
-        let old = settings()
-        XCTAssertEqual(old.jpegQualityLevel, 6)
-        XCTAssertEqual(old.compressionLevel, 5)
-        let list = try handshakeEncodings(old)
-        XCTAssertEqual(jpegLevels(in: list), [-26], "JPEG 6, upstream's jpegQualityLevel6")
-        XCTAssertEqual(compressionLevels(in: list), [-251], "RFB compression 5, upstream's compressionLevel6")
-    }
-
-    func testTheListCarriesTheConfiguredLevels() throws {
-        for (jpeg, compression) in [(8, 2), (6, 6), (4, 9), (0, 0), (9, 9)] as [(UInt8, UInt8)] {
-            let list = try handshakeEncodings(settings(jpeg: jpeg, compression: compression))
-            XCTAssertEqual(jpegLevels(in: list), [-32 + Int64(jpeg)], "JPEG \(jpeg): \(list)")
-            XCTAssertEqual(compressionLevels(in: list), [-256 + Int64(compression)], "compression \(compression): \(list)")
-        }
-    }
-
-    func testLevelsAboveNineAreClamped() throws {
-        let clamped = settings(jpeg: 12, compression: 200)
-        XCTAssertEqual(clamped.jpegQualityLevel, 9)
-        XCTAssertEqual(clamped.compressionLevel, 9)
-        let list = try handshakeEncodings(clamped)
-        XCTAssertEqual(jpegLevels(in: list), [-23])
-        XCTAssertEqual(compressionLevels(in: list), [-247])
-    }
-
-    /// The SDK drops Tight at 16-bit, and the JPEG level with it: the reason
-    /// Fast is 24-bit (VNCQualityPreset).
-    func testNoJPEGLevelWithoutTight() throws {
-        let list = try handshakeEncodings(settings(colorDepth: .depth16Bit, jpeg: 4, compression: 9))
-        XCTAssertFalse(list.contains(VNCFrameEncodingType.tight.rawValue.rawValue))
-        XCTAssertEqual(jpegLevels(in: list), [])
-        XCTAssertEqual(compressionLevels(in: list), [-247])
-    }
-
-    /// What each Quality preset puts on the wire, through the settings the
-    /// adapter builds: Tight with that preset's JPEG and compression levels,
-    /// and never CoRRE.
-    func testEveryPresetSendsTightWithItsLevelsAndNoCoRRE() throws {
-        for quality in VNCQuality.allCases {
-            let server = Server(name: "m", host: "h", port: 5900, username: "", kind: .vncMonitor, vncQuality: quality)
-            let preset = quality.preset
-            let list = try handshakeEncodings(RoyalVNCConnectionAdapter.connectionSettings(for: server))
-            XCTAssertTrue(list.contains(VNCFrameEncodingType.tight.rawValue.rawValue), "\(quality): \(list)")
-            XCTAssertFalse(list.contains(VNCFrameEncodingType.coRRE.rawValue.rawValue), "\(quality): \(list)")
-            XCTAssertEqual(jpegLevels(in: list), [-32 + Int64(preset.jpegQualityLevel)], "\(quality): \(list)")
-            XCTAssertEqual(compressionLevels(in: list), [-256 + Int64(preset.compressionLevel)], "\(quality): \(list)")
-        }
-    }
-}
-
-/// The three Quality presets, as passed to the SDK.
-final class VNCQualityPresetTests: XCTestCase {
-    func testPresetValues() {
-        let encodings: [VNCFrameEncodingType] = [.tight, .zlib, .zrle, .hextile, .rre]
-        XCTAssertEqual(VNCQuality.sharp.preset, VNCQualityPreset(
-            colorDepth: .depth24Bit, jpegQualityLevel: 8, compressionLevel: 2, frameEncodings: encodings))
-        XCTAssertEqual(VNCQuality.balanced.preset, VNCQualityPreset(
-            colorDepth: .depth24Bit, jpegQualityLevel: 6, compressionLevel: 6, frameEncodings: encodings))
-        // 24-bit, not 16-bit: measured, see VNCQualityPreset.
-        XCTAssertEqual(VNCQuality.fast.preset, VNCQualityPreset(
-            colorDepth: .depth24Bit, jpegQualityLevel: 4, compressionLevel: 9, frameEncodings: encodings))
-    }
-
-    func testAdapterBuildsSettingsFromTheMonitorsQuality() {
+/// The wire formats and encoding requests for each preset are exercised
+/// in PlusRFB. Here the saved Monitor must supply the exact endpoint and
+/// quality to that client, including the default for old entries.
+final class VNCQualityTests: XCTestCase {
+    func testFactoryConfigurationForEverySavedQuality() {
         for quality in [VNCQuality?.none] + VNCQuality.allCases.map(Optional.some) {
-            let server = Server(name: "m", host: "studio.local", port: 5901, username: "",
+            let server = Server(name: "fixture", host: "127.0.0.1", port: 5901, username: "",
                                 kind: .vncMonitor, vncQuality: quality)
-            let expected = (quality ?? .balanced).preset
-            let settings = RoyalVNCConnectionAdapter.connectionSettings(for: server)
-            let label = String(describing: quality)
-            XCTAssertEqual(settings.colorDepth, expected.colorDepth, label)
-            XCTAssertEqual(settings.jpegQualityLevel, expected.jpegQualityLevel, label)
-            XCTAssertEqual(settings.compressionLevel, expected.compressionLevel, label)
-            XCTAssertEqual(settings.frameEncodings, expected.frameEncodings, label)
-            XCTAssertEqual(settings.hostname, "studio.local")
-            XCTAssertEqual(settings.port, 5901)
+            let configuration = VNCBackendFactory.configuration(for: server)
+            XCTAssertEqual(configuration.host, server.host)
+            XCTAssertEqual(configuration.port, server.port)
+            XCTAssertEqual(configuration.quality.rawValue, (quality ?? .balanced).rawValue)
         }
     }
 
@@ -469,274 +388,6 @@ final class VNCQualityPresetTests: XCTestCase {
             monitor.effectiveVNCQuality = quality
             XCTAssertEqual(monitor.vncQuality, quality)
             XCTAssertEqual(monitor.effectiveVNCQuality, quality)
-        }
-    }
-}
-
-/// A scripted socket: hands out the queued bytes the way a TCP stream would
-/// (at most what was asked for, an error once it runs dry). It can make one
-/// read wait first, as a socket does when the bytes have not arrived yet.
-/// Shared with VNCFrameTelemetryWiringTests.
-final class ScriptedVNCReader: NetworkConnectionReading {
-    private var pending: Data
-    private(set) var readCalls = 0
-    private let stall: (read: Int, seconds: TimeInterval)?
-
-    /// `stall`: which read (counted from 1) waits, and for how long.
-    init(_ bytes: [UInt8], stall: (read: Int, seconds: TimeInterval)? = nil) {
-        pending = Data(bytes)
-        self.stall = stall
-    }
-
-    var remaining: Int { pending.count }
-
-    func read(minimumLength: Int, maximumLength: Int) async throws -> Data {
-        readCalls += 1
-        if let stall, stall.read == readCalls {
-            try await Task.sleep(nanoseconds: UInt64(stall.seconds * 1_000_000_000))
-        }
-        guard pending.count >= minimumLength else { throw VNCError.connection(.closed) }
-        let chunk = Data(pending.prefix(maximumLength))
-        pending.removeFirst(chunk.count)
-        return chunk
-    }
-}
-
-/// Counts the SDK's per-rectangle framebuffer callbacks, and can take its
-/// time over each one, as a delegate that renders in the callback does.
-private final class RectangleCallbackCounter: NSObject, VNCConnectionDelegate {
-    private(set) var updatedRectangles = 0
-    var secondsPerRectangle: TimeInterval = 0
-
-    func connection(_ connection: VNCConnection, stateDidChange connectionState: VNCConnection.ConnectionState) {}
-    func connection(_ connection: VNCConnection, credentialFor authenticationType: VNCAuthenticationType,
-                    completion: @escaping (VNCCredential?) -> Void) {
-        completion(nil)
-    }
-    func connection(_ connection: VNCConnection, didCreateFramebuffer framebuffer: VNCFramebuffer) {}
-    func connection(_ connection: VNCConnection, didResizeFramebuffer framebuffer: VNCFramebuffer) {}
-    func connection(_ connection: VNCConnection, didUpdateFramebuffer framebuffer: VNCFramebuffer,
-                    x: UInt16, y: UInt16, width: UInt16, height: UInt16) {
-        updatedRectangles += 1
-        if secondsPerRectangle > 0 { Thread.sleep(forTimeInterval: secondsPerRectangle) }
-    }
-    func connection(_ connection: VNCConnection, didUpdateCursor cursor: VNCCursor) {}
-    func connection(_ connection: VNCConnection, didMovePointerToX x: UInt16, y: UInt16) {}
-}
-
-/// What it takes to drive the SDK's receive step for one FramebufferUpdate
-/// message without a socket: an SDK connection that never connects, a 4x4
-/// framebuffer for it, and the message's bytes. Shared with
-/// VNCFrameTelemetryWiringTests.
-enum VNCFramebufferUpdateFixture {
-    static func makeConnection() -> VNCConnection {
-        VNCConnection(settings: VNCConnection.Settings(
-            isDebugLoggingEnabled: false, hostname: "example.invalid", port: 5900,
-            isShared: true, isScalingEnabled: false, useDisplayLink: false,
-            inputMode: .none, isClipboardRedirectionEnabled: false,
-            colorDepth: .depth24Bit, frameEncodings: .default
-        ))
-    }
-
-    private static func rectangleHeader(x: UInt16, y: UInt16, width: UInt16, height: UInt16, encoding: Int32) -> [UInt8] {
-        func bigEndian(_ value: UInt16) -> [UInt8] { [UInt8(value >> 8), UInt8(value & 0xff)] }
-        let type = UInt32(bitPattern: encoding)
-        return bigEndian(x) + bigEndian(y) + bigEndian(width) + bigEndian(height)
-            + [UInt8(type >> 24), UInt8((type >> 16) & 0xff), UInt8((type >> 8) & 0xff), UInt8(type & 0xff)]
-    }
-
-    /// The body of one FramebufferUpdate message (everything after the
-    /// message-type byte, which the receive loop reads before dispatching):
-    /// a 2x2 Raw rectangle, a 2x2 CopyRect of it, and a PointerPos
-    /// pseudo-rectangle. 59 bytes; 47 without the PointerPos, which leaves a
-    /// message whose only delegate callbacks are the two per-rectangle ones.
-    static func messageBody(pointerPos: Bool = true) -> [UInt8] {
-        var body: [UInt8] = [0]                    // padding
-        body += [0, pointerPos ? 3 : 2]            // number of rectangles
-        body += rectangleHeader(x: 0, y: 0, width: 2, height: 2, encoding: 0)
-        body += [UInt8](repeating: 0x7f, count: 2 * 2 * 4)   // 32 bpp pixels
-        body += rectangleHeader(x: 2, y: 0, width: 2, height: 2, encoding: 1)
-        body += [0, 0, 0, 0]                       // CopyRect source x, y
-        if pointerPos {
-            body += rectangleHeader(x: 1, y: 1, width: 0, height: 0, encoding: -232)
-        }
-        return body
-    }
-
-    /// A message with no rectangle: the SDK makes no delegate callback for it
-    /// and still calls the per-message handler.
-    static let emptyMessageBody: [UInt8] = [0, 0, 0]
-
-    /// Notifies the connection's delegate, if it has one, of a resize.
-    static func makeFramebuffer(for connection: VNCConnection) throws -> VNCFramebuffer {
-        connection.recreateFramebuffer(size: VNCSize(width: 4, height: 4), screens: [], pixelFormat: .init(depth: 24))
-        return try XCTUnwrap(connection.framebuffer)
-    }
-}
-
-/// Pins the vendored per-message framebuffer update hook (see the header of
-/// Vendor/royalvnc/Package.swift): off by default, and when set, called once
-/// per FramebufferUpdate message, after the message is decoded and after the
-/// per-rectangle delegate burst, with the message's total time and, when
-/// measuring is on, its byte count and socket wait. The receive step is
-/// driven with a scripted reader; that the next FramebufferUpdateRequest goes
-/// out only afterwards needs a live server and is not covered here.
-final class VNCFramebufferUpdateHookTests: XCTestCase {
-    private func makeConnection() -> VNCConnection { VNCFramebufferUpdateFixture.makeConnection() }
-    private func messageBody() -> [UInt8] { VNCFramebufferUpdateFixture.messageBody() }
-    private func makeFramebuffer(for connection: VNCConnection) throws -> VNCFramebuffer {
-        try VNCFramebufferUpdateFixture.makeFramebuffer(for: connection)
-    }
-
-    func testHookIsOffByDefault() {
-        let connection = makeConnection()
-        XCTAssertNil(connection.framebufferUpdateHandler)
-        XCTAssertFalse(connection.measuresFramebufferUpdateReads)
-    }
-
-    func testHandlerFiresOncePerMessageAfterTheRectangleCallbacks() async throws {
-        let connection = makeConnection()
-        let delegate = RectangleCallbackCounter()
-        connection.delegate = delegate
-        let framebuffer = try makeFramebuffer(for: connection)
-
-        var infos: [VNCConnection.FramebufferUpdateInfo] = []
-        var rectangleCallbacksSeenByHandler: [Int] = []
-        connection.measuresFramebufferUpdateReads = true
-        connection.framebufferUpdateHandler = { info in
-            infos.append(info)
-            rectangleCallbacksSeenByHandler.append(delegate.updatedRectangles)
-        }
-
-        let body = messageBody()
-        XCTAssertEqual(body.count, 59)
-        let reader = ScriptedVNCReader(body + body)
-
-        try await connection.receiveFramebufferUpdate(from: reader, framebuffer: framebuffer)
-        XCTAssertEqual(infos.count, 1, "once per message, not once per rectangle")
-        XCTAssertEqual(infos[0].rectangleEncodings, [0, 1], "frame rectangles in wire order; the pseudo-rectangle is not listed")
-        XCTAssertEqual(infos[0].byteCount, 60, "the 59-byte body plus the message-type byte")
-        XCTAssertGreaterThan(infos[0].duration, 0)
-        XCTAssertLessThanOrEqual(infos[0].readWaitDuration, infos[0].duration, "the read wait is part of the total")
-        XCTAssertEqual(rectangleCallbacksSeenByHandler, [2], "both per-rectangle delegate callbacks ran before the handler")
-        XCTAssertEqual(reader.remaining, 59, "exactly one message consumed")
-
-        try await connection.receiveFramebufferUpdate(from: reader, framebuffer: framebuffer)
-        XCTAssertEqual(infos.count, 2)
-        XCTAssertEqual(infos[1].byteCount, 60, "the count is per message, not cumulative")
-        XCTAssertEqual(rectangleCallbacksSeenByHandler, [2, 4])
-        XCTAssertEqual(reader.remaining, 0)
-    }
-
-    /// The stall is long so that scheduling noise cannot decide the result:
-    /// the assertions leave a wide margin on both sides of it.
-    private let stall: TimeInterval = 0.2
-
-    /// A socket that makes the decoder wait is read wait. It is in the total,
-    /// and it is the only part of the total that `readWaitDuration` holds.
-    func testASocketStallIsReportedAsReadWait() async throws {
-        let connection = makeConnection()
-        let framebuffer = try makeFramebuffer(for: connection)
-        var infos: [VNCConnection.FramebufferUpdateInfo] = []
-        connection.measuresFramebufferUpdateReads = true
-        connection.framebufferUpdateHandler = { infos.append($0) }
-
-        let stalled = ScriptedVNCReader(messageBody(), stall: (read: 3, seconds: stall))
-        try await connection.receiveFramebufferUpdate(from: stalled, framebuffer: framebuffer)
-        XCTAssertEqual(infos.count, 1)
-        XCTAssertEqual(infos[0].byteCount, 60)
-        XCTAssertGreaterThanOrEqual(infos[0].readWaitDuration, stall * 0.9, "the stall is time spent waiting on the socket")
-        XCTAssertGreaterThanOrEqual(infos[0].duration, infos[0].readWaitDuration, "and the total includes it")
-        XCTAssertLessThan(infos[0].duration - infos[0].readWaitDuration, stall / 2,
-                          "what is left of the total (decoding, callbacks) holds none of the stall")
-
-        // The wait is per message: the next one, on a socket that does not
-        // stall, reports only its own.
-        try await connection.receiveFramebufferUpdate(from: ScriptedVNCReader(messageBody()), framebuffer: framebuffer)
-        XCTAssertEqual(infos.count, 2)
-        XCTAssertLessThan(infos[1].readWaitDuration, stall / 2)
-    }
-
-    /// A delegate that is slow in the per-rectangle callback (the app renders
-    /// there) makes the message take longer, and that time is not read wait.
-    /// The SDK does not report it separately: the delegate's owner has to
-    /// time its own callbacks to take it out of the total.
-    func testDurationIncludesTheDelegateCallbacksAndReadWaitDoesNot() async throws {
-        let connection = makeConnection()
-        let delegate = RectangleCallbackCounter()
-        delegate.secondsPerRectangle = stall / 2
-        connection.delegate = delegate
-        let framebuffer = try makeFramebuffer(for: connection)
-        var infos: [VNCConnection.FramebufferUpdateInfo] = []
-        connection.measuresFramebufferUpdateReads = true
-        connection.framebufferUpdateHandler = { infos.append($0) }
-
-        try await connection.receiveFramebufferUpdate(from: ScriptedVNCReader(messageBody()), framebuffer: framebuffer)
-        XCTAssertEqual(infos.count, 1)
-        XCTAssertEqual(delegate.updatedRectangles, 2)
-        XCTAssertGreaterThanOrEqual(infos[0].duration, stall * 0.9, "two callbacks of half the stall each are in the total")
-        XCTAssertLessThan(infos[0].readWaitDuration, stall / 2, "the callbacks are not socket wait")
-    }
-
-    /// With measuring off nothing wraps the reader: no byte count and no read
-    /// wait, even when the socket stalls. The total is still reported.
-    func testReadsAreNotMeasuredUnlessMeasuringIsOn() async throws {
-        let connection = makeConnection()
-        let framebuffer = try makeFramebuffer(for: connection)
-        var infos: [VNCConnection.FramebufferUpdateInfo] = []
-        connection.framebufferUpdateHandler = { infos.append($0) }
-
-        let stalled = ScriptedVNCReader(messageBody(), stall: (read: 3, seconds: stall))
-        try await connection.receiveFramebufferUpdate(from: stalled, framebuffer: framebuffer)
-        XCTAssertEqual(infos.count, 1)
-        XCTAssertEqual(infos[0].rectangleEncodings, [0, 1])
-        XCTAssertEqual(infos[0].byteCount, 0)
-        XCTAssertEqual(infos[0].readWaitDuration, 0)
-        XCTAssertGreaterThanOrEqual(infos[0].duration, stall * 0.9)
-    }
-
-    /// Without a handler the message is decoded exactly as before (same
-    /// reads, same delegate callbacks), measuring flag or not.
-    func testNoHandlerLeavesTheReceivePathAlone() async throws {
-        func receive(configure: (VNCConnection) -> Void) async throws -> (reads: Int, callbacks: Int, remaining: Int) {
-            let connection = makeConnection()
-            let delegate = RectangleCallbackCounter()
-            connection.delegate = delegate
-            let framebuffer = try makeFramebuffer(for: connection)
-            configure(connection)
-            let reader = ScriptedVNCReader(messageBody())
-            try await connection.receiveFramebufferUpdate(from: reader, framebuffer: framebuffer)
-            return (reader.readCalls, delegate.updatedRectangles, reader.remaining)
-        }
-
-        let plain = try await receive { _ in }
-        XCTAssertEqual(plain.callbacks, 2)
-        XCTAssertEqual(plain.remaining, 0)
-
-        let flagOnly = try await receive { $0.measuresFramebufferUpdateReads = true }
-        XCTAssertEqual(flagOnly.reads, plain.reads)
-        XCTAssertEqual(flagOnly.callbacks, 2)
-
-        let measured = try await receive {
-            $0.measuresFramebufferUpdateReads = true
-            $0.framebufferUpdateHandler = { _ in }
-        }
-        XCTAssertEqual(measured.reads, plain.reads, "the measuring reader forwards each read one for one")
-        XCTAssertEqual(measured.callbacks, 2)
-        XCTAssertEqual(measured.remaining, 0)
-    }
-
-    func testNoHandlerCallForAMessageThatFailsToDecode() async throws {
-        let connection = makeConnection()
-        let framebuffer = try makeFramebuffer(for: connection)
-        var calls = 0
-        connection.framebufferUpdateHandler = { _ in calls += 1 }
-        let truncated = Array(messageBody().prefix(20))
-        do {
-            try await connection.receiveFramebufferUpdate(from: ScriptedVNCReader(truncated), framebuffer: framebuffer)
-            XCTFail("a truncated message must throw")
-        } catch {
-            XCTAssertEqual(calls, 0)
         }
     }
 }
@@ -910,8 +561,7 @@ final class VNCControlModeTests: XCTestCase {
     }
 
     /// Each wheel step goes to the backend as one scroll, at the clamped
-    /// point. Releasing the wheel is the backend's business: RoyalVNC needs a
-    /// move for it, which the adapter sends (VNCScrollRoutingTests).
+    /// point. PlusRFB encodes the wheel press and release together.
     func testScrollSendsOneWheelStepAtTheClampedPoint() {
         let session = makeConnectedSession()
         session.setControlEnabled(true)
@@ -960,7 +610,7 @@ final class VNCControlModeTests: XCTestCase {
         session.sendPointer(.leftDown, at: CGPoint(x: 100, y: 200))
         // A transport blip: the quiet reconnect is a new connection, with no
         // button down on the host.
-        factory.latest.emit(.disconnected(wireError(.connection(.failed(nil)))))
+        factory.latest.emit(.disconnected(RemoteBackendError(.connection, message: "Transport closed.")))
         XCTAssertEqual(factory.created.count, 2)
         factory.latest.emit(.connected)
         factory.latest.emitFramebufferSize(CGSize(width: 1920, height: 1080))
@@ -1001,82 +651,6 @@ final class VNCControlModeTests: XCTestCase {
         XCTAssertEqual(factory.latest.pointerEvents.suffix(2).map(\.input), [.pointer([.left]), .pointer([])])
         XCTAssertEqual(factory.latest.pointerEvents.last?.x, 960)
         XCTAssertEqual(factory.latest.pointerEvents.last?.y, 540)
-    }
-}
-
-/// The scroll case down to the bytes RoyalVNC queues, on an adapter that never
-/// connects: research 0.8 says `mouseWheel` sends the wheel pressed and never
-/// the release. The adapter sends one step per SDK call and follows each with
-/// a move to the same point, which is the release and carries any button
-/// still held. The last two tests are for what the backend interface allows
-/// and nothing in the app sends yet.
-@MainActor
-final class VNCScrollRoutingTests: XCTestCase {
-    private func makeAdapter() -> RoyalVNCConnectionAdapter {
-        RoyalVNCConnectionAdapter(server: Server(name: "studio", host: "example.invalid", username: "",
-                                                 kind: .vncMonitor, vncAuthMethod: VNCAuthMethod.none))
-    }
-
-    /// The button masks of the PointerEvents queued so far, in order.
-    private func queuedMasks(_ adapter: RoyalVNCConnectionAdapter) -> [UInt8] {
-        var masks: [UInt8] = []
-        while let message = adapter.connection.clientToServerMessageQueue.dequeue() {
-            guard let pointer = message as? VNCProtocol.PointerEvent else { continue }
-            masks.append(pointer.buttonMask)
-        }
-        return masks
-    }
-
-    /// As the session sends them: it remembers which buttons are down.
-    private func send(_ actions: [VNCPointerAction], on adapter: RoyalVNCConnectionAdapter) {
-        var held: RemotePointerButtons = []
-        for action in actions {
-            action.send(to: adapter, x: 10, y: 10, held: &held)
-        }
-    }
-
-    func testEachWheelStepIsPressedThenReleasedByTheMove() {
-        let adapter = makeAdapter()
-        send([.scroll(.up), .scroll(.down), .scroll(.left), .scroll(.right)], on: adapter)
-        XCTAssertEqual(queuedMasks(adapter), [0x08, 0x00, 0x10, 0x00, 0x20, 0x00, 0x40, 0x00],
-                       "buttons 4, 5, 6 and 7, each followed by its release")
-    }
-
-    func testOneStepPerCall() {
-        let adapter = makeAdapter()
-        send([.scroll(.down)], on: adapter)
-        XCTAssertEqual(queuedMasks(adapter), [0x10, 0x00], "exactly one pressed event, then its release")
-    }
-
-    func testAHeldLeftButtonSurvivesAScroll() {
-        let adapter = makeAdapter()
-        send([.leftDown, .scroll(.down), .move, .leftUp], on: adapter)
-        XCTAssertEqual(queuedMasks(adapter), [0x01, 0x11, 0x01, 0x01, 0x00],
-                       "the wheel goes out with the left button, the move releases only the wheel")
-    }
-
-    /// Several steps in one call, on both axes: the vertical ones go out
-    /// first, and every step is pressed and then released. No step at all
-    /// sends nothing.
-    func testSeveralStepsOnBothAxesAreEachPressedAndReleased() {
-        let adapter = makeAdapter()
-        adapter.scroll(x: 10, y: 10, dx: 0, dy: 0)
-        XCTAssertEqual(queuedMasks(adapter), [], "no step, no event")
-        adapter.scroll(x: 10, y: 10, dx: 2, dy: -3)
-        XCTAssertEqual(queuedMasks(adapter), [0x08, 0x00, 0x08, 0x00, 0x08, 0x00, 0x40, 0x00, 0x40, 0x00],
-                       "three steps up, then two to the right, each followed by its release")
-    }
-
-    /// The middle button, and calls in which more than one button changes.
-    /// RoyalVNC changes one button per event, so each changed button is its
-    /// own event, in the order left, middle, right.
-    func testButtonsThatChangeTogetherGoOutOneAtATime() {
-        let adapter = makeAdapter()
-        adapter.pointer(x: 10, y: 10, buttons: [.left, .right])
-        adapter.pointer(x: 10, y: 10, buttons: [.middle])
-        adapter.pointer(x: 10, y: 10, buttons: [])
-        XCTAssertEqual(queuedMasks(adapter), [0x01, 0x05, 0x04, 0x06, 0x02, 0x00],
-                       "left and right down; left up, middle down, right up; middle up")
     }
 }
 
@@ -1321,6 +895,8 @@ final class VNCMonitorManagerTests: XCTestCase {
         session.retry()
         XCTAssertEqual(factory.created.count, 2)
         XCTAssertEqual(factory.servers.last?.vncQuality, .fast, "Reconnect uses the saved Quality")
+        factory.latest.emit(.disconnected(.init(.connection, message: "Refused.")))
+        XCTAssertEqual(session.state, .failed("Refused."), "the old suspension cannot absorb a new failure")
     }
 
     func testQualityChangeOnlyTouchesThatMonitor() {
@@ -1544,9 +1120,8 @@ final class VNCMonitorManagerTests: XCTestCase {
         return (ServerStore(fileURL: fileURL), fileURL)
     }
 
-    /// RoyalVNC never writes what is still queued when it is told to
-    /// disconnect. So the user's Disconnect releases first and closes a
-    /// moment later.
+    /// A disconnect can end pending socket writes. The user action sends
+    /// releases first and gives them time to leave before closing.
     func testDisconnectReleasesFirstAndClosesOnceTheReleasesHadTime() async {
         let factory = RecordingBackendFactory()
         let clock = TestInputClock()
