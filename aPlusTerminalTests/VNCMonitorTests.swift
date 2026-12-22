@@ -765,8 +765,8 @@ final class VNCMonitorManagerTests: XCTestCase {
 
     func testCursorBridgeAutoMatchesSSHServerByHost() {
         let passwords = PasswordStore(secrets: InMemorySecretStore())
-        let ssh = Server(name: "Mini", host: "100.79.92.82", username: "acx")
-        let vnc = Server(name: "MiniVNC", host: "100.79.92.82", port: 5900, username: "",
+        let ssh = Server(name: "Mini", host: "100.64.0.7", username: "acx")
+        let vnc = Server(name: "MiniVNC", host: "100.64.0.7", port: 5900, username: "",
                          kind: .vncMonitor, vncAuthMethod: VNCAuthMethod.none)
         var built: [String] = []
         let manager = VNCMonitorManager(
@@ -784,7 +784,7 @@ final class VNCMonitorManagerTests: XCTestCase {
     func testNoBridgeWhenNoHostMatch() {
         let passwords = PasswordStore(secrets: InMemorySecretStore())
         let ssh = Server(name: "Other", host: "192.168.1.5", username: "acx")
-        let vnc = Server(name: "MiniVNC", host: "100.79.92.82", port: 5900, username: "",
+        let vnc = Server(name: "MiniVNC", host: "100.64.0.7", port: 5900, username: "",
                          kind: .vncMonitor, vncAuthMethod: VNCAuthMethod.none)
         let manager = VNCMonitorManager(passwords: passwords,
                                         makeConnection: { _ in MockVNCConnection() },
@@ -796,8 +796,8 @@ final class VNCMonitorManagerTests: XCTestCase {
         // A monitor that WAS auto-linkable but whose user explicitly set a
         // (now-deleted) link resolves to nil, not back to the host match.
         let passwords = PasswordStore(secrets: InMemorySecretStore())
-        let ssh = Server(name: "Mini", host: "100.79.92.82", username: "acx")
-        var vnc = Server(name: "MiniVNC", host: "100.79.92.82", port: 5900, username: "",
+        let ssh = Server(name: "Mini", host: "100.64.0.7", username: "acx")
+        var vnc = Server(name: "MiniVNC", host: "100.64.0.7", port: 5900, username: "",
                          kind: .vncMonitor, vncAuthMethod: VNCAuthMethod.none)
         vnc.cursorBridgeSSHServerID = UUID()  // points at nothing
         let manager = VNCMonitorManager(passwords: passwords,
