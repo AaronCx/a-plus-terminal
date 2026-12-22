@@ -11,7 +11,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     # One source of truth for both targets — the app and widget MUST ship with
     # identical versions or App Store Connect rejects the upload.
-    CURRENT_PROJECT_VERSION: 80
+    CURRENT_PROJECT_VERSION: 81
     MARKETING_VERSION: "1.0.5"
     # Agent notifications are compiled IN on develop: this switch is
     # AGENT_NOTIFY, which turns the condition on in BOTH app targets and all
