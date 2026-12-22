@@ -28,7 +28,9 @@ Both targets ship `PrivacyInfo.xcprivacy` with:
 
 - `NSPrivacyCollectedDataTypes = []`
 - `NSPrivacyTracking = false`
-- Accessed-API reasons: UserDefaults `CA92.1`, file timestamps `C617.1`
+- Accessed-API reasons: UserDefaults `CA92.1`, file timestamps `C617.1`, and in
+  the app the time since the device started, `35F9.1`: the Monitor measures with
+  it how much time passes between two events in the app
 
 If a future change adds a data flow, update BOTH the questionnaire and the
 manifests in the same PR.

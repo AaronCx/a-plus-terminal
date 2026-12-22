@@ -43,7 +43,10 @@
 #   6. the NS*UsageDescription keys are exactly {NSLocalNetworkUsageDescription,
 #      NSMicrophoneUsageDescription, NSSpeechRecognitionUsageDescription} and
 #      ITSAppUsesNonExemptEncryption is false (export-compliance Lane A);
-#   7. NSPrivacyCollectedDataTypes is empty and NSPrivacyTracking is false.
+#   7. NSPrivacyCollectedDataTypes is empty and NSPrivacyTracking is false;
+#   8. the app names every call it makes that Apple wants a reason for
+#      (NSPrivacyAccessedAPITypes): App Store Connect turns away a build that
+#      leaves one out.
 #
 # UDP that REMAINS in the App Store binary, shipped since 1.0.3 and not meshyy:
 #   - Wake-on-LAN: aPlusTerminal/Network/WakeOnLAN.swift sends the magic
@@ -235,6 +238,26 @@ for privacy in "$app/PrivacyInfo.xcprivacy" "$widget/PrivacyInfo.xcprivacy"; do
     [[ "$tracking" == "false" ]] && pass "$rel: NSPrivacyTracking false" \
         || fail "$rel: NSPrivacyTracking = ${tracking:-<missing>}"
 done
+
+# What Apple lists, by the symbol or the selector it leaves in the binary, and
+# the category that has to be named. creationDate and the like are left out:
+# too many other classes have them.
+named=$(plist_value "$app/PrivacyInfo.xcprivacy" NSPrivacyAccessedAPITypes)
+while read -r category calls; do
+    used=$(for macho in "${machos[@]}"; do
+        [[ "$macho" == "$widget"/* ]] && continue  # it has a manifest of its own
+        { xcrun nm -u "$macho"; strings -a "$macho"; } 2>/dev/null | grep -xE " *($calls)" | tr -d ' '
+    done | sort -u | paste -sd ' ' -)
+    [[ -z "$used" ]] && continue
+    grep -q "NSPrivacyAccessedAPICategory$category\"" <<<"$named" && pass "PrivacyInfo.xcprivacy names $category ($used)" \
+        || fail "PrivacyInfo.xcprivacy does not name $category, but the app calls: $used"
+done <<'CALLS'
+SystemBootTime systemUptime|_mach_absolute_time|_mach_continuous_time
+FileTimestamp _stat|_fstat|_fstatat|_lstat|_getattrlist|_getattrlistbulk|_fgetattrlist|_getattrlistat
+DiskSpace _statfs|_statvfs|_fstatfs|_fstatvfs|volumeAvailableCapacity.*|NSFileSystemFreeSize|NSFileSystemSize
+ActiveKeyboards activeInputModes
+UserDefaults standardUserDefaults|initWithSuiteName:
+CALLS
 
 echo
 if [[ ${#fails[@]} -eq 0 ]]; then
