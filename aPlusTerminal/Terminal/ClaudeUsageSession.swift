@@ -51,10 +51,11 @@ final class ClaudeUsageSession {
     /// so it is cancelled as soon as the terminal is out of sight or the app
     /// is not active, and starts afresh after a reconnect.
     ///
+    /// `isOn` is the person's consent for this server, asked before every look.
     /// `look` returns nil when it failed. One failure keeps the reading, which
-    /// expires by itself. Two in a row end it: a look that times out leaves its
-    /// channel open, and a host allows only so many.
+    /// expires by itself. Two in a row end it.
     func follow(
+        isOn: () -> Bool,
         look: () async -> String?,
         claudeNamed: () -> Bool,
         pause: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -63,6 +64,7 @@ final class ClaudeUsageSession {
         var failures = 0
         var wait = Self.settling
         while (try? await pause(wait)) != nil {
+            guard isOn() else { return }
             let answer = await look()
             guard !Task.isCancelled else { return }
             if let answer {

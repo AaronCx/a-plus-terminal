@@ -200,8 +200,10 @@ final class ClaudeUsageSessionTests: XCTestCase {
 
     private let reading = "P 10 ttys009\nT ttys009\nF 10\ncontext 5\n"
 
-    private func follow(_ session: ClaudeUsageSession, _ host: Host, named: Bool = false) async {
-        await session.follow(look: { host.look() }, claudeNamed: { named }, pause: { try host.pause($0) })
+    private func follow(
+        _ session: ClaudeUsageSession, _ host: Host, named: Bool = false, isOn: @escaping () -> Bool = { true }
+    ) async {
+        await session.follow(isOn: isOn, look: { host.look() }, claudeNamed: { named }, pause: { try host.pause($0) })
     }
 
     func testLooksAreFrequentOnlyWhileThereIsAReading() async {
@@ -213,6 +215,19 @@ final class ClaudeUsageSessionTests: XCTestCase {
         XCTAssertEqual(host.pauses.map(\.components.seconds), [2, 120, 30, 30, 120, 120])
         XCTAssertNil(session.sample)
         XCTAssertTrue(session.hadReading)
+    }
+
+    func testAServerThatIsOffIsNeverLookedAt() async {
+        let session = ClaudeUsageSession()
+        session.setConnected(true)
+        let host = Host([reading, reading, reading])
+        await follow(session, host, isOn: { false })
+        XCTAssertEqual(host.looks, 0)
+        XCTAssertNil(session.sample)
+
+        // Switched off between two looks.
+        await follow(session, host, isOn: { host.looks < 1 })
+        XCTAssertEqual(host.looks, 1)
     }
 
     func testNoLookWithoutAConnectionOrAfterLeaving() async {
