@@ -58,6 +58,15 @@ jobs:
         timeout-minutes: 20
         run: make test-plusremote-ios
 
+      # The two texts of the usage chip that run on a person's host, in every
+      # shell of this Mac and in a real tmux, with the app's own reader. It
+      # takes seconds and fails without tmux, so tmux is installed for it.
+      - name: Claude Code usage, the host's side (shells and tmux)
+        timeout-minutes: 10
+        run: |
+          command -v tmux || brew install tmux
+          scripts/check-claude-usage.sh
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
