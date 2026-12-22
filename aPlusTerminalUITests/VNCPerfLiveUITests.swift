@@ -18,18 +18,13 @@ import XCTest
 /// What the time keys in each sample mean, per FramebufferUpdate message
 /// (`…MeanMs` and `decodeMaxMs` cover the last second, `total…Sec` the whole
 /// connection, so two samples' totals give an average over a run):
-///   - `updateMeanMs`, `totalUpdateSec`: the whole message as the SDK times
-///     it, from starting to read it to the end of its last delegate callback.
-///     It is the sum of the three below.
-///   - `readWaitMeanMs`, `totalReadWaitSec`: waiting on the socket for the
-///     message's bytes. It is the time inside the SDK's reads: the wait for
-///     data to arrive plus the cost of the read calls themselves.
-///   - `callbackMeanMs`, `totalCallbackSec`: the app's own work in the SDK's
-///     delegate callbacks, which run on the receive task. With the CoreImage
-///     renderer this is the full-frame render.
-///   - `decodeMeanMs`, `decodeMaxMs`, `totalDecodeSec`: what is left, which is
-///     the SDK decoding the rectangles. This is the "decode time per update"
-///     of the perf table.
+///   - updateMeanMs and totalUpdateSec measure the whole update. The
+///     three parts below exclude the final copy into the presentation
+///     texture, which the renderer records separately as present wait.
+///   - readWaitMeanMs and totalReadWaitSec measure waiting for bytes.
+///   - callbackMeanMs and totalCallbackSec cover frame callbacks.
+///   - decodeMeanMs, decodeMaxMs and totalDecodeSec measure the remaining
+///     work decoding the rectangles.
 ///
 /// This test only samples. Whatever should be on screen while it does (a
 /// scrolling page, a window being dragged) has to be driven on the VNC host by
@@ -44,11 +39,8 @@ import XCTest
 ///     APLUSTERMINAL_TEST_VNC_SERVER='{"name":"perf","host":"127.0.0.1","port":5901,"username":""}'
 /// Add `"quality":"sharp"` (or `"balanced"`, `"fast"`) to the seed to run the
 /// monitor at that Quality preset; omitted, it runs Balanced. Each sample's
-/// `quality` key says which preset ran. Add `"backend":"plusrfb"` to run the
-/// monitor on PlusRFB, our own client; omitted, it runs RoyalVNC. Each
-/// sample's `backend` key names the backend that was built, and the test
-/// fails unless every sample names the one it asked for: a mistake in the
-/// switch would otherwise measure RoyalVNC twice and look like a tie. Add
+/// `quality` key says which preset ran. Every sample must identify the
+/// client that ran ("vnc") in its backend field. Add
 /// `"frameMarker":true` against our test server (`scripts/vnc-perf`) only:
 /// `serverFramesPerSec` then counts the distinct frames of its animation
 /// that reach the screen, read from the frame marker in its picture, and
@@ -58,14 +50,14 @@ import XCTest
 /// screenshot.
 ///
 /// A server with no authentication needs nothing else. For one that asks for a
-/// password the seam is the same as the screenshot test's: the host copies the
+/// VNC password add `"auth":"vncPassword"` to the seed (an account's password
+/// is never sent to it); the seam for the password is the same as the screenshot test's: the host copies the
 /// credential file into the app's container and only its NAME travels here
 /// (see `TestSeed`); the credential itself never goes through xcodebuild.
 final class VNCPerfLiveUITests: XCTestCase {
     private var app: XCUIApplication!
     private var sampleCount = 24
-    /// The backend the seed asks for, as the overlay names it.
-    private var expectedBackend = "royalvnc"
+    private let expectedBackend = "vnc"
 
     override func setUpWithError() throws {
         let env = ProcessInfo.processInfo.environment
@@ -79,7 +71,9 @@ final class VNCPerfLiveUITests: XCTestCase {
         }
         let seedObject = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(seed.utf8)) as? [String: Any],
                                        "the seed is not a JSON object")
-        expectedBackend = seedObject["backend"] as? String ?? "royalvnc"
+        guard seedObject["backend"] == nil else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Remove the backend field."))
+        }
 
         app = XCUIApplication()
         app.launchEnvironment["APLUSTERMINAL_TEST_VNC_SERVER"] = seed
@@ -134,7 +128,7 @@ final class VNCPerfLiveUITests: XCTestCase {
         let peak = samples.compactMap { ($0["updatesPerSec"] as? NSNumber)?.doubleValue }.max() ?? 0
         print("VNCPERF: \(samples.count) samples, backend \(expectedBackend), peak updatesPerSec \(peak)")
         XCTAssertGreaterThan(peak, 0, "the server sent no framebuffer update in any sample")
-        // Every sample from the backend the seed asked for.
+        // Require the measured client on every sample.
         let backends = samples.map { $0["backend"] as? String ?? "<none>" }
         XCTAssertEqual(backends.filter { $0 != expectedBackend }, [],
                        "samples from another backend than \(expectedBackend)")

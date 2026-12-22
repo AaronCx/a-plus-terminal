@@ -4,9 +4,7 @@ import QuartzCore
 import UIKit
 import XCTest
 import RemoteCore
-// @testable RoyalVNCKit: real SDK framebuffers (internal recreateFramebuffer
-// and update(region:data:)), the way VNCMonitorTests drives the SDK.
-@testable import RoyalVNCKit
+import IOSurface
 @testable import aPlusTerminal
 
 // MARK: - Fixtures
@@ -14,73 +12,6 @@ import RemoteCore
 /// A clock the test moves by hand.
 final class RendererTestClock: @unchecked Sendable {
     var now: TimeInterval = 100
-}
-
-/// Drives a renderer the way `RoyalVNCConnectionAdapter` does, without a
-/// socket: a real SDK framebuffer (IOSurface-backed, as in the app), pixels
-/// written through the SDK's own update path, the per-rectangle callback, and
-/// the end-of-message call. Shared with VNCMonitorTests.
-final class VNCRendererFeed {
-    let renderer: VNCFramebufferRenderer
-    /// Stands in for the adapter: the renderer's source.
-    let source = NSObject()
-    /// Owns the framebuffer, as in the app.
-    let connection = VNCFramebufferUpdateFixture.makeConnection()
-
-    var framebuffer: VNCFramebuffer { connection.framebuffer! }
-
-    init(renderer: VNCFramebufferRenderer, width: Int, height: Int) {
-        self.renderer = renderer
-        renderer.attach(source: source)
-        resize(width: width, height: height)
-    }
-
-    /// A new framebuffer from the SDK (a new IOSurface), as on a resize.
-    func resize(width: Int, height: Int) {
-        connection.recreateFramebuffer(size: VNCSize(width: UInt16(width), height: UInt16(height)),
-                                       screens: [], pixelFormat: .init(depth: 24))
-        renderer.framebufferDidChange(framebuffer, source: source)
-    }
-
-    /// Decodes a rectangle of `pattern` pixels into the framebuffer and
-    /// reports it, as a decoder and the SDK's rectangle callback do.
-    func write(_ rect: VNCPixelRect, pattern: (Int, Int) -> (blue: UInt8, green: UInt8, red: UInt8)) {
-        var data = Data(count: rect.width * rect.height * 4)
-        data.withUnsafeMutableBytes { raw in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            for row in 0..<rect.height {
-                for column in 0..<rect.width {
-                    let pixel = pattern(rect.x + column, rect.y + row)
-                    let offset = (row * rect.width + column) * 4
-                    bytes[offset] = pixel.blue
-                    bytes[offset + 1] = pixel.green
-                    bytes[offset + 2] = pixel.red
-                    bytes[offset + 3] = 0
-                }
-            }
-        }
-        framebuffer.update(region: VNCRegion(location: VNCPoint(x: UInt16(rect.x), y: UInt16(rect.y)),
-                                             size: VNCSize(width: UInt16(rect.width), height: UInt16(rect.height))),
-                           data: &data)
-        renderer.framebufferDidUpdate(framebuffer, x: rect.x, y: rect.y, width: rect.width, height: rect.height,
-                                      source: source)
-    }
-
-    /// The whole framebuffer.
-    var full: VNCPixelRect {
-        VNCPixelRect(x: 0, y: 0, width: Int(framebuffer.size.width), height: Int(framebuffer.size.height))
-    }
-
-    /// The SDK's per-message handler.
-    func endMessage() {
-        renderer.framebufferUpdateDidEnd(source: source)
-    }
-
-    /// The framebuffer's bytes (B, G, R, A per pixel, rows top-down).
-    var surfaceBytes: [UInt8] {
-        Array(UnsafeBufferPointer(start: framebuffer.surfaceAddress.assumingMemoryBound(to: UInt8.self),
-                                  count: framebuffer.surfaceByteCount))
-    }
 }
 
 /// Distinct in every channel across a frame, and different per `seed`.
@@ -192,17 +123,17 @@ final class VNCFramebufferCopyPathTests: XCTestCase {
         XCTAssertEqual(VNCFramebufferCopyPath.choose(bytesPerRow: 1920 * 4, alignment: nil), .image)
     }
 
-    /// The SDK's real framebuffers at those widths: their surfaces' stride is
+    /// The first-party frame surface at those widths has a stride of
     /// width * 4, and the renderer picks the path from it.
     func testRealFramebuffersPickTheirPathFromTheSurfaceStride() throws {
         let metal = try metalOrSkip()
         for (width, height, expected) in [(1366, 768, VNCFramebufferCopyPath.cpuUpload),
                                           (1920, 1080, .gpuBlit), (5120, 2880, .gpuBlit)] {
-            let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: metal), width: width, height: height)
-            XCTAssertEqual(feed.framebuffer.ioSurface?.bytesPerRow, width * 4)
+            let feed = try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: metal), width: width, height: height)
+            XCTAssertEqual(feed.surface.ioSurface?.bytesPerRow, width * 4)
             XCTAssertEqual(feed.renderer.debugState.copyPath, expected, "\(width)x\(height)")
         }
-        XCTAssertEqual(VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: nil), width: 1920, height: 1080)
+        XCTAssertEqual(try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: nil), width: 1920, height: 1080)
                         .renderer.debugState.copyPath, .image)
     }
 }
@@ -210,15 +141,15 @@ final class VNCFramebufferCopyPathTests: XCTestCase {
 // MARK: - Renderer state (no GPU)
 
 final class VNCFramebufferRendererStateTests: XCTestCase {
-    func testDirtyRectanglesAccumulateUntilTheEndOfTheMessage() {
-        let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: nil), width: 64, height: 48)
+    func testDirtyRectanglesAccumulateUntilTheEndOfTheMessage() throws {
+        let feed = try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: nil), width: 64, height: 48)
         let pattern = rendererTestPattern(seed: 1)
         feed.write(VNCPixelRect(x: 0, y: 0, width: 8, height: 8), pattern: pattern)
         feed.write(VNCPixelRect(x: 40, y: 20, width: 8, height: 8), pattern: pattern)
         // A rectangle off the edge is clipped; one from another source or an
         // older framebuffer is ignored.
-        feed.renderer.framebufferDidUpdate(feed.framebuffer, x: 60, y: 44, width: 10, height: 10, source: feed.source)
-        feed.renderer.framebufferDidUpdate(feed.framebuffer, x: 1, y: 1, width: 2, height: 2, source: NSObject())
+        feed.renderer.framebufferDidUpdate(feed.surface, x: 60, y: 44, width: 10, height: 10, source: feed.source)
+        feed.renderer.framebufferDidUpdate(feed.surface, x: 1, y: 1, width: 2, height: 2, source: NSObject())
         XCTAssertEqual(feed.renderer.debugState.dirty.rectangles, [
             VNCPixelRect(x: 0, y: 0, width: 8, height: 8),
             VNCPixelRect(x: 40, y: 20, width: 8, height: 8),
@@ -226,29 +157,29 @@ final class VNCFramebufferRendererStateTests: XCTestCase {
         ])
         XCTAssertFalse(feed.renderer.debugState.frameReady, "nothing is copied before the message ends")
 
-        feed.endMessage()
+        feed.endUpdate()
         XCTAssertTrue(feed.renderer.debugState.dirty.isEmpty, "the copy consumes the region")
         XCTAssertFalse(feed.renderer.debugState.needsFullCopy)
         XCTAssertTrue(feed.renderer.debugState.frameReady)
 
         // A message with no frame rectangle (a cursor shape only) copies nothing.
         let ready = feed.renderer.debugState.frameReady
-        feed.endMessage()
+        feed.endUpdate()
         XCTAssertEqual(feed.renderer.debugState.frameReady, ready)
     }
 
-    /// The SDK makes a new framebuffer and surface on every resize, even at the
+    /// PlusRFB makes a new framebuffer and surface on every resize, even at the
     /// same size: the renderer rebuilds on identity, not size.
-    func testAResizeToTheSameSizeIsANewSurface() {
-        let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: nil), width: 64, height: 48)
+    func testAResizeToTheSameSizeIsANewSurface() throws {
+        let feed = try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: nil), width: 64, height: 48)
         feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-        feed.endMessage()
+        feed.endUpdate()
         XCTAssertFalse(feed.renderer.debugState.needsFullCopy)
         feed.write(VNCPixelRect(x: 0, y: 0, width: 4, height: 4), pattern: rendererTestPattern(seed: 2))
 
-        let oldFramebuffer = feed.framebuffer
-        feed.resize(width: 64, height: 48)
-        XCTAssertFalse(feed.framebuffer === oldFramebuffer)
+        let oldFramebuffer = feed.surface
+        try feed.resize(width: 64, height: 48)
+        XCTAssertFalse(feed.surface === oldFramebuffer)
         XCTAssertTrue(feed.renderer.debugState.needsFullCopy, "same size, new surface: the next copy is a full one")
         XCTAssertTrue(feed.renderer.debugState.dirty.isEmpty, "the old framebuffer's pending rectangles are dropped")
 
@@ -257,23 +188,23 @@ final class VNCFramebufferRendererStateTests: XCTestCase {
         XCTAssertTrue(feed.renderer.debugState.dirty.isEmpty)
         // The same framebuffer again is not a change.
         feed.write(VNCPixelRect(x: 0, y: 0, width: 4, height: 4), pattern: rendererTestPattern(seed: 3))
-        feed.renderer.framebufferDidChange(feed.framebuffer, source: feed.source)
+        feed.renderer.framebufferDidChange(feed.surface, source: feed.source)
         XCTAssertEqual(feed.renderer.debugState.dirty.rectangles.count, 1)
     }
 
-    func testAClosingConnectionIsIgnoredOnceANewOneAttached() {
+    func testAClosingConnectionIsIgnoredOnceANewOneAttached() throws {
         let renderer = VNCFramebufferRenderer(metal: nil)
-        let old = VNCRendererFeed(renderer: renderer, width: 32, height: 32)
-        let fresh = VNCRendererFeed(renderer: renderer, width: 16, height: 16)
+        let old = try PlainSurfaceFeed(renderer: renderer, width: 32, height: 32)
+        let fresh = try PlainSurfaceFeed(renderer: renderer, width: 16, height: 16)
         old.write(old.full, pattern: rendererTestPattern(seed: 1))
-        old.endMessage()
-        old.resize(width: 40, height: 40)
+        old.endUpdate()
+        try old.resize(width: 40, height: 40)
         XCTAssertEqual(renderer.debugState.framebufferWidth, 16, "the old source's resize is ignored")
         XCTAssertFalse(renderer.debugState.frameReady)
         // Detaching the old source does not detach the new one.
         renderer.detach(source: old.source)
         fresh.write(fresh.full, pattern: rendererTestPattern(seed: 2))
-        fresh.endMessage()
+        fresh.endUpdate()
         XCTAssertTrue(renderer.debugState.frameReady)
     }
 }
@@ -285,23 +216,23 @@ final class VNCFramebufferRendererMetalTests: XCTestCase {
     /// message the presentation texture holds exactly the framebuffer.
     private func checkCopies(width: Int, height: Int, path: VNCFramebufferCopyPath) throws {
         let metal = try metalOrSkip()
-        let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: metal), width: width, height: height)
+        let feed = try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: metal), width: width, height: height)
         XCTAssertEqual(feed.renderer.debugState.copyPath, path)
 
         feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-        feed.endMessage()
+        feed.endUpdate()
         let texture = try XCTUnwrap(feed.renderer.debugState.presentationTexture)
         XCTAssertEqual(texture.width, width)
         XCTAssertEqual(texture.storageMode, path == .gpuBlit ? .private : .shared)
         let first = try readBack(texture, metal: metal)
-        XCTAssertTrue(first == feed.surfaceBytes, "first full copy matches the surface")
+        XCTAssertTrue(first == feed.surface.bytes, "first full copy matches the surface")
 
         let dirty = VNCPixelRect(x: width / 3, y: height / 4, width: width / 5, height: height / 3)
         feed.write(dirty, pattern: rendererTestPattern(seed: 9))
-        feed.endMessage()
+        feed.endUpdate()
         XCTAssertTrue(feed.renderer.debugState.presentationTexture === texture, "same size: the texture is reused")
         let second = try readBack(texture, metal: metal)
-        XCTAssertTrue(second == feed.surfaceBytes, "only the dirty rectangle changed, and it arrived")
+        XCTAssertTrue(second == feed.surface.bytes, "only the dirty rectangle changed, and it arrived")
         XCTAssertFalse(second == first)
         XCTAssertEqual(feed.renderer.debugState.copyPath, path)
         XCTAssertEqual(feed.renderer.debugState.hasSurfaceTexture, path == .gpuBlit)
@@ -320,54 +251,54 @@ final class VNCFramebufferRendererMetalTests: XCTestCase {
     /// new framebuffer has content, then copies the new one in full.
     func testResizeReleasesTheOldSurfaceAndKeepsTheLastFrameUntilNewContent() throws {
         let metal = try metalOrSkip()
-        // Each step in its own pool: creating the SDK's surface leaves an
+        // Each step in its own pool: creating an IOSurface leaves an
         // autoreleased reference behind, which would otherwise outlive the
         // framebuffer until the test's own pool drains (measured: with no
         // renderer at all, a surface made outside a pool survives its
         // framebuffer; made inside one, it does not).
-        var feed: VNCRendererFeed!
+        var feed: PlainSurfaceFeed!
         weak var oldSurface: IOSurface?
-        autoreleasepool {
-            feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 64, height: 48)
+        try autoreleasepool {
+            feed = try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 64, height: 48)
             feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-            feed.endMessage()
-            oldSurface = feed.framebuffer.ioSurface
+            feed.endUpdate()
+            oldSurface = feed.surface.ioSurface
         }
         let texture = try XCTUnwrap(feed.renderer.debugState.presentationTexture)
         let shown = try readBack(texture, metal: metal)
         XCTAssertTrue(feed.renderer.debugState.hasSurfaceTexture, "the copy wrapped the surface in a texture")
         XCTAssertNotNil(oldSurface)
 
-        autoreleasepool {
-            feed.resize(width: 64, height: 48)
+        try autoreleasepool {
+            try feed.resize(width: 64, height: 48)
         }
         XCTAssertNil(oldSurface, "nothing keeps the dropped framebuffer's surface alive")
         XCTAssertFalse(feed.renderer.debugState.hasSurfaceTexture)
 
-        feed.endMessage()   // a message with no frame rectangle yet
+        feed.endUpdate()   // a message with no frame rectangle yet
         XCTAssertTrue(feed.renderer.debugState.presentationTexture === texture)
         XCTAssertTrue(try readBack(texture, metal: metal) == shown, "the previous frame stays until there is content")
 
         feed.write(VNCPixelRect(x: 0, y: 0, width: 8, height: 8), pattern: rendererTestPattern(seed: 5))
-        feed.endMessage()
-        XCTAssertTrue(try readBack(texture, metal: metal) == feed.surfaceBytes,
+        feed.endUpdate()
+        XCTAssertTrue(try readBack(texture, metal: metal) == feed.surface.bytes,
                       "the first copy after a resize is a full one (the rest of the new surface is still blank)")
     }
 
     func testAResizeToANewSizeMakesANewTexture() throws {
         let metal = try metalOrSkip()
-        let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 64, height: 48)
+        let feed = try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 64, height: 48)
         feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-        feed.endMessage()
+        feed.endUpdate()
         let before = try XCTUnwrap(feed.renderer.debugState.presentationTexture)
-        feed.resize(width: 30, height: 20)   // unaligned now
+        try feed.resize(width: 30, height: 20)   // unaligned now
         feed.write(VNCPixelRect(x: 0, y: 0, width: 30, height: 20), pattern: rendererTestPattern(seed: 2))
-        feed.endMessage()
+        feed.endUpdate()
         let after = try XCTUnwrap(feed.renderer.debugState.presentationTexture)
         XCTAssertFalse(after === before)
         XCTAssertEqual(after.width, 30)
         XCTAssertEqual(feed.renderer.debugState.copyPath, .cpuUpload)
-        XCTAssertTrue(try readBack(after, metal: metal) == feed.surfaceBytes)
+        XCTAssertTrue(try readBack(after, metal: metal) == feed.surface.bytes)
     }
 
     /// The display-link side: one present per copied frame, into a drawable
@@ -375,7 +306,7 @@ final class VNCFramebufferRendererMetalTests: XCTestCase {
     @MainActor
     func testPresentPutsEachFrameOnTheLayerOnce() throws {
         let metal = try metalOrSkip()
-        let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 64, height: 48)
+        let feed = try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 64, height: 48)
         let view = VNCMetalLayerView(frame: CGRect(x: 0, y: 0, width: 32, height: 24))
         view.configure(device: metal.device)
 
@@ -383,7 +314,7 @@ final class VNCFramebufferRendererMetalTests: XCTestCase {
             return XCTFail("nothing copied yet")
         }
         feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-        feed.endMessage()
+        feed.endUpdate()
         guard case .presented(let size) = feed.renderer.present(in: view.metalLayer) else {
             return XCTFail("a copied frame presents")
         }
@@ -404,12 +335,12 @@ final class VNCFramebufferRendererMetalTests: XCTestCase {
         }
     }
 
-    /// Without Metal the renderer falls back to the old CoreImage image.
+    /// Without Metal the renderer falls back to a CGImage.
     @MainActor
     func testNoMetalFallsBackToAnImage() throws {
-        let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: nil), width: 64, height: 48)
+        let feed = try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: nil), width: 64, height: 48)
         feed.write(feed.full, pattern: redOverBlue)
-        feed.endMessage()
+        feed.endUpdate()
         let view = VNCMetalLayerView(frame: .zero)
         guard case .image(let image) = feed.renderer.present(in: view.metalLayer) else {
             return XCTFail("no Metal: an image")
@@ -427,21 +358,21 @@ final class VNCFramebufferRendererMetalTests: XCTestCase {
     @MainActor
     func testInTheBackgroundCopiesUseTheCPUAndPresentsWait() throws {
         let metal = try metalOrSkip()
-        let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 64, height: 48)
+        let feed = try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 64, height: 48)
         let view = VNCMetalLayerView(frame: CGRect(x: 0, y: 0, width: 32, height: 24))
         view.configure(device: metal.device)
         feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-        feed.endMessage()
+        feed.endUpdate()
         XCTAssertEqual(feed.renderer.debugState.presentationTexture?.storageMode, .private)
 
         feed.renderer.setGPUAllowed(false)
         let gpuWork = feed.renderer.debugState.gpuWork
         feed.write(VNCPixelRect(x: 8, y: 8, width: 16, height: 16), pattern: rendererTestPattern(seed: 2))
-        feed.endMessage()
+        feed.endUpdate()
         XCTAssertEqual(feed.renderer.debugState.gpuWork, gpuWork, "the copy submitted no GPU work")
         let background = try XCTUnwrap(feed.renderer.debugState.presentationTexture)
         XCTAssertEqual(background.storageMode, .shared, "written by the CPU")
-        XCTAssertTrue(try readBack(background, metal: metal) == feed.surfaceBytes, "the whole frame, current")
+        XCTAssertTrue(try readBack(background, metal: metal) == feed.surface.bytes, "the whole frame, current")
         XCTAssertEqual(feed.renderer.debugState.copyPath, .gpuBlit, "the framebuffer's own path is kept")
         guard case .busy = feed.renderer.present(in: view.metalLayer) else {
             return XCTFail("no GPU work in the background")
@@ -455,25 +386,25 @@ final class VNCFramebufferRendererMetalTests: XCTestCase {
         }
         XCTAssertEqual(feed.renderer.debugState.gpuWork, gpuWork + 1, "the present is GPU work, and is counted")
         feed.write(VNCPixelRect(x: 30, y: 20, width: 10, height: 10), pattern: rendererTestPattern(seed: 3))
-        feed.endMessage()
+        feed.endUpdate()
         let foreground = try XCTUnwrap(feed.renderer.debugState.presentationTexture)
         XCTAssertEqual(foreground.storageMode, .private, "the GPU blit again")
-        XCTAssertTrue(try readBack(foreground, metal: metal) == feed.surfaceBytes)
+        XCTAssertTrue(try readBack(foreground, metal: metal) == feed.surface.bytes)
     }
 
     /// The app's own background and foreground notifications switch it.
     func testTheAppStateNotificationsSwitchTheGPUOffAndOn() throws {
         let metal = try metalOrSkip()
-        let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 64, height: 48)
+        let feed = try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 64, height: 48)
         feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-        feed.endMessage()
+        feed.endUpdate()
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         feed.write(VNCPixelRect(x: 0, y: 0, width: 4, height: 4), pattern: rendererTestPattern(seed: 2))
-        feed.endMessage()
+        feed.endUpdate()
         XCTAssertEqual(feed.renderer.debugState.presentationTexture?.storageMode, .shared, "backgrounded")
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         feed.write(VNCPixelRect(x: 0, y: 0, width: 4, height: 4), pattern: rendererTestPattern(seed: 3))
-        feed.endMessage()
+        feed.endUpdate()
         XCTAssertEqual(feed.renderer.debugState.presentationTexture?.storageMode, .private, "in front again")
     }
 }
@@ -514,7 +445,7 @@ final class VNCFramebufferSnapshotTests: XCTestCase {
         let renderer = makeRenderer(metal: VNCMetalContext.shared)
         var deliveries: [TimeInterval] = []
         renderer.onSnapshot = { [clock] _, _ in deliveries.append(clock!.now) }
-        let feed = VNCRendererFeed(renderer: renderer, width: 64, height: 48)
+        let feed = try PlainSurfaceFeed(renderer: renderer, width: 64, height: 48)
 
         // 32 updates a second: a step a binary fraction can hold exactly, so
         // no due time lands within rounding of a tick.
@@ -523,7 +454,7 @@ final class VNCFramebufferSnapshotTests: XCTestCase {
         // PiP not bound: a second of updates renders no snapshot at all.
         for index in 0..<32 {
             feed.write(feed.full, pattern: rendererTestPattern(seed: index))
-            feed.endMessage()
+            feed.endUpdate()
             try await drainMainActor()
             clock.now += step
         }
@@ -537,7 +468,7 @@ final class VNCFramebufferSnapshotTests: XCTestCase {
             fireDueTrailingPasses()
             try await drainMainActor()
             feed.write(VNCPixelRect(x: 0, y: 0, width: 8, height: 8), pattern: rendererTestPattern(seed: index))
-            feed.endMessage()
+            feed.endUpdate()
             try await drainMainActor()
             clock.now += step
         }
@@ -563,7 +494,7 @@ final class VNCFramebufferSnapshotTests: XCTestCase {
         let count = deliveries.count
         clock.now += 1
         feed.write(feed.full, pattern: rendererTestPattern(seed: 99))
-        feed.endMessage()
+        feed.endUpdate()
         try await drainMainActor()
         XCTAssertEqual(deliveries.count, count)
     }
@@ -575,25 +506,25 @@ final class VNCFramebufferSnapshotTests: XCTestCase {
         let renderer = makeRenderer(metal: VNCMetalContext.shared)
         var images: [CGImage] = []
         renderer.onSnapshot = { image, _ in images.append(image) }
-        let feed = VNCRendererFeed(renderer: renderer, width: 64, height: 48)
+        let feed = try PlainSurfaceFeed(renderer: renderer, width: 64, height: 48)
         renderer.setSnapshotsWanted(true)
 
         feed.write(feed.full, pattern: { _, _ in (0, 0, 0) })
-        feed.endMessage()                                  // t=100: leading
+        feed.endUpdate()                                  // t=100: leading
         try await drainMainActor()
         clock.now += 0.1
         feed.write(feed.full, pattern: { _, _ in (0, 0, 0) })
-        feed.endMessage()                                  // suppressed, trailing at 100.2 + grace
+        feed.endUpdate()                                  // suppressed, trailing at 100.2 + grace
         try await drainMainActor()
         XCTAssertEqual(scheduled.first?.due ?? 0, 100.2 + VNCFramebufferRenderer.trailingGrace, accuracy: 1e-9,
                        "the pass waits out the window plus the grace a following message gets")
         clock.now += 0.15
         feed.write(feed.full, pattern: { _, _ in (0, 0, 0) })
-        feed.endMessage()                                  // t=100.25: leading again
+        feed.endUpdate()                                  // t=100.25: leading again
         try await drainMainActor()
         clock.now += 0.05
         feed.write(feed.full, pattern: redOverBlue)
-        feed.endMessage()                                  // t=100.3: suppressed, pass already scheduled
+        feed.endUpdate()                                  // t=100.3: suppressed, pass already scheduled
         try await drainMainActor()
         XCTAssertEqual(images.count, 2)
 
@@ -616,23 +547,23 @@ final class VNCFramebufferSnapshotTests: XCTestCase {
         let renderer = makeRenderer(metal: VNCMetalContext.shared)
         var images: [CGImage] = []
         renderer.onSnapshot = { image, _ in images.append(image) }
-        let feed = VNCRendererFeed(renderer: renderer, width: 64, height: 48)
+        let feed = try PlainSurfaceFeed(renderer: renderer, width: 64, height: 48)
         renderer.setSnapshotsWanted(true)
         let black: (Int, Int) -> (blue: UInt8, green: UInt8, red: UInt8) = { _, _ in (0, 0, 0) }
 
         feed.write(feed.full, pattern: black)
-        feed.endMessage()                                  // t=100: leading
+        feed.endUpdate()                                  // t=100: leading
         try await drainMainActor()
         clock.now = 100.1
         feed.write(feed.full, pattern: black)
-        feed.endMessage()                                  // suppressed: pass due 100.25
+        feed.endUpdate()                                  // suppressed: pass due 100.25
         clock.now = 100.25
         feed.write(feed.full, pattern: black)
-        feed.endMessage()                                  // leading: the window moved
+        feed.endUpdate()                                  // leading: the window moved
         try await drainMainActor()
         clock.now = 100.3
         feed.write(feed.full, pattern: black)
-        feed.endMessage()                                  // suppressed: owed, pass already pending
+        feed.endUpdate()                                  // suppressed: owed, pass already pending
         try await drainMainActor()
         XCTAssertEqual(images.count, 2)
         XCTAssertEqual(scheduled.count, 1)
@@ -652,11 +583,11 @@ final class VNCFramebufferSnapshotTests: XCTestCase {
         images.removeAll()
         clock.now = 111
         feed.write(feed.full, pattern: black)
-        feed.endMessage()                                  // leading
+        feed.endUpdate()                                  // leading
         try await drainMainActor()
         clock.now = 111.1
         feed.write(feed.full, pattern: redOverBlue)
-        feed.endMessage()                                  // the burst's last update: suppressed
+        feed.endUpdate()                                  // the burst's last update: suppressed
         try await drainMainActor()
         XCTAssertEqual(scheduled.count, 1, "the throttle schedules a trailing pass again")
         clock.now = 112
@@ -677,22 +608,22 @@ final class VNCFramebufferSnapshotTests: XCTestCase {
         let renderer = makeRenderer(metal: metal)
         var images: [CGImage] = []
         renderer.onSnapshot = { image, _ in images.append(image) }
-        let feed = VNCRendererFeed(renderer: renderer, width: 64, height: 48)
+        let feed = try PlainSurfaceFeed(renderer: renderer, width: 64, height: 48)
         XCTAssertEqual(renderer.debugState.copyPath, .gpuBlit)
 
         feed.write(feed.full, pattern: { _, _ in (0, 0, 0) })
-        feed.endMessage()
+        feed.endUpdate()
         XCTAssertEqual(renderer.debugState.presentationTexture?.storageMode, .private, "no PiP: GPU-only")
 
         renderer.setSnapshotsWanted(true)                  // PiP binds (auto pop-out: the Monitor appears)
         XCTAssertNotNil(renderer.snapshotNow())            // t=100
         clock.now = 100.3
         feed.write(feed.full, pattern: { _, _ in (0, 0, 0) })
-        feed.endMessage()                                  // leading
+        feed.endUpdate()                                  // leading
         XCTAssertEqual(renderer.debugState.presentationTexture?.storageMode, .shared, "PiP bound: CPU-readable")
         clock.now = 100.4
         feed.write(VNCPixelRect(x: 0, y: 0, width: 64, height: 48), pattern: redOverBlue)
-        feed.endMessage()                                  // the last update: suppressed, owed
+        feed.endUpdate()                                  // the last update: suppressed, owed
         try await drainMainActor()
         XCTAssertEqual(images.count, 1)
         XCTAssertEqual(scheduled.count, 1)
@@ -713,10 +644,10 @@ final class VNCFramebufferSnapshotTests: XCTestCase {
         renderer.setGPUAllowed(true)
         renderer.setSnapshotsWanted(false)
         feed.write(VNCPixelRect(x: 0, y: 0, width: 4, height: 4), pattern: rendererTestPattern(seed: 5))
-        feed.endMessage()
+        feed.endUpdate()
         let texture = try XCTUnwrap(renderer.debugState.presentationTexture)
         XCTAssertEqual(texture.storageMode, .private)
-        XCTAssertTrue(try readBack(texture, metal: metal) == feed.surfaceBytes, "copied in full into the new texture")
+        XCTAssertTrue(try readBack(texture, metal: metal) == feed.surface.bytes, "copied in full into the new texture")
     }
 
     /// Both snapshot sources give the remote screen the right way up: the
@@ -727,15 +658,15 @@ final class VNCFramebufferSnapshotTests: XCTestCase {
         let renderer = makeRenderer(metal: metal)
         var images: [CGImage] = []
         renderer.onSnapshot = { image, _ in images.append(image) }
-        let feed = VNCRendererFeed(renderer: renderer, width: 64, height: 48)
+        let feed = try PlainSurfaceFeed(renderer: renderer, width: 64, height: 48)
         feed.write(feed.full, pattern: redOverBlue)
-        feed.endMessage()
+        feed.endUpdate()
 
         let bound = try XCTUnwrap(renderer.snapshotNow(), "from the presentation texture")
         renderer.setSnapshotsWanted(true)
         clock.now += 1
         feed.write(VNCPixelRect(x: 0, y: 40, width: 4, height: 4), pattern: redOverBlue)
-        feed.endMessage()
+        feed.endUpdate()
         try await drainMainActor()
         let leading = try XCTUnwrap(images.first, "from the IOSurface")
         for image in [bound, leading] {
@@ -760,7 +691,7 @@ final class VNCFramebufferSnapshotTests: XCTestCase {
         let renderer = makeRenderer(metal: metal)
         var images: [CGImage] = []
         renderer.onSnapshot = { image, _ in images.append(image) }
-        let feed = VNCRendererFeed(renderer: renderer, width: 64, height: 48)
+        let feed = try PlainSurfaceFeed(renderer: renderer, width: 64, height: 48)
         renderer.setGPUAllowed(false)
         renderer.setSnapshotsWanted(true)
         let gpuWork = renderer.debugState.gpuWork
@@ -769,13 +700,13 @@ final class VNCFramebufferSnapshotTests: XCTestCase {
         }
 
         feed.write(feed.full, pattern: redOverBlue)
-        feed.endMessage()                                  // leading: from the IOSurface
+        feed.endUpdate()                                  // leading: from the IOSurface
         try await drainMainActor()
         XCTAssertEqual(images.count, 1)
         XCTAssertEqual(renderer.debugState.gpuWork, gpuWork, "the leading snapshot used no GPU")
         clock.now += 0.1
         feed.write(feed.full, pattern: blueOverRed)
-        feed.endMessage()                                  // suppressed: owed to a trailing pass
+        feed.endUpdate()                                  // suppressed: owed to a trailing pass
         try await drainMainActor()
         XCTAssertEqual(images.count, 1)
         let beforeBackgroundTrailing = renderer.debugState.gpuWork
@@ -790,13 +721,13 @@ final class VNCFramebufferSnapshotTests: XCTestCase {
         renderer.setGPUAllowed(true)
         clock.now += 1
         feed.write(feed.full, pattern: redOverBlue)
-        feed.endMessage()                                  // leading: Core Image
+        feed.endUpdate()                                  // leading: Core Image
         try await drainMainActor()
         let foregroundLeading = renderer.debugState.gpuWork
         XCTAssertGreaterThan(foregroundLeading, gpuWork, "a foreground copy and snapshot count")
         clock.now += 0.1
         feed.write(feed.full, pattern: redOverBlue)
-        feed.endMessage()
+        feed.endUpdate()
         try await drainMainActor()
         let beforeTrailing = renderer.debugState.gpuWork
         clock.now += 0.2
@@ -886,9 +817,9 @@ final class VNCCanvasGeometryTests: XCTestCase {
     /// not.
     func testMetalViewIsTheFittedRectAndLinesUpWithTheCursorAtEveryZoom() throws {
         let metal = try metalOrSkip()
-        let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 1920, height: 1080)
+        let feed = try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 1920, height: 1080)
         feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-        feed.endMessage()
+        feed.endUpdate()
         let canvas = makeCanvas()
         canvas.attach(renderer: feed.renderer)
         let pixel = CGPoint(x: 1500, y: 300)
@@ -927,7 +858,7 @@ final class VNCCanvasGeometryTests: XCTestCase {
     /// arrives, wakes on the next frame, and never keeps the canvas alive.
     func testDisplayLinkFollowsTheWindowTheAppAndTheFrames() async throws {
         let metal = try metalOrSkip()
-        let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 64, height: 48)
+        let feed = try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 64, height: 48)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene, "the test host's scene")
         let window = UIWindow(windowScene: scene)
         weak var weakCanvas: VNCCanvasScrollView?
@@ -949,7 +880,7 @@ final class VNCCanvasGeometryTests: XCTestCase {
             XCTAssertFalse(canvas.isDisplayLinkRunning, "idle with no frame")
             // …and the next frame wakes it.
             feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-            feed.endMessage()
+            feed.endUpdate()
             for _ in 0..<50 where !canvas.isDisplayLinkRunning {
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
@@ -1073,9 +1004,9 @@ final class VNCCanvasGeometryTests: XCTestCase {
         let laptop = CGSize(width: 669, height: 353.5)
         for (mode, control) in [(VNCPointerMode.touch, false), (.trackpad, true), (.touch, true)] {
             let label = "\(mode), Control \(control)"
-            let feed = VNCRendererFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 1920, height: 1080)
+            let feed = try PlainSurfaceFeed(renderer: VNCFramebufferRenderer(metal: metal), width: 1920, height: 1080)
             feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-            feed.endMessage()
+            feed.endUpdate()
             let canvas = VNCCanvasScrollView(frame: CGRect(origin: .zero, size: upright))
             // In the app the canvas sits below the bars; here, at the window's
             // top, the status bar's safe area would offset the content.
@@ -1127,7 +1058,7 @@ final class VNCCanvasGeometryTests: XCTestCase {
 
             XCTAssertTrue(canvas.isDisplayLinkRunning, "still in its window: the same link runs on")
             feed.write(feed.full, pattern: rendererTestPattern(seed: 2))
-            feed.endMessage()
+            feed.endUpdate()
             XCTAssertTrue(feed.renderer.debugState.frameReady)
             canvas.presentFrame(at: CACurrentMediaTime())
             XCTAssertFalse(feed.renderer.debugState.frameReady, "the next frame was presented after the fold")
@@ -1263,99 +1194,92 @@ final class VNCCanvasGeometryTests: XCTestCase {
 
 @MainActor
 final class VNCMonitorReleaseTests: XCTestCase {
-    /// The adapter as in the app, driven through the SDK's own receive step
-    /// (scripted bytes, no socket), copying into the renderer: once the
-    /// owners let go, nothing is left: adapter, renderer, framebuffer, surface.
     private final class WeakReferences {
         weak var session: VNCMonitorSession?
-        weak var adapter: RoyalVNCConnectionAdapter?
+        weak var backend: (any RemoteDesktopBackend)?
         weak var renderer: VNCFramebufferRenderer?
-        weak var framebuffer: VNCFramebuffer?
+        weak var framebuffer: PlainFrameSurface?
         weak var surface: IOSurface?
 
-        var allGone: Bool { session == nil && adapter == nil && renderer == nil && framebuffer == nil && surface == nil }
+        var allGone: Bool { session == nil && backend == nil && renderer == nil && framebuffer == nil && surface == nil }
     }
 
-    /// Polls for up to 5 s: the SDK's and the adapter's tasks let go on their
-    /// own schedule.
+    /// Allow up to five seconds for pending backend and GPU tasks to finish.
     private func waitUntilReleased(_ references: WeakReferences) async throws {
         for _ in 0..<100 where !references.allGone {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
     }
 
-    private func copyOneMessage(into references: WeakReferences) async throws {
-        let server = Server(name: "studio", host: "example.invalid", username: "", kind: .vncMonitor,
+    private func copyOneMessage(into references: WeakReferences) throws {
+        let server = Server(name: "fixture", host: "127.0.0.1", port: 0, username: "", kind: .vncMonitor,
                             vncAuthMethod: VNCAuthMethod.none)
-        let adapter = RoyalVNCConnectionAdapter(server: server)
+        let backend = VNCBackendFactory.makeBackend(for: server)
         let renderer = VNCFramebufferRenderer()
-        adapter.frameSink = renderer
-        let sdk = VNCFramebufferUpdateFixture.makeConnection()
-        adapter.installFramebufferUpdateHandler(on: sdk)
-        let framebuffer = try VNCFramebufferUpdateFixture.makeFramebuffer(for: sdk)
-        sdk.delegate = adapter
-        adapter.connection(sdk, didCreateFramebuffer: framebuffer)
-        try await sdk.receiveFramebufferUpdate(from: ScriptedVNCReader(VNCFramebufferUpdateFixture.messageBody()),
-                                               framebuffer: framebuffer)
+        backend.frameSink = renderer
+        let sink = try XCTUnwrap(backend.frameSink)
+        let framebuffer = try PlainFrameSurface(width: 64, height: 48)
+        framebuffer.write(VNCPixelRect(x: 0, y: 0, width: 64, height: 48), pattern: rendererTestPattern(seed: 1))
+        sink.attach(source: backend)
+        sink.framebufferDidChange(framebuffer, source: backend)
+        sink.framebufferDidUpdate(framebuffer, x: 0, y: 0, width: 64, height: 48, source: backend)
+        sink.framebufferUpdateDidEnd(source: backend)
+        XCTAssertTrue(renderer.debugState.frameReady)
         if VNCMetalContext.shared != nil {
             XCTAssertNotNil(renderer.debugState.presentationTexture, "the message was copied")
             XCTAssertTrue(renderer.debugState.hasSurfaceTexture, "through a texture on the IOSurface")
         }
-        references.adapter = adapter
+        references.backend = backend
         references.renderer = renderer
         references.framebuffer = framebuffer
         references.surface = framebuffer.ioSurface
     }
 
-    /// The adapter as in the app, driven through the SDK's own receive step
-    /// (scripted bytes, no socket), copying into the renderer: once the
-    /// owners let go, nothing is left: adapter, renderer, framebuffer, and
-    /// the IOSurface the renderer's texture wrapped.
-    func testAdapterRendererFramebufferAndSurfaceAreReleased() async throws {
+    /// All owners go away after a complete update through the backend's sink.
+    func testBackendRendererFramebufferAndSurfaceAreReleased() async throws {
         let references = WeakReferences()
-        try await copyOneMessage(into: references)
+        try autoreleasepool { try copyOneMessage(into: references) }
         try await waitUntilReleased(references)
-        XCTAssertNil(references.adapter)
+        XCTAssertNil(references.backend)
         XCTAssertNil(references.renderer)
         XCTAssertNil(references.framebuffer)
         XCTAssertNil(references.surface, "no texture keeps the IOSurface alive")
     }
 
     private func connectAndClose(into references: WeakReferences) async throws {
-        // Port 1 on loopback: refused at once, nothing listens there.
-        let server = Server(name: "dead", host: "127.0.0.1", port: 1, username: "", kind: .vncMonitor,
+        // Port zero fails validation before creating a socket.
+        let server = Server(name: "dead", host: "127.0.0.1", port: 0, username: "", kind: .vncMonitor,
                             vncAuthMethod: VNCAuthMethod.none)
         let session = VNCMonitorSession(
             server: server, passwords: PasswordStore(secrets: InMemorySecretStore()),
             makeConnection: { [references] server in
-                let adapter = RoyalVNCConnectionAdapter(server: server)
-                references.adapter = adapter
-                return adapter
+                let backend = VNCBackendFactory.makeBackend(for: server)
+                references.backend = backend
+                return backend
             }
         )
         references.session = session
         references.renderer = session.framebufferRenderer
         session.connect()
-        XCTAssertTrue(references.adapter?.frameSink === session.framebufferRenderer,
+        XCTAssertTrue(references.backend?.frameSink === session.framebufferRenderer,
                       "the session hands its renderer to the connection before connecting")
         for _ in 0..<100 {
             if case .failed = session.state { break }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         guard case .failed = session.state else {
-            return XCTFail("a refused connection fails, got \(session.state)")
+            return XCTFail("an invalid port fails, got \(session.state)")
         }
         session.close()
     }
 
-    /// A whole session with the real adapter and SDK, through a refused
-    /// connection to close: session, adapter and renderer all go.
-    func testSessionAdapterAndRendererAreReleasedAfterClose() async throws {
+    /// Invalid endpoint, delivered failure, explicit close, then deallocation.
+    func testSessionBackendAndRendererAreReleasedAfterClose() async throws {
         let references = WeakReferences()
         try await connectAndClose(into: references)
         try await waitUntilReleased(references)
         XCTAssertNil(references.session)
-        XCTAssertNil(references.adapter)
+        XCTAssertNil(references.backend)
         XCTAssertNil(references.renderer)
     }
 
@@ -1371,14 +1295,14 @@ final class VNCMonitorReleaseTests: XCTestCase {
             server: Server(name: "studio", host: "example.invalid", username: "", kind: .vncMonitor,
                            vncAuthMethod: VNCAuthMethod.none),
             passwords: PasswordStore(secrets: InMemorySecretStore()),
-            makeConnection: { RoyalVNCConnectionAdapter(server: $0) },
+            makeConnection: { VNCBackendFactory.makeBackend(for: $0) },
             framebufferRenderer: renderer
         )
-        let feed = VNCRendererFeed(renderer: renderer, width: 64, height: 48)
+        let feed = try PlainSurfaceFeed(renderer: renderer, width: 64, height: 48)
         weak var texture: MTLTexture?
         autoreleasepool {
             feed.write(feed.full, pattern: rendererTestPattern(seed: 1))
-            feed.endMessage()
+            feed.endUpdate()
             texture = renderer.debugState.presentationTexture
         }
         XCTAssertNotNil(texture)
@@ -1389,7 +1313,7 @@ final class VNCMonitorReleaseTests: XCTestCase {
         XCTAssertFalse(renderer.debugState.frameReady)
 
         feed.write(feed.full, pattern: rendererTestPattern(seed: 2))
-        feed.endMessage()
+        feed.endUpdate()
         XCTAssertNil(renderer.debugState.presentationTexture, "a late message from the closed connection")
         withExtendedLifetime(session) {}
     }

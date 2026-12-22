@@ -12,34 +12,29 @@ import RemoteCore
 final class PlusARDSwitchTests: XCTestCase {
     private let suiteName = "PlusARDSwitchTests"
     private var defaults: UserDefaults!
-    private var savedChoices: [String: Any] = [:]
+    private var savedChoice: Any?
     private var fileURL: URL!
 
     override func setUp() {
         super.setUp()
         defaults = UserDefaults(suiteName: suiteName)
         defaults.removePersistentDomain(forName: suiteName)
-        for key in [VNCBackendChoice.defaultsKey, VNCMacBackendChoice.defaultsKey] {
-            savedChoices[key] = UserDefaults.standard.object(forKey: key)
-        }
+        savedChoice = UserDefaults.standard.object(forKey: VNCMacBackendChoice.defaultsKey)
         fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("servers-\(UUID().uuidString).json")
     }
 
     override func tearDown() {
         defaults.removePersistentDomain(forName: suiteName)
-        for key in [VNCBackendChoice.defaultsKey, VNCMacBackendChoice.defaultsKey] {
-            if let value = savedChoices[key] {
-                UserDefaults.standard.set(value, forKey: key)
-            } else {
-                UserDefaults.standard.removeObject(forKey: key)
-            }
+        if let savedChoice {
+            UserDefaults.standard.set(savedChoice, forKey: VNCMacBackendChoice.defaultsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: VNCMacBackendChoice.defaultsKey)
         }
         try? FileManager.default.removeItem(at: fileURL)
         super.tearDown()
     }
 
-    private func choose(others: VNCBackendChoice, macs: VNCMacBackendChoice) {
-        UserDefaults.standard.set(others.rawValue, forKey: VNCBackendChoice.defaultsKey)
+    private func choose(_ macs: VNCMacBackendChoice) {
         UserDefaults.standard.set(macs.rawValue, forKey: VNCMacBackendChoice.defaultsKey)
     }
 
@@ -65,10 +60,37 @@ final class PlusARDSwitchTests: XCTestCase {
             XCTAssertEqual(VNCMacBackendChoice.stored(in: defaults), .sameAsOthers, unknown)
         }
         XCTAssertEqual(VNCMacBackendChoice.allCases, [.sameAsOthers, .plusARD])
-        XCTAssertEqual(VNCMacBackendChoice.plusARD.label, "PlusARD (ours, new)")
-        // PlusARD is not a choice for other computers.
-        defaults.set("plusard", forKey: VNCBackendChoice.defaultsKey)
-        XCTAssertEqual(VNCBackendChoice.stored(in: defaults), .royalVNC)
+        XCTAssertEqual(VNCMacBackendChoice.allCases.map(\.label), ["Same as other monitors", "Encrypted (new)"],
+                       "what each does, and no client's name")
+    }
+
+    /// Build 80 stored which VNC client a monitor uses. There is one now:
+    /// whatever that key holds changes nothing and is left alone, and the Mac
+    /// choice stored beside it still counts.
+    func testTheStoredChoiceOfTheRemovedSwitchIsIgnored() {
+        var pc = mac()
+        pc.vncHostKind = .vnc
+        let removedKey = "vncBackendChoice"
+        let before = UserDefaults.standard.object(forKey: removedKey)
+        defer {
+            if let before {
+                UserDefaults.standard.set(before, forKey: removedKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: removedKey)
+            }
+        }
+        for stale: Any in ["royalvnc", "plusrfb", "plusard", "", 7] {
+            defaults.set(stale, forKey: removedKey)
+            defaults.set("plusard", forKey: VNCMacBackendChoice.defaultsKey)
+            XCTAssertEqual(AppSettings(defaults: defaults).vncMacBackend, .plusARD, "\(stale)")
+            defaults.removeObject(forKey: VNCMacBackendChoice.defaultsKey)
+            XCTAssertEqual(AppSettings(defaults: defaults).vncMacBackend, .sameAsOthers, "\(stale)")
+
+            UserDefaults.standard.set(stale, forKey: removedKey)
+            choose(.sameAsOthers)
+            XCTAssertEqual(typeName(VNCMacBackendChoice.backend(for: mac())), "PlusRFBBackend", "\(stale)")
+            XCTAssertEqual(typeName(VNCMacBackendChoice.backend(for: pc)), "PlusRFBBackend", "\(stale)")
+        }
     }
 
     func testAppSettingsWritesTheMacChoice() {
@@ -82,20 +104,18 @@ final class PlusARDSwitchTests: XCTestCase {
     func testOnlyAMacMonitorGetsPlusARD() {
         var other = mac()
         other.vncHostKind = .vnc
-        choose(others: .royalVNC, macs: .plusARD)
-        XCTAssertEqual(typeName(VNCBackendChoice.backend(for: mac())), "PlusARDBackend")
-        XCTAssertTrue(VNCBackendChoice.backend(for: other) is RoyalVNCConnectionAdapter)
+        choose(.plusARD)
+        XCTAssertEqual(typeName(VNCMacBackendChoice.backend(for: mac())), "PlusARDBackend")
+        XCTAssertEqual(typeName(VNCMacBackendChoice.backend(for: other)), "PlusRFBBackend")
         // A monitor saved before the kind existed, with the Mac sign-in.
         var old = mac()
         old.vncHostKind = nil
-        XCTAssertEqual(typeName(VNCBackendChoice.backend(for: old)), "PlusARDBackend")
+        XCTAssertEqual(typeName(VNCMacBackendChoice.backend(for: old)), "PlusARDBackend")
 
         // Unless PlusARD is chosen, a Mac gets what every monitor gets, as
         // before PlusARD existed.
-        choose(others: .plusRFB, macs: .sameAsOthers)
-        XCTAssertEqual(typeName(VNCBackendChoice.backend(for: mac())), "PlusRFBBackend")
-        choose(others: .royalVNC, macs: .sameAsOthers)
-        XCTAssertTrue(VNCBackendChoice.backend(for: mac()) is RoyalVNCConnectionAdapter)
+        choose(.sameAsOthers)
+        XCTAssertEqual(typeName(VNCMacBackendChoice.backend(for: mac())), "PlusRFBBackend")
     }
 
     func testWhatPlusARDIsToldAboutAMac() {
@@ -150,7 +170,7 @@ final class PlusARDSwitchTests: XCTestCase {
         let manager = VNCMonitorManager(passwords: PasswordStore(secrets: InMemorySecretStore()),
                                         serverStore: store,
                                         makeConnection: { server in
-                                            let backend = VNCBackendChoice.backend(for: server)
+                                            let backend = VNCMacBackendChoice.backend(for: server)
                                             built.append(backend)
                                             return backend
                                         })
@@ -158,7 +178,7 @@ final class PlusARDSwitchTests: XCTestCase {
     }
 
     func testTheRecordIsSavedWhenPlusARDLearnsItNotAtConnected() throws {
-        choose(others: .royalVNC, macs: .plusARD)
+        choose(.plusARD)
         let (manager, store, built) = harness()
         let server = mac()
         store.add(server)
@@ -187,7 +207,7 @@ final class PlusARDSwitchTests: XCTestCase {
     }
 
     func testTheQuietRetryAndAnEditKeepTheRecord() throws {
-        choose(others: .royalVNC, macs: .plusARD)
+        choose(.plusARD)
         let (manager, store, built) = harness()
         let server = mac()
         store.add(server)
@@ -199,14 +219,14 @@ final class PlusARDSwitchTests: XCTestCase {
 
         // The tester leaves PlusARD while the Monitor is up; the link drops:
         // the quiet retry is PlusARD again, with the record.
-        choose(others: .royalVNC, macs: .sameAsOthers)
+        choose(.sameAsOthers)
         session.backend(first, didChangeState: .disconnected(RemoteBackendError(.connection, message: "Lost.")))
         XCTAssertEqual(session.state, .reconnecting)
-        XCTAssertEqual(session.frameTelemetry.report().backend, "plusard")
+        XCTAssertEqual(session.frameTelemetry.report().backend, "screen-sharing")
         XCTAssertEqual(built().count, 1, "the quiet retry does not ask the factory")
 
         // An edit saved from a copy taken before the record was learnt.
-        choose(others: .royalVNC, macs: .plusARD)
+        choose(.plusARD)
         var edit = server
         edit.vncQuality = .fast
         manager.saveEdited(edit, in: store)
@@ -215,8 +235,58 @@ final class PlusARDSwitchTests: XCTestCase {
         XCTAssertEqual(store.server(for: server.id)?.macHostRecord?.hasProvedAccount, true)
     }
 
+    /// The other way round: a Mac monitor that is up on the client every
+    /// monitor has keeps it over a drop, whatever Settings names by then, and
+    /// every connect a person starts (a Quality save, Retry) takes the
+    /// setting.
+    func testTheQuietRetryKeepsTheBackendThatDropped() throws {
+        choose(.sameAsOthers)
+        let (manager, _, built) = harness()
+        let server = mac()
+        let session = manager.open(server: server)
+        defer { manager.close(session) }
+        let first = try XCTUnwrap(built().first)
+        session.backend(first, didChangeState: .connected)
+
+        choose(.plusARD)
+        let blip = RemoteBackendError(.connection, message: "The network connection was lost.")
+        session.backend(first, didChangeState: .disconnected(blip))
+        XCTAssertEqual(session.state, .reconnecting, "the one quiet retry")
+        XCTAssertEqual(session.frameTelemetry.report().backend, "vnc",
+                       "a reconnect nobody asked for moved the Monitor to the backend Settings names now")
+        XCTAssertEqual(built().count, 1)
+
+        var faster = server
+        faster.vncQuality = .fast
+        session.reconnect(applying: faster)
+        XCTAssertEqual(session.state, .reconnecting)
+        XCTAssertEqual(session.frameTelemetry.report().backend, "screen-sharing")
+
+        session.backend(try XCTUnwrap(built().last),
+                        didChangeState: .disconnected(RemoteBackendError(.connection, message: "Refused.")))
+        XCTAssertEqual(session.state, .failed("Refused."), "no second quiet retry before the connection was up")
+        choose(.sameAsOthers)
+        session.retry()
+        XCTAssertEqual(session.state, .connecting)
+        XCTAssertEqual(session.frameTelemetry.report().backend, "vnc")
+    }
+
+    /// An orderly close is retried with the backend that ran, too.
+    func testAnOrderlyCloseIsRetriedWithTheBackendThatRan() throws {
+        choose(.plusARD)
+        let (manager, _, built) = harness()
+        let session = manager.open(server: mac())
+        defer { manager.close(session) }
+        let first = try XCTUnwrap(built().first)
+        session.backend(first, didChangeState: .connected)
+        choose(.sameAsOthers)
+        session.backend(first, didChangeState: .disconnected(nil))
+        XCTAssertEqual(session.state, .reconnecting)
+        XCTAssertEqual(session.frameTelemetry.report().backend, "screen-sharing")
+    }
+
     func testARecordFromAConnectionToAnOldAddressIsNotKept() throws {
-        choose(others: .royalVNC, macs: .plusARD)
+        choose(.plusARD)
         let (manager, store, built) = harness()
         let server = mac()
         store.add(server)
