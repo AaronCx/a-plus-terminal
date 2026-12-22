@@ -57,8 +57,33 @@ In the first build after 79, App Store and TestFlight alike:
   in the half-height pose; it then shows a little smaller there, and stays
   that size when you unfold.
 
+In build 81, App Store and TestFlight alike:
+
+- **Monitor: a VNC client of our own.** Every monitor now connects with the
+  app's own client in place of the third-party one. At Sharp and Balanced
+  the colours are exact, where the old one could be slightly off. Pictures
+  took 2.5 to 5 times the data of before in the one comparison so far, against
+  a Windows server, so choose Fast on a slow connection; better compression
+  is to come.
+- **Hosts that offer only MS-Logon II or only Tight's own sign-in** can no
+  longer sign in: the old client knew these two, the new one does not. The
+  Monitor says that the host offers no sign-in this app supports. Choose
+  another sign-in method in the server's settings, for example a VNC password.
+- **Your account's password stays home.** When a host asks for a VNC password
+  only and the monitor signs in with a name and a password, the app does not
+  send that password any more. It says so, and tells you what to choose in
+  Edit Monitor if the saved password is a VNC password.
+- **Monitor: one quiet reconnect, also when the host hangs up.** A host that
+  closes a running session is reconnected to once. If it closes the new one
+  soon after, the Monitor says so and waits for your Retry.
+
 The rest is compiled out of the 1.0.4 and 1.0.5 App Store builds; TestFlight
 builds from `develop` carry it.
+
+- **Monitor: encrypted Screen Sharing for Macs (diagnostics).** Settings →
+  Diagnostics → Mac monitor backend → Encrypted (new) signs in to a Mac with
+  Apple's own Screen Sharing sign-in and encrypts the session. Off by
+  default; TestFlight (beta) builds only.
 
 - **Scroll trace (diagnostics):** Settings → Diagnostics → Scroll trace
   records, on this iPhone only, how each recent swipe was routed and what it

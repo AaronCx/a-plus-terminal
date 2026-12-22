@@ -3,8 +3,9 @@
 a+Terminal uses only **standard, published encryption algorithms**: for SSH,
 and for signing in to the computer the Monitor watches. It contains no
 proprietary algorithm. Part of that cryptography is not the operating
-system's: the SSH library brings a copy of BoringSSL, and the VNC library has
-DES and AES of its own. The fact sheet below lists it.
+system's: the SSH library brings a copy of BoringSSL, and our own VNC client
+does the big-number arithmetic of one login itself. The fact sheet below
+lists it.
 
 ## What Apple asks for
 
@@ -49,7 +50,7 @@ to arrive by 1 February for the year before
 ([BIS, annual self-classification](https://www.bis.gov/learn-support/encryption/annual-self-classification)),
 so for 2026 by 1 February 2027.
 
-## What cryptography the app contains (fact sheet, 2026-12-16)
+## What cryptography the app contains (fact sheet, 2026-12-16, last changed 2026-12-21)
 
 All of it is standard, published algorithms, used for authentication and for
 SSH; none of it is proprietary.
@@ -60,14 +61,14 @@ template of `project.yml`):
 | Where | What | Used for |
 |---|---|---|
 | Citadel 0.12.1, SwiftNIO SSH 0.3.6, swift-crypto 3.15.1 | On Apple platforms swift-crypto's `Crypto` module is Apple's CryptoKit. Its `_CryptoExtras` module, which Citadel links, compiles the BoringSSL copy that swift-crypto vendors into the app. Citadel imports that BoringSSL directly in 8 source files (RSA, AES, Diffie-Hellman group 14 with SHA-1 and with SHA-256, its Diffie-Hellman helpers, bcrypt, OpenSSH keys, certificates), has a C target of its own for bcrypt (`CCitadelBcrypt`), and uses the BigInt package (attaswift BigInt 5.7.0) in 6 source files | the SSH connections the user opens: key exchange, encryption of the session, keys and passwords |
-| RoyalVNCKit 1.1.0, vendored in `Vendor/royalvnc` | DES in C (its `d3des` target), used by VNC password authentication and by UltraVNC's MS-Logon II login; the CryptoSwift fork it depends on (pinned to revision `a59b4d91ebb22011656c830f874fe7152e183a57`) for MD5, AES-128 in ECB mode and big-integer arithmetic, used only by its Apple Diffie-Hellman login (security type 30); and a 64-bit Diffie-Hellman of the kit's own for MS-Logon II (`UltraVNCBigNum`: a modular multiplication and exponentiation the kit wrote itself, with no library behind it). So the app already contains a modular exponentiation that is not the operating system's | signing in to the computer the Monitor watches. The VNC session itself is not encrypted |
-| [a-plus-vnc](https://github.com/AaronCx/a-plus-vnc), product `RemoteCore` | none | the interface the Monitor talks to |
+| [a-plus-vnc](https://github.com/AaronCx/a-plus-vnc), product `PlusRFB`, our own VNC client | DES, MD5 and AES-128 in ECB mode, all from the operating system (CommonCrypto and CryptoKit), and a modular exponentiation of our own (`BigUInt`), which the operating system does not offer. Details below | signing in to the computer the Monitor watches: the VNC password response (DES), and a Mac's account login of security type 30 (the rest). The VNC session itself is not encrypted |
+| a-plus-vnc, product `RemoteCore` | none | the interface the Monitor talks to |
 
 **In the beta target only:** Meshyy (Aaron's own package) imports Apple's
 CryptoKit and Security, in `MeshyyConnection.swift` and `TokenStore.swift`.
 
-**What pull request 4d of step 4 adds** (the account login of a Mac in our
-own VNC client, PlusRFB):
+**PlusRFB's logins in detail** (the account login of a Mac came with pull
+request 4d of step 4):
 
 - The Diffie-Hellman login of security type 30, written by us: a modular
   exponentiation of our own (`BigUInt`, Montgomery multiplication with a
@@ -82,21 +83,19 @@ own VNC client, PlusRFB):
   encrypted, and no user data is.
 - PlusRFB already had, from pull request 4b, the VNC password response,
   with DES from CommonCrypto.
-- **Where it ships.** The beta target (TestFlight) links PlusRFB, behind a
-  beta-only switch in Settings, Diagnostics (pull request 4c). The App Store
-  target does not: `scripts/check-no-meshyy.sh` refuses its name in that
-  binary. It gets PlusRFB only with step 5, when PlusRFB replaces
-  RoyalVNCKit. At that point
-  RoyalVNCKit's own DES and 64-bit exponentiation, and CryptoSwift's MD5,
-  AES and big-integer code, leave the app, and the system's DES, MD5 and AES
-  plus our own exponentiation take their place.
+- **Where it ships.** In both app targets since 2026-12-21 (step 5), when
+  PlusRFB replaced the third-party client RoyalVNCKit 1.1.0. That client's
+  own DES in C and its 64-bit Diffie-Hellman for UltraVNC's MS-Logon II, and
+  the MD5, AES and big-integer code of the CryptoSwift fork it brought, left
+  the app with it. The system's DES, MD5 and AES plus our own exponentiation
+  took their place. Every App Store release up to 1.0.4 has the old code.
 
 **What this changes:** nothing in the answers above. Our own exponentiation
 is a standard, published algorithm that the operating system does not offer,
 so it belongs to the same row of Apple's table as what is there already.
 
 **What pull request 6c of step 6 adds** (stage A1 of our own Apple Screen
-Sharing client, PlusARD, `Packages/PlusRemote/Sources/PlusARD`): Apple's
+Sharing client, PlusARD, `Sources/PlusARD` in a-plus-vnc): Apple's
 login of type 33 and Apple's encrypted session. Every cipher and digest is
 the operating system's; our own code is the big-number arithmetic.
 
@@ -115,15 +114,16 @@ the operating system's; our own code is the big-number arithmetic.
   encrypted. The algorithms are standard and published; the protocol that
   puts them together is Apple's own Screen Sharing protocol, which Apple
   does not publish.
-- **Where it ships:** nowhere yet. No app target links PlusARD; the package
-  builds it and its tests run in CI. A later pull request (6e) links it into
-  the beta target, and that one waits for Aaron's answer on this document,
-  because the beta target shares the Info.plist that declares
-  `ITSAppUsesNonExemptEncryption` `NO`.
+- **Where it ships:** the beta target (TestFlight) links PlusARD since pull
+  request 6e, behind Settings, Diagnostics, Mac monitor backend, which is off
+  by default. The App Store target does not: `scripts/check-no-meshyy.sh`
+  refuses its name in that binary. Both targets share the Info.plist that
+  declares `ITSAppUsesNonExemptEncryption` `NO`. Build 80 does not have it.
 
 **What this changes:** the answers above are left as they are; whether a
 session the app encrypts itself, in a protocol of Apple's, changes any of
-them is Aaron's to decide before PlusARD ships in any build.
+them is Aaron's to decide before the first build with PlusARD is uploaded,
+TestFlight included. No answer is recorded here yet.
 
 ## Note: open-source basis (optional, not required)
 
