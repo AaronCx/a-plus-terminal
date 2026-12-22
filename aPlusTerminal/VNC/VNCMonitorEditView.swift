@@ -246,11 +246,11 @@ struct VNCMonitorEditView: View {
     #endif
 
     /// Fast is 16 bits a pixel with the VNC client. PlusARD (beta) shows
-    /// every quality in full colour.
+    /// every quality in full colour, and no video with Fast.
     private var qualityFooterText: String {
         #if MESHYY
         if hostKind == .mac, VNCMacBackendChoice.current == .plusARD {
-            return "Sharp uses more data. Fast suits slow connections."
+            return "On the same network, Sharp and Balanced show a newer Mac as video, at up to 60 pictures a second. Fast uses less data and shows no video."
         }
         #endif
         return "Sharp uses more data. Fast suits slow connections and shows fewer colors."
