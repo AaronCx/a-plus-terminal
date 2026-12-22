@@ -402,23 +402,16 @@ struct VNCMonitorScreen: View {
                 message: message,
                 primaryLabel: "Retry",
                 onPrimary: { session.retry() },
-                onClose: { closeSession() },
-                unencryptedRetry: unencryptedRetry
+                onClose: { closeSession() }
             )
+            #if MESHYY
+            // Only when the backend's error carried the offer (PlusARD).
+            .offering(unencryptedRetry: session.failureOffersUnencryptedRetry
+                ? { session.retryWithoutEncryption() } : nil)
+            #endif
         case .connected, .closed:
             EmptyView()
         }
-    }
-
-    /// The failure card's offer of a session that is not encrypted: only
-    /// when the backend's error carried it (PlusARD, beta builds).
-    private var unencryptedRetry: (() -> Void)? {
-        #if MESHYY
-        guard session.failureOffersUnencryptedRetry else { return nil }
-        return { session.retryWithoutEncryption() }
-        #else
-        return nil
-        #endif
     }
 
     private func statusCard(@ViewBuilder content: () -> some View) -> some View {
@@ -473,8 +466,16 @@ private struct VNCStateCard: View {
     let primaryLabel: String
     var onPrimary: () -> Void
     var onClose: () -> Void
+    #if MESHYY
     /// Set: the card also offers one connection without encryption.
     var unencryptedRetry: (() -> Void)?
+
+    func offering(unencryptedRetry: (() -> Void)?) -> VNCStateCard {
+        var card = self
+        card.unencryptedRetry = unencryptedRetry
+        return card
+    }
+    #endif
 
     var body: some View {
         VStack(spacing: 16) {

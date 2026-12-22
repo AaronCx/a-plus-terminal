@@ -26,9 +26,10 @@
 #      overlay: its Settings copy and its type and symbol names
 #      (VNCFrameTelemetry, VNCTelemetryOverlay, vncTelemetryOverlay); and for
 #      PlusARD, our own Apple Screen Sharing client, every symbol, type name
-#      and string of the module, with its Mac monitor switch (its Settings
-#      label and its type, VNCMacBackendChoice), until 6f makes it the Mac's
-#      default. PlusRFB, our own VNC client, is in both builds and is not
+#      and string of the module, its Mac monitor switch (its Settings label
+#      and its type, VNCMacBackendChoice) and what the Monitor shows only for
+#      it (the Displays menu, the card's offer of plain VNC), until 6f makes
+#      it the Mac's default. PlusRFB, our own VNC client, is in both builds and is not
 #      looked for. The switch between two VNC clients that build 80 had, and
 #      the third-party client behind it, are in no build any more;
 #   3. no Meshyy framework or file anywhere in the bundle;
@@ -98,6 +99,14 @@ copy_needles+=("Monitor telemetry overlay" "frame statistics on the Monitor scre
 # label, 19 bytes, so it also holds on an archive. And the label of the
 # switch between two VNC clients that was beside it until build 80.
 copy_needles+=("Mac monitor backend" "Monitor VNC backend")
+# What the Monitor shows only for PlusARD: the end card's offer of one
+# connection in plain VNC (its label and accessibility id, both longer than
+# 15 bytes), the two values of the pill's Displays menu and the switch's
+# second choice, which hold on a Debug build. The menu's own id is put
+# together at run time and so is in no binary; the session's state behind it
+# is looked for below. 6f deletes these with the PlusARD needles.
+copy_needles+=("Try VNC without encryption" "monitor.tryUnencrypted"
+               "All Displays" "One Display" "Encrypted (new)")
 # Distinctive enough to match in any case — also catches prose such as a
 # privacy-policy paragraph about "the optional scroll trace". The rest are the
 # scroll trace's type/symbol names (ScrollTrace*, scrollTrace*, the tracer, the
@@ -120,8 +129,11 @@ icase_needles+=("vncframetelemetry" "vnctelemetry" "vnc_telemetry")
 # vncMacBackendChoice). The package (https://github.com/AaronCx/a-plus-vnc)
 # names nothing on these lists apart from that module, and only RemoteCore
 # and PlusRFB of it are linked into the App Store target: "plusard" in one of
-# their strings fails here too. 6f deletes both.
-icase_needles+=("plusard" "vncmacbackend")
+# their strings fails here too. The other three are the session's state behind
+# that menu and that offer, by the names only the app has (RemoteCore's own
+# displayChoice, chooseDisplay and offersUnencryptedRetry are in both
+# builds). 6f deletes all five.
+icase_needles+=("plusard" "vncmacbackend" "canchoosedisplay" "currentdisplay" "failureoffersunencryptedretry")
 # The third-party VNC client of 1.0.4, its CryptoSwift fork and the switch
 # between it and our own (VNCBackendChoice): gone from every build.
 icase_needles+=("royalvnc" "cryptoswift" "vncbackendchoice")
