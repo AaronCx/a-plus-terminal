@@ -46,16 +46,59 @@ With agent notifications enabled, a terminal bell or a supported notification se
 
 ### Claude Code usage for Build 81
 
-**The app-side display is ready to try with synthetic data.** There is no live status-line input yet. Running Claude Code over SSH alone leaves the chip hidden. No account connection, shell setup or change to Claude Code settings is required for the tests.
+**Shows real numbers from your own host.** Switch on **Claude Code usage** for a server and paste the short snippet from its set-up page into your Claude Code status line script. The snippet writes your usage limits, context, model name and cost to a private folder on that host. While the terminal is on screen, the app looks at it about every 30 seconds over the existing SSH connection. It is off by default, and the app runs nothing for it until you switch it on.
 
-- **In the terminal**, a fresh reading adds a chip above the keyboard. It can show five-hour and weekly usage, context used, model and cost in USD. At 90% of either usage limit it warns you, and at 100% it marks the limit reached. Context use alone never triggers a warning. Swipe horizontally through a long reading. The chip exposes the warning and values together as one accessibility element for VoiceOver.
-- **Each connection has its own reading.** A new sample replaces the previous one. The app keeps readings in memory only and treats them as fresh for up to five minutes after receipt. A limit disappears sooner if its reset time arrives first. Disconnecting clears the reading. Missing or invalid fields stay hidden.
+Context, model and cost appear only when the app can tell which Claude Code is in the terminal on screen, including the active tmux pane. Otherwise it shows the account's limits alone, or nothing.
+
+- **In the terminal**, a reading adds a chip above the keyboard. It can show five-hour and weekly usage, context used, model and cost in USD. At 90% of either usage limit it warns you, and at 100% it marks the limit reached. Context use alone never triggers a warning. The chip is always one line, so it does not resize your terminal when values change. Swipe horizontally through a long reading. VoiceOver reads the warning and the values together as one element.
+- **Each connection has its own reading.** A new one replaces the previous one. The app keeps readings in memory only. It skips figures the host wrote more than 30 minutes ago, and a reading the app cannot renew disappears after five minutes. A limit disappears sooner if its reset time arrives first. Disconnecting clears the reading. Missing or invalid fields stay hidden.
 - **Live Activity warnings are off by default.** When a session has a reading, **Settings → Usage warnings in Live Activity** offers an opt-in. Once enabled, the switch stays available so you can turn it off even after the reading expires.
-- **The warning deadline is the only usage field shared with the Live Activity.** The compact Dynamic Island can show a warning triangle for the first open session while it is connected. A waiting agent in the displayed sessions takes priority. Model, cost and percentages stay in the terminal. The Home Screen widget receives no usage data.
+- **The warning deadline is the only usage field shared with the Live Activity.** Its small view, such as the one in the Dynamic Island, can show a warning triangle for the first open session while it is connected. A waiting agent in the displayed sessions takes priority. Model, cost and percentages stay in the terminal. The Home Screen widget receives no usage data.
 
-To try it, generate the project as described below. In Xcode, select the `aPlusTerminal` scheme and an iPhone simulator. Run [`ClaudeUsageUITests`](aPlusTerminalUITests/ClaudeUsageUITests.swift) from the Test navigator. The offline test screen shows the chip and the same switch used in Settings. The tests cover resets, larger text and compact layout without creating a real terminal or Live Activity. [Live Activity tests](aPlusTerminalTests/LiveActivityTests.swift) exercise warning delivery separately.
+#### Set it up on your host
 
-The next step is to connect a session-specific status-line source. VoiceOver speech, physical fold behavior and compact Island expiry while the app is suspended still need device checks.
+Add these lines to your status line script, directly under the first line, the one that starts with `#!`. The script must be a shell script (sh, bash, zsh or ksh). It keeps getting its input as before, and `jq` is not needed. The app's set-up page has the same text with a Copy button.
+
+```sh
+# a+Terminal usage chip. Writes only the fields named below to ~/.aplusterminal-usage.
+aplus_in=$(cat)
+(
+  umask 077; d=$HOME/.aplusterminal-usage; p=${CLAUDE_PID:-$PPID}; t=$d/.$p.$$
+  [ -d "$d" ] || mkdir "$d"
+  [ -f "$d/$p" ] || find "$d" -type f -mtime +1 -exec rm -f {} +
+  printf '%s\n' "$aplus_in" | LC_ALL=C sed -n '
+    s/"current_usage":{[^{}]*}//;h
+    s/.*"five_hour":{[^{}]*"used_percentage":\([0-9.]*\)[,}].*/five_hour \1/p;g
+    s/.*"five_hour":{[^{}]*"resets_at":\([0-9]*\)[,}].*/five_hour_resets \1/p;g
+    s/.*"seven_day":{[^{}]*"used_percentage":\([0-9.]*\)[,}].*/seven_day \1/p;g
+    s/.*"seven_day":{[^{}]*"resets_at":\([0-9]*\)[,}].*/seven_day_resets \1/p;g
+    s/.*"context_window":{[^{}]*"used_percentage":\([0-9.]*\)[,}].*/context \1/p;g
+    s/.*"cost":{[^{}]*"total_cost_usd":\([0-9.]*\)[,}].*/cost_usd \1/p;g
+    s/.*"model":{[^{}]*"display_name":"\([A-Za-z0-9 ._()-]*\)"[,}].*/model \1/p
+  ' >"$t" && mv -f "$t" "$d/$p"
+) >/dev/null 2>&1 || :
+exec <<APLUS_END
+$aplus_in
+APLUS_END
+```
+
+If you have no status line script, save the text as `~/.claude/statusline.sh` with `#!/bin/sh` as its first line, make it executable, and add this to `~/.claude/settings.json`:
+
+```json
+"statusLine": { "type": "command", "command": "~/.claude/statusline.sh" }
+```
+
+If your status line runs something else, such as a Python script or a single command, do the same and put your present command on the last line.
+
+The lines write one small file for each running Claude Code to `~/.aplusterminal-usage`, which only your user can read. They write the seven fields named in them and nothing else: no folder, no session text, no account. To remove it all, switch it off in the app and delete the lines and that folder.
+
+#### Limits of the reading
+
+- The host needs `ps`, and `tmux` only if you use it. In zellij, screen or a second SSH session inside the terminal, the app cannot tell which Claude Code is on screen, so it shows the limits alone. The same goes for a session over meshyy.
+- After you switch tmux panes, the chip can take up to 30 seconds to follow.
+- The numbers are as old as Claude Code's own status line.
+
+`scripts/check-claude-usage.sh` runs the lines and the app's look at them in real shells and a real tmux. The [`ClaudeUsageUITests`](aPlusTerminalUITests/ClaudeUsageUITests.swift) cover the chip with synthetic readings, and the set-up page. Numbers from a real SSH host, VoiceOver speech, physical fold behavior and the Live Activity's expiry while the app is suspended still need device checks.
 
 ## Privacy and support
 

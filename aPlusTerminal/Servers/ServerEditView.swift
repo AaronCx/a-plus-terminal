@@ -6,6 +6,7 @@ struct ServerEditView: View {
     @Environment(ServerStore.self) private var serverStore
     @Environment(KeyStore.self) private var keyStore
     @Environment(ProfileStore.self) private var profiles
+    @Environment(AppSettings.self) private var settings
 
     @Environment(PasswordStore.self) private var passwords
 
@@ -22,6 +23,8 @@ struct ServerEditView: View {
     @State private var portText: String
     @State private var authMode: AuthMode
     @State private var passwordText = ""
+    /// nil until the switch is touched. Like every field here it counts on Save.
+    @State private var showsClaudeUsage: Bool?
     @State private var showKeyImport = false
     @State private var createdKey: SSHKey?
     @State private var errorMessage: String?
@@ -148,6 +151,20 @@ struct ServerEditView: View {
                     Text("Override the global defaults for this server. \"Default\" follows Settings.")
                 }
 
+                Section {
+                    Toggle("Claude Code usage", isOn: Binding(
+                        get: { showsClaudeUsage ?? settings.claudeUsageServers.contains(server.id) },
+                        set: { showsClaudeUsage = $0 }
+                    ))
+                    .accessibilityIdentifier("server.claudeUsage")
+                    NavigationLink("Set Up…") {
+                        ClaudeUsageSetupView()
+                    }
+                    .accessibilityIdentifier("server.claudeUsageSetup")
+                } footer: {
+                    Text("Shows usage limits, context, model and cost above the keyboard while Claude Code runs. Needs a short addition to your status line script on this server.")
+                }
+
                 if let keyID = server.keyID, let key = keyStore.key(for: keyID) {
                     Section("Public Key") {
                         PublicKeyRow(key: key)
@@ -236,6 +253,11 @@ struct ServerEditView: View {
             serverStore.add(server)
         } else {
             serverStore.update(server)
+        }
+        if showsClaudeUsage == true {
+            settings.claudeUsageServers.insert(server.id)
+        } else if showsClaudeUsage == false {
+            settings.claudeUsageServers.remove(server.id)
         }
         dismiss()
     }

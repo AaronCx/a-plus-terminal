@@ -154,6 +154,9 @@ struct APlusTerminalApp: App {
             .onChange(of: settings.showClaudeUsageInLiveActivity) {
                 sessions.refreshClaudeUsageActivity()
             }
+            .onChange(of: settings.claudeUsageServers) {
+                sessions.claudeUsageServersChanged()
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             agentAlertLog.notice("scene \(String(describing: phase), privacy: .public)")

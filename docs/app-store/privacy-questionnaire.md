@@ -17,6 +17,7 @@ every category.
 | Server-side anything | We operate no servers. |
 | SSH traffic | Goes only to user-configured hosts, initiated by the user. Not "collection" — we never see it. |
 | VNC monitor traffic | Same posture as SSH: a direct, user-initiated connection to the user's own machine. View-only by default; opt-in Control mode sends only the user's own input (pointer, taps, scrolling, keystrokes, and text dictated and transcribed on the device) to their own host. We never see any of it. |
+| Claude Code usage | Opt-in per server. Read from the user's own host over their SSH connection, memory only. We never see it. |
 | Dictation | `requiresOnDeviceRecognition = true`; never falls back to Apple's servers. |
 | Purchases | Processed by Apple. The app sees entitlements only, on-device. |
 | Private keys / server list | Keychain (ThisDeviceOnly) + local JSON. Never sync, never leave the device. |

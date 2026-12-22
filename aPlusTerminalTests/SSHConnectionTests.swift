@@ -57,14 +57,22 @@ final class ScriptedExec: ExecDelegate {
         func terminate() async throws {}
     }
 
+    /// What it answers to a command, on top of the ones below.
+    private let replies: [String: String]
+
+    init(replies: [String: String] = [:]) {
+        self.replies = replies
+    }
+
     func setEnvironmentValue(_ value: String, forKey key: String) async throws {}
 
     func start(command: String, outputHandler: ExecOutputHandler) async throws -> ExecCommandContext {
         let out = outputHandler.stdoutPipe.fileHandleForWriting
+        let reply = replies[command]
         DispatchQueue.global().async {
             switch command {
-            case "answer", "fail":
-                try? out.write(contentsOf: Data("one line\n".utf8))
+            case _ where reply != nil, "answer", "fail":
+                try? out.write(contentsOf: Data((reply ?? "one line\n").utf8))
                 // The exit status must not overtake the output.
                 usleep(150_000)
                 try? out.close()

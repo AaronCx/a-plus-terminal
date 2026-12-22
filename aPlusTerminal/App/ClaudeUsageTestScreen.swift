@@ -35,7 +35,23 @@ struct ClaudeUsageTestScreen: View {
     private var narrow: Bool { Self.layout == "narrow" || Self.layout == "narrowApp" }
     private var testWidth: CGFloat { narrow ? 320 : (longReading ? 375 : .infinity) }
 
+    /// The form of a server that is in no list: Save has only the consent to
+    /// store, and that goes to this run's own defaults.
+    private static let server = Server(
+        id: UUID(uuidString: "00000000-0000-4000-8000-000000000001") ?? UUID(),
+        name: "Sample", host: "sample.invalid", username: "sample"
+    )
+
     var body: some View {
+        if Self.layout == "server" {
+            ServerEditView(server: Self.server)
+        } else {
+            dockScreen
+        }
+    }
+
+    @ViewBuilder
+    private var dockScreen: some View {
         let split = fold.laptopSplit(enabled: true)
         let dock = split?.dock(keyboardTop: coversDeck ? split?.band.minY : keyboardTop)
         VStack {
@@ -119,37 +135,40 @@ struct ClaudeUsageTestScreen: View {
                 return
             }
             let model = longReading ? String(repeating: "W", count: 64) : "Sample Model"
-            let fiveHour = longReading || narrow ? 32 : 93
-            let weekly = narrow ? 100 : (longReading ? 98 : 41)
-            first.receive(Data("""
-                {"rate_limits":{"five_hour":{"used_percentage":\(fiveHour)},"seven_day":{"used_percentage":\(weekly)}},
-                 "context_window":{"used_percentage":57},"model":{"display_name":"\(model)"},
-                 "cost":{"total_cost_usd":1.25}}
-                """.utf8), connectionID: connectionID)
+            let fiveHour: Double = longReading || narrow ? 32 : 93
+            let weekly: Double = narrow ? 100 : (longReading ? 98 : 41)
+            first.receive(ClaudeUsageSample(
+                observedAt: .now,
+                fiveHour: .init(usedPercentage: fiveHour),
+                sevenDay: .init(usedPercentage: weekly),
+                contextUsedPercentage: 57,
+                modelDisplayName: model,
+                totalCostUSD: 1.25
+            ), connectionID: connectionID)
         }
     }
 
     /// A warning, long values, one field and nothing at all, in turn.
     private func loadNextReading() {
         guard let connectionID = first.connectionID else { return }
-        let readings = [
-            #"{"rate_limits":{"five_hour":{"used_percentage":12},"seven_day":{"used_percentage":100}}}"#,
-            #"{"model":{"display_name":"\#(String(repeating: "W", count: 64))"},"cost":{"total_cost_usd":1234.56}}"#,
-            #"{"context_window":{"used_percentage":7}}"#,
-            "{}"
+        let readings: [ClaudeUsageSample?] = [
+            .init(observedAt: .now, fiveHour: .init(usedPercentage: 12), sevenDay: .init(usedPercentage: 100)),
+            .init(observedAt: .now, modelDisplayName: String(repeating: "W", count: 64), totalCostUSD: 1234.56),
+            .init(observedAt: .now, contextUsedPercentage: 7),
+            nil
         ]
-        first.receive(Data(readings[nextReading % readings.count].utf8), connectionID: connectionID)
+        first.receive(readings[nextReading % readings.count], connectionID: connectionID)
         nextReading += 1
     }
 
     private func loadResetSample(reset: Date? = nil) {
         guard let connectionID = first.connectionID else { return }
-        let deadline = reset.map { ",\"resets_at\":\($0.timeIntervalSince1970)" } ?? ""
-        first.receive(Data("""
-            {"rate_limits":{"five_hour":{"used_percentage":97\(deadline)},
-                            "seven_day":{"used_percentage":32}},
-             "context_window":{"used_percentage":58}}
-            """.utf8), connectionID: connectionID)
+        first.receive(ClaudeUsageSample(
+            observedAt: .now,
+            fiveHour: .init(usedPercentage: 97, resetsAt: reset),
+            sevenDay: .init(usedPercentage: 32),
+            contextUsedPercentage: 58
+        ), connectionID: connectionID)
     }
 
     private var sizeReading: String {

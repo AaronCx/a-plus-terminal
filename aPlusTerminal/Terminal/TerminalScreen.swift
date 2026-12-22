@@ -156,6 +156,14 @@ struct TerminalScreen: View {
         // The dock's outer inset keeps the chip above both the fold and
         // the keys.
         .modifier(ClaudeUsageDock(usage: session.claudeUsage))
+        // Like the preview's port list, the looks live in one `.task`: it ends
+        // when the terminal leaves the screen, the app stops being active, the
+        // connection goes or the server is switched off. Nothing looks at a
+        // host in the background.
+        .task(id: claudeUsageLook) {
+            guard claudeUsageLook.isOn, claudeUsageLook.isActive else { return }
+            await session.followClaudeUsage()
+        }
         // Only the bottom inset changes in laptop mode. The ZStack above, and
         // TerminalHostView's place in it, stay exactly as they are, so a fold
         // is a pure relayout: the session, its first responder and its
@@ -283,6 +291,25 @@ struct TerminalScreen: View {
         .onDisappear {
             pip.sessionScreenDisappeared(session)
         }
+    }
+
+    /// A change of any of these starts the looks afresh. Among them is the
+    /// moment the app recognises Claude Code, so a new session does not wait
+    /// for the slow pause to end.
+    private struct ClaudeUsageLook: Equatable {
+        let connectionID: UUID?
+        let isActive: Bool
+        let isOn: Bool
+        let isNamed: Bool
+    }
+
+    private var claudeUsageLook: ClaudeUsageLook {
+        ClaudeUsageLook(
+            connectionID: session.claudeUsage.connectionID,
+            isActive: scenePhase == .active,
+            isOn: settings.claudeUsageServers.contains(session.server.id),
+            isNamed: session.namesClaudeCode
+        )
     }
 
     /// iPhone Duo laptop mode: half-folded with the fold across the screen
