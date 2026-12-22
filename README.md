@@ -97,6 +97,7 @@ The lines write one small file for each running Claude Code to `~/.aplusterminal
 - The host needs `ps`, and `tmux` only if you use it. In zellij, screen or a second SSH session inside the terminal, the app cannot tell which Claude Code is on screen, so it shows the limits alone. The same goes for a session over meshyy.
 - Limits belong to an account. Another session's figures count only when its windows end at the same times, so two accounts on one host are not mixed. When it is not clear which one is on screen, no limit is shown.
 - After you switch tmux panes, the chip can take up to 30 seconds to follow.
+- When the host leaves two looks unanswered, the app stops asking. A reconnect starts it again.
 - The numbers are as old as Claude Code's own status line.
 
 `scripts/check-claude-usage.sh` runs the lines and the app's look at them in real shells and a real tmux. The [`ClaudeUsageUITests`](aPlusTerminalUITests/ClaudeUsageUITests.swift) cover the chip with synthetic readings, and the set-up page. Numbers from a real SSH host, VoiceOver speech, physical fold behavior and the Live Activity's expiry while the app is suspended still need device checks.

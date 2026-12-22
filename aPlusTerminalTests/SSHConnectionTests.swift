@@ -51,14 +51,20 @@ struct EchoShell: ShellDelegate {
     }
 }
 
-/// A host whose commands answer, fail, never end, or never stop talking.
-final class ScriptedExec: ExecDelegate {
+/// A host whose commands answer, fail, are refused, never end, or never stop
+/// talking.
+final class ScriptedExec: ExecDelegate, @unchecked Sendable {
     struct Context: ExecCommandContext {
         func terminate() async throws {}
     }
 
     /// What it answers to a command, on top of the ones below.
     private let replies: [String: String]
+    private let lock = NSLock()
+    private var commands: [String] = []
+
+    /// Every command that reached the host.
+    var started: [String] { lock.withLock { commands } }
 
     init(replies: [String: String] = [:]) {
         self.replies = replies
@@ -69,6 +75,7 @@ final class ScriptedExec: ExecDelegate {
     func start(command: String, outputHandler: ExecOutputHandler) async throws -> ExecCommandContext {
         let out = outputHandler.stdoutPipe.fileHandleForWriting
         let reply = replies[command]
+        lock.withLock { commands.append(command) }
         DispatchQueue.global().async {
             switch command {
             case _ where reply != nil, "answer", "fail":
@@ -77,6 +84,11 @@ final class ScriptedExec: ExecDelegate {
                 usleep(150_000)
                 try? out.close()
                 outputHandler.succeed(exitCode: command == "fail" ? 1 : 0)
+            case "late":
+                sleep(2)
+                outputHandler.succeed(exitCode: 0)
+            case "refused":
+                outputHandler.fail(CancellationError())
             case "flood":
                 signal(SIGPIPE, SIG_IGN)
                 for _ in 0..<1024 {
@@ -96,6 +108,7 @@ final class SSHConnectionTests: XCTestCase {
     var hostKey: Curve25519.Signing.PrivateKey!
     var clientKey: Curve25519.Signing.PrivateKey!
     var port: Int!
+    private let exec = ScriptedExec()
 
     var hostKeyLine: String {
         String(openSSHPublicKey: NIOSSHPrivateKey(ed25519Key: hostKey).publicKey)
@@ -119,7 +132,7 @@ final class SSHConnectionTests: XCTestCase {
                     )
                 )
                 server.enableShell(withDelegate: EchoShell())
-                server.enableExec(withDelegate: ScriptedExec())
+                server.enableExec(withDelegate: exec)
                 port = candidate
                 break
             } catch {
@@ -306,6 +319,14 @@ final class SSHConnectionTests: XCTestCase {
         XCTAssertNil(failed)
         let flooded = await connection.runBounded("flood", maxBytes: 16_384, timeout: .seconds(5))
         XCTAssertNil(flooded)
+        let other = try await connection.runCommand("answer")
+        XCTAssertEqual(other, "one line\n", "None of it cost the connection")
+        await connection.disconnect()
+    }
+
+    func testBoundedCommandComesBackFromOneThatNeverEnds() async throws {
+        let connection = SSHConnection()
+        try await connection.connect(makeConfig())
 
         // Citadel's plain executeCommand did not come back from this one.
         let begun = Date()
@@ -322,9 +343,49 @@ final class SSHConnectionTests: XCTestCase {
         XCTAssertNil(left)
         XCTAssertLessThan(Date().timeIntervalSince(cancelled), 4)
 
-        // None of it cost the connection.
-        let again = await connection.runBounded("answer", maxBytes: 16_384, timeout: .seconds(5))
-        XCTAssertEqual(again, "one line\n")
+        let other = try await connection.runCommand("answer")
+        XCTAssertEqual(other, "one line\n", "None of it cost the connection")
+        await connection.disconnect()
+    }
+
+    /// A command nobody waits for any more keeps its channel, and a host
+    /// allows only so many of those on one connection.
+    func testUnansweredCommandsDoNotPileUp() async throws {
+        for command in ["stall", "flood", "refused"] {
+            var connection: SSHConnection? = SSHConnection()
+            try await connection?.connect(makeConfig())
+            let before = exec.started.count
+            for _ in 0..<5 {
+                let answer = await connection?.runBounded(command, maxBytes: 16_384, timeout: .milliseconds(500))
+                XCTAssertNil(answer)
+            }
+            XCTAssertEqual(exec.started.count - before, 2, command)
+            let refused = await connection?.runBounded("answer", maxBytes: 16_384, timeout: .seconds(5))
+            XCTAssertNil(refused, command)
+
+            // What was given up on does not outlive its connection.
+            await connection?.disconnect()
+            weak var left: SSHConnection?
+            left = connection
+            connection = nil
+            for _ in 0..<50 where left != nil { try await Task.sleep(for: .milliseconds(100)) }
+            XCTAssertNil(left, command)
+        }
+    }
+
+    /// The host was slow for a moment. Its late answers make room again.
+    func testCommandsGoOnOnceTheHostHasAnswered() async throws {
+        let connection = SSHConnection()
+        try await connection.connect(makeConfig())
+        for _ in 0..<2 {
+            let late = await connection.runBounded("late", maxBytes: 16_384, timeout: .milliseconds(200))
+            XCTAssertNil(late)
+        }
+        let tooEarly = await connection.runBounded("answer", maxBytes: 16_384, timeout: .seconds(5))
+        XCTAssertNil(tooEarly)
+        try await Task.sleep(for: .seconds(3))
+        let answer = await connection.runBounded("answer", maxBytes: 16_384, timeout: .seconds(5))
+        XCTAssertEqual(answer, "one line\n")
         await connection.disconnect()
     }
 

@@ -119,6 +119,12 @@ actor SSHConnection {
     private var client: SSHClient?
     private var writer: TTYStdinWriter?
     private var ptyTask: Task<Void, Never>?
+    /// Channels `runBounded` has opened that may still be open, among them those
+    /// nobody waits for any more.
+    private var openCommands = 0
+    /// A host allows only so many sessions on one connection (sshd: ten, unless
+    /// its owner says otherwise), and the terminal and attachments need theirs.
+    private static let maximumOpenCommands = 2
 
     init() {
         // Bounded so a runaway/hostile remote (`yes`, `cat /dev/urandom`) can't
@@ -216,31 +222,52 @@ actor SSHConnection {
     /// longer than `maxBytes`, takes longer than `timeout`, or the command
     /// fails. Returns early when the caller's task is cancelled.
     ///
-    /// `mergeStreams` is spelled out on purpose. Without it Swift picks
-    /// Citadel's other `executeCommand`, which ignores cancellation: the group
-    /// below then waits for the command itself and the timeout never ends it.
-    ///
-    /// Opening the channel is the one part that cannot be cancelled. Citadel
-    /// gives up on it after 15 seconds. An abandoned channel is not closed
-    /// from here: NIOSSH 0.3.6 traps when data still arrives on a channel this
-    /// side has closed. It ends with its command, or with the connection.
+    /// An abandoned channel is not closed from here: NIOSSH 0.3.6 traps when
+    /// data still arrives on a channel this side has closed. It ends with its
+    /// command, or with the connection. While two are open the answer is nil
+    /// at once and the host hears nothing, whoever asks.
     func runBounded(_ command: String, maxBytes: Int, timeout: Duration) async -> String? {
-        guard let client else { return nil }
-        return await withTaskGroup(of: String?.self) { group in
-            group.addTask {
-                // A cancelled read ends early, with what had arrived by then.
-                guard let answer = try? await client.executeCommand(
-                    command, maxResponseSize: maxBytes, mergeStreams: false
-                ), !Task.isCancelled else { return nil }
-                return String(buffer: answer)
+        guard let client, openCommands < Self.maximumOpenCommands else { return nil }
+        openCommands += 1
+        let (answers, answer) = AsyncStream<String>.makeStream()
+        // A task of its own: it stays with the channel after the caller has gone.
+        Task {
+            if await Self.read(command, on: client, maxBytes: maxBytes, into: answer) { openCommands -= 1 }
+        }
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            answer.finish()
+        }
+        defer { timer.cancel() }
+        for await text in answers { return text }
+        return nil
+    }
+
+    /// Yields the whole answer, or finishes without one. Returns when the
+    /// channel has ended, or false when that will never be known.
+    private static func read(
+        _ command: String, on client: SSHClient, maxBytes: Int, into answer: AsyncStream<String>.Continuation
+    ) async -> Bool {
+        defer { answer.finish() }
+        var text = ByteBuffer()
+        do {
+            for try await chunk in try await client.executeCommandStream(command) {
+                guard case .stdout(let part) = chunk else { continue }
+                if text.readableBytes + part.readableBytes > maxBytes {
+                    // Too long. The rest is read and dropped.
+                    answer.finish()
+                } else {
+                    text.writeImmutableBuffer(part)
+                }
             }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
+            answer.yield(String(buffer: text))
+            return true
+        } catch CitadelError.channelFailure, CitadelError.channelCreationFailed {
+            // The host refused the command, or had not opened the channel after
+            // 15 seconds. Citadel closes neither channel and then lets go of it.
+            return false
+        } catch {
+            return true
         }
     }
 
