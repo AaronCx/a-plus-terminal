@@ -125,10 +125,12 @@ the operating system's; our own code is the big-number arithmetic.
   refuses its name in that binary. Both targets share the Info.plist that
   declares `ITSAppUsesNonExemptEncryption` `NO`. Build 80 does not have it.
 
-**What this changes:** the answers above are left as they are; whether a
-session the app encrypts itself, in a protocol of Apple's, changes any of
-them is Aaron's to decide before the first build with PlusARD is uploaded,
-TestFlight included. No answer is recorded here yet.
+**What this changes:** nothing in the answers above. **Aaron decided on
+2026-12-21, before the first build with PlusARD (81, TestFlight), that they
+stay as they are:** the session is encrypted with standard, published
+algorithms, which is what the answers say, and the app is not distributed in
+France. The decision rests on the table above. When PlusARD gets another
+algorithm, or France is to be switched on again, it has to be looked at anew.
 
 ## Note: open-source basis (optional, not required)
 
