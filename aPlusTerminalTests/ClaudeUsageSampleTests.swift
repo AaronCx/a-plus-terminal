@@ -52,7 +52,7 @@ final class ClaudeUsageSampleTests: XCTestCase {
     }
 
     func testInvalidPercentagesOmitFieldsIndependently() {
-        let invalidPercentages: [Double] = [-0.01, 100.01, .nan, .infinity, -.infinity]
+        let invalidPercentages: [Double] = [-0.01, .nan, .infinity, -.infinity]
         for invalidPercentage in invalidPercentages {
             let sample = ClaudeUsageSample(
                 observedAt: observedAt,
@@ -65,6 +65,21 @@ final class ClaudeUsageSampleTests: XCTestCase {
             XCTAssertEqual(sample.presentation(at: observedAt)?.sevenDayUsedPercentage, 21)
             XCTAssertNil(sample.presentation(at: observedAt)?.contextUsedPercentage)
             XCTAssertNil(sample.activityWarningUntil(at: observedAt, isEnabled: true))
+        }
+    }
+
+    func testMoreThanAHundredPercentReadsAsAHundredAndStillWarns() {
+        let reset = observedAt.addingTimeInterval(60)
+        for percentage in [100.01, 104, 1e300] {
+            let sample = ClaudeUsageSample(
+                observedAt: observedAt,
+                fiveHour: .init(usedPercentage: percentage, resetsAt: reset),
+                contextUsedPercentage: percentage
+            )
+
+            XCTAssertEqual(sample.presentation(at: observedAt)?.fiveHourUsedPercentage, 100)
+            XCTAssertEqual(sample.presentation(at: observedAt)?.contextUsedPercentage, 100)
+            XCTAssertEqual(sample.presentation(at: observedAt)?.nearLimitUntil, reset)
         }
     }
 

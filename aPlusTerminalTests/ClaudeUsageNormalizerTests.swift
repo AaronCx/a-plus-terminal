@@ -88,7 +88,7 @@ final class ClaudeUsageNormalizerTests: XCTestCase {
     }
 
     func testInvalidDisplayFieldsYieldNoSample() {
-        let invalidNumbers = ["true", "false", "\"0\"", "null", "-0.01", "10001", "1e999"]
+        let invalidNumbers = ["true", "false", "\"0\"", "null", "-0.01", "1e999"]
         for number in invalidNumbers {
             XCTAssertNil(normalize("""
                 {
