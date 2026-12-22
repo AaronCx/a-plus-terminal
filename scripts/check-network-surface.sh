@@ -14,21 +14,15 @@
 #   aPlusTerminal/Network/   — Bonjour discovery, reachability, wake-on-LAN:
 #                              local-network only, no internet endpoints
 #   aPlusTerminal/Preview/   — the localhost preview's loopback listener
-#   Packages/PlusRemote/Sources/PlusRFB/ — our own VNC client: one connection
-#                              to the host the user names, and nothing else
-#   Packages/PlusRemote/Tests/PlusRFBTests/ — that client's tests: loopback
-#                              sockets only
-#   Packages/PlusRemote/scripts/ — its capture tool, run by hand: the relay
-#                              listens on loopback only and connects to the
-#                              one upstream host its operator names
-# The rest of Packages/PlusRemote is NOT audited: RemoteCore (linked into
-# every build) and PlusARD have no business on the network, and a network
-# symbol in either fails here.
+# The packages the app links are not in this repository, so this gate does
+# not read them: scripts/check-deps.sh pins which ones there are. Our own VNC
+# clients (https://github.com/AaronCx/a-plus-vnc) open one connection, to the
+# host the user names, in one file: Sources/PlusRFB/Transport/NetworkByteStream.swift.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 symbols='import Network|URLSession|NWConnection|NWListener|NWBrowser|CFSocket|CFStream|getaddrinfo\('
-allowed='^(aPlusTerminal/(SSH|Meshyy|VNC|Network|Preview)/|Vendor/royalvnc/|Packages/PlusRemote/(Sources/PlusRFB|Tests/PlusRFBTests|scripts)/|aPlusTerminalTests/|aPlusTerminalUITests/)'
+allowed='^(aPlusTerminal/(SSH|Meshyy|VNC|Network|Preview)/|Vendor/royalvnc/|aPlusTerminalTests/|aPlusTerminalUITests/)'
 
 fail=0
 while IFS= read -r file; do
@@ -44,7 +38,7 @@ done < <(git ls-files)
 rm -f /tmp/net-hits.$$
 
 if [[ $fail -eq 0 ]]; then
-    echo "OK: no network symbols outside SSH/Meshyy/VNC/Network/Preview and PlusRFB."
+    echo "OK: no network symbols outside SSH/Meshyy/VNC/Network/Preview."
 else
     echo ""
     echo "If the new use is legitimate, it belongs in an audited layer — or this"

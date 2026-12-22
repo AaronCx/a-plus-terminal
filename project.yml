@@ -71,16 +71,21 @@ packages:
   Meshyy:
     url: https://github.com/AaronCx/meshyy.git
     exactVersion: "0.1.22"
-  # Aaron's own remote desktop stack, in this repo until its interfaces
-  # settle: RemoteCore (the backend interface the Monitor talks to), PlusRFB
-  # (our own VNC client, beta only until it replaces RoyalVNCKit) and, as a
-  # placeholder for now, PlusARD (our own Apple Screen Sharing client). MIT,
-  # zero dependencies, with its own rules: read Packages/PlusRemote/CLAUDE.md
-  # before touching it.
-  # A local package, so it never appears in Package.resolved. When it moves
-  # to its own repo this entry becomes url + exactVersion, like Meshyy.
+  # Aaron's own remote desktop stack, in its own repository since 0.1.0 (it
+  # was Packages/PlusRemote here): RemoteCore (the backend interface the
+  # Monitor talks to), PlusRFB (our own VNC client, beta only until it
+  # replaces RoyalVNCKit) and PlusARD (our own Apple Screen Sharing client).
+  # MIT, zero dependencies, with its own rules and its own tests: read
+  # CLAUDE.md there before touching it. The key stays PlusRemote, which is
+  # the package's name; its identity in Package.resolved is a-plus-vnc, from
+  # the address.
+  # Exact-pinned like Meshyy: its interfaces may change between versions
+  # before 1.0, and it carries what a person types.
+  # To build against a checkout, put `path: ../a-plus-vnc` in place of the
+  # two lines below. Never commit that (scripts/check-deps.sh refuses it).
   PlusRemote:
-    path: Packages/PlusRemote
+    url: https://github.com/AaronCx/a-plus-vnc.git
+    exactVersion: "0.1.0"
 # The app target's body lives in a template so the App Store candidate can be
 # the SAME app minus meshyy (brief 1.0.4 §1: App Review tests the uploaded
 # binary, and guideline 2.3.1 forbids dormant features, so a runtime "off"

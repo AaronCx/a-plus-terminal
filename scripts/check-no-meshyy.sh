@@ -115,10 +115,10 @@ icase_needles+=("vncframetelemetry" "vnctelemetry" "vnc_telemetry")
 # makes it the default, and the switch that chooses it is beta-only for good:
 # the module's name (in every one of its symbols and type names) and the
 # switch's type and settings key (VNCBackendChoice, vncBackendChoice).
-# scripts/check-plusremote.sh keeps the same list for the package's sources
-# minus exactly one entry, "plusrfb": every file of the PlusRFB module names
-# its module, and that module is not linked into the App Store target. Step 5
-# deletes "plusrfb" here.
+# The package (https://github.com/AaronCx/a-plus-vnc) names neither the switch
+# nor anything else on these lists apart from its own modules, and only
+# RemoteCore of it is linked into the App Store target. Step 5 deletes
+# "plusrfb" here.
 icase_needles+=("plusrfb" "vncbackendchoice")
 quic_symbols='NWProtocolQUIC|NWParametersC4quic|_nw_quic_|nw_protocol_copy_quic|nw_protocol_options_is_quic'
 
