@@ -11,101 +11,87 @@ extension EnvironmentValues {
     }
 }
 
+/// The strip between the terminal and the key bar. The terminal gets what this
+/// leaves, and every change of its height is a resize on the host: the
+/// programs redraw, and the agent's signals are muted for two seconds
+/// (`TerminalSession.disruptionQuietPeriod`), just when a finished turn brings
+/// a new reading and its bell together. So the strip has one height, and once
+/// a connection has had a reading it stays.
 struct ClaudeUsageDock: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var appTypeSize
     @Environment(\.usageAccessibilityTypeSize) private var accessibilityTypeSize
 
-    let sample: ClaudeUsageSample?
-    var compact = false
+    let usage: ClaudeUsageSession
 
     func body(content: Content) -> some View {
         content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if scenePhase == .active, let sample {
-                ClaudeUsageChip(sample: sample, compact: compact)
+            if usage.hadReading {
+                ClaudeUsageChip(sample: usage.sample)
                     .dynamicTypeSize(accessibilityTypeSize ?? appTypeSize)
+                    // Keeps the figures out of the app switcher's picture.
+                    // Taking the strip away instead would resize the terminal
+                    // on every way out of the app and back.
+                    .opacity(scenePhase == .active ? 1 : 0)
             }
         }
     }
 }
 
 struct ClaudeUsageChip: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    static let noReading = "No Claude Code reading for this pane"
 
-    let sample: ClaudeUsageSample
-    var compact = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let sample: ClaudeUsageSample?
 
     var body: some View {
         let now = Date.now
-        TimelineView(.explicit([now] + sample.refreshDates.filter { $0 > now })) { context in
-            if let usage = sample.presentation(at: max(context.date, .now)) {
-                let warning = usage.nearLimitUntil != nil
-                let reached = usage.fiveHourUsedPercentage == 100 || usage.sevenDayUsedPercentage == 100
-                let warningTitle = reached ? "Claude Code usage limit reached" : "Claude Code near usage limit"
-                let title = warning ? warningTitle : "Claude Code usage"
-                let (percentages, other, shortLimit) = details(for: usage)
-                let fields = percentages + other
-                let reading = fields.joined(separator: " · ")
-                Group {
-                    if compact || verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize {
-                        // Keep the whole reading available at large type without
-                        // growing into the terminal or moving the key bar.
-                        HStack(spacing: 6) {
-                            if warning { warningIcon }
-                            scrollingReading(fields, shortLimit: shortLimit, reached: reached)
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: 2) {
-                            if warning {
-                                Label {
-                                    ViewThatFits(in: .horizontal) {
-                                        Text(title).fixedSize()
-                                        Text(reached ? "Usage limit reached" : "Near usage limit").fixedSize()
-                                    }
-                                    .fontWeight(.semibold)
-                                } icon: { warningIcon }
-                            } else {
-                                Text(title)
-                                    .lineLimit(1)
-                            }
-                            ViewThatFits(in: .horizontal) {
-                                Text(reading).fixedSize()
-                                if !percentages.isEmpty && !other.isEmpty {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(percentages.joined(separator: " · "))
-                                        Text(other.joined(separator: " · "))
-                                    }
-                                    .fixedSize()
-                                }
-                                scrollingReading(fields)
-                            }
-                        }
-                    }
-                }
-                .font(.caption)
-                .monospacedDigit()
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.bar, in: RoundedRectangle(cornerRadius: 8))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(title)
-                .accessibilityValue(fields.joined(separator: ", "))
-                .accessibilityIdentifier("terminal.claudeUsage")
-                .privacySensitive()
+        TimelineView(.explicit([now] + (sample?.refreshDates ?? []).filter { $0 > now })) { context in
+            let usage = sample?.presentation(at: max(context.date, .now))
+            let warning = usage?.nearLimitUntil != nil
+            let reached = usage?.fiveHourUsedPercentage == 100 || usage?.sevenDayUsedPercentage == 100
+            let warningTitle = reached ? "Claude Code usage limit reached" : "Claude Code near usage limit"
+            let (fields, shortLimit) = usage.map(details) ?? ([], nil)
+            // The tallest row there can be sets the height, whatever is shown.
+            // One line at every type size: a long reading scrolls sideways.
+            HStack(spacing: 6) {
+                warningIcon
+                Text(verbatim: "0")
             }
+            .padding(.bottom, Self.indicatorSpace)
+            .hidden()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .leading) {
+                HStack(spacing: 6) {
+                    if warning { warningIcon }
+                    scrollingReading(fields, shortLimit: shortLimit, reached: reached)
+                }
+            }
+            .font(.caption)
+            .monospacedDigit()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.bar, in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(warning ? warningTitle : "Claude Code usage")
+            .accessibilityValue(fields.isEmpty ? Self.noReading : fields.joined(separator: ", "))
+            .accessibilityIdentifier("terminal.claudeUsage")
+            .privacySensitive()
         }
     }
+
+    /// Below the text, for the scroll indicator.
+    private static let indicatorSpace: CGFloat = 4
 
     private var warningIcon: some View {
         Image(systemName: "exclamationmark.triangle.fill")
             .foregroundStyle(.orange)
     }
 
-    private func scrollingReading(_ fields: [String], shortLimit: String? = nil, reached: Bool = false) -> some View {
+    private func scrollingReading(_ fields: [String], shortLimit: String?, reached: Bool) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 if let shortLimit, let first = fields.first {
@@ -127,20 +113,22 @@ struct ClaudeUsageChip: View {
                     if fields.count > 1 {
                         Text(fields.dropFirst().joined(separator: " · "))
                     }
+                } else if fields.isEmpty {
+                    Text(Self.noReading).foregroundStyle(.secondary)
                 } else {
                     Text(fields.joined(separator: " · "))
                 }
             }
             .lineLimit(1)
             .fixedSize()
-            .padding(.bottom, 4) // Keep the scroll indicator below the text.
+            .padding(.bottom, Self.indicatorSpace)
         }
         .fixedSize(horizontal: false, vertical: true)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .scrollIndicatorsFlash(onAppear: true)
     }
 
-    private func details(for usage: ClaudeUsagePresentation) -> ([String], [String], String?) {
+    private func details(for usage: ClaudeUsagePresentation) -> (fields: [String], shortLimit: String?) {
         var limits: [(name: String, short: String, used: Int)] = []
         if let percent = usage.fiveHourUsedPercentage { limits.append(("5-hour", "5h", percent)) }
         if let percent = usage.sevenDayUsedPercentage { limits.append(("Weekly", "7d", percent)) }
@@ -151,12 +139,11 @@ struct ClaudeUsageChip: View {
             limits.sort { $0.used > $1.used }
             shortLimit = limits.first.map { "\($0.short) \($0.used)%" }
         }
-        var percentages = limits.map { "\($0.name) \($0.used)%" }
-        if let percent = usage.contextUsedPercentage { percentages.append("Context \(percent)%") }
-        var other: [String] = []
-        if let model = usage.modelDisplayName { other.append(model) }
-        if let cost = usage.totalCostUSD { other.append(cost.formatted(.currency(code: "USD"))) }
-        return (percentages, other, shortLimit)
+        var fields = limits.map { "\($0.name) \($0.used)%" }
+        if let percent = usage.contextUsedPercentage { fields.append("Context \(percent)%") }
+        if let model = usage.modelDisplayName { fields.append(model) }
+        if let cost = usage.totalCostUSD { fields.append(cost.formatted(.currency(code: "USD"))) }
+        return (fields, shortLimit)
     }
 }
 

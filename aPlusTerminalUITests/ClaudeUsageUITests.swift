@@ -2,7 +2,7 @@ import UIKit
 import XCTest
 
 final class ClaudeUsageUITests: XCTestCase {
-    private enum Layout: String { case regular, reset, laptop, long, narrow, narrowApp }
+    private enum Layout: String { case regular, reset, laptop, long, narrow, narrowApp, values }
 
     private func launchFixture(_ layout: Layout = .regular) -> XCUIApplication {
         continueAfterFailure = false
@@ -19,10 +19,22 @@ final class ClaudeUsageUITests: XCTestCase {
         switch layout {
         case .narrow: expectedSize = "System maximum, chip maximum"
         case .long, .narrowApp: expectedSize = "System standard, chip app maximum"
-        case .regular, .reset, .laptop: expectedSize = "System standard, chip standard"
+        case .regular, .reset, .laptop, .values: expectedSize = "System standard, chip standard"
         }
         XCTAssertEqual(app.staticTexts["Synthetic usage"].value as? String, expectedSize)
         return app
+    }
+
+    /// The whole reading in one accessibility query. Separate exists, label
+    /// and value lookups can outlast a poll on a slow runner.
+    private func reading(in app: XCUIApplication, label: String, value: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND label == %@ AND value == %@",
+            "terminal.claudeUsage", label, value)).firstMatch
+    }
+
+    private func noReading(in app: XCUIApplication) -> XCUIElement {
+        reading(in: app, label: "Claude Code usage", value: "No Claude Code reading for this pane")
     }
 
     private func setSwitch(_ row: XCUIElement, on: Bool) {
@@ -47,7 +59,7 @@ final class ClaudeUsageUITests: XCTestCase {
         let toggle = app.switches["settings.claudeUsageLiveActivity"].firstMatch
         setSwitch(toggle, on: true)
         app.buttons["Expire sample"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["terminal.claudeUsage"].firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(noReading(in: app).waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "1", "Revocation must remain available without a sample")
         app.terminate()
         app.launch()
@@ -62,26 +74,43 @@ final class ClaudeUsageUITests: XCTestCase {
 
     func testScheduledLimitResetKeepsOnlyTheRemainingFields() {
         let app = launchFixture(.reset)
-        // Match the whole reading in one accessibility query. Separate
-        // exists, label and value lookups can outlast a poll on a slow runner.
-        func reading(label: String, value: String) -> XCUIElement {
-            app.descendants(matching: .any).matching(NSPredicate(
-                format: "identifier == %@ AND label == %@ AND value == %@",
-                "terminal.claudeUsage", label, value)).firstMatch
-        }
-
         let chip = app.descendants(matching: .any)["terminal.claudeUsage"].firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: 5))
         let warning = "Claude Code near usage limit"
         let fullReading = "5-hour 97%, Weekly 32%, Context 58%"
-        XCTAssertTrue(reading(label: warning, value: fullReading).waitForExistence(timeout: 5))
+        XCTAssertTrue(reading(in: app, label: warning, value: fullReading).waitForExistence(timeout: 5))
         XCTAssertEqual(chip.label, warning)
         XCTAssertEqual(chip.value as? String, fullReading)
         app.buttons["Schedule limit reset"].tap()
 
         // No further sample or gesture should be needed to drop the warning.
-        let reset = reading(label: "Claude Code usage", value: "Weekly 32%, Context 58%")
+        let reset = reading(in: app, label: "Claude Code usage", value: "Weekly 32%, Context 58%")
         XCTAssertTrue(reset.waitForExistence(timeout: 12))
+    }
+
+    /// The terminal is what the strip leaves. A change of the strip's height
+    /// would resize it on the host and mute the agent's bell for a moment.
+    func testTheTerminalKeepsItsHeightWhateverTheReading() {
+        let app = launchFixture(.values)
+        let chip = app.descendants(matching: .any)["terminal.claudeUsage"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        let prompt = app.staticTexts["usage.testPrompt"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        let terminal = prompt.frame
+        let strip = chip.frame
+
+        let long = String(repeating: "W", count: 64)
+        for (label, value) in [
+            ("Claude Code usage limit reached", "Weekly 100%, 5-hour 12%"),
+            ("Claude Code usage", "\(long), $1,234.56"),
+            ("Claude Code usage", "Context 7%"),
+            ("Claude Code usage", "No Claude Code reading for this pane")
+        ] {
+            app.buttons["Next reading"].tap()
+            XCTAssertTrue(reading(in: app, label: label, value: value).waitForExistence(timeout: 5), value)
+            XCTAssertEqual(prompt.frame, terminal, value)
+            XCTAssertEqual(chip.frame, strip, value)
+        }
     }
 
     func testLongPortraitReadingScrollsThroughCost() throws {
@@ -230,9 +259,10 @@ final class ClaudeUsageUITests: XCTestCase {
         app.buttons["Show sampled session"].tap()
         XCTAssertTrue(chip.waitForExistence(timeout: 5))
         XCTAssertEqual(prompt.frame, withUsage)
+        // An expired reading leaves the strip, so the terminal keeps its size.
         app.buttons["Expire sample"].tap()
-        XCTAssertTrue(chip.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(noReading(in: app).waitForExistence(timeout: 5))
         XCTAssertEqual(deck.frame, deckFrame)
-        XCTAssertEqual(prompt.frame, withoutUsage)
+        XCTAssertEqual(prompt.frame, withUsage)
     }
 }
