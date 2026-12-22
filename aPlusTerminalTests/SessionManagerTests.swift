@@ -286,9 +286,15 @@ final class SessionManagerTests: XCTestCase {
     /// channel, the reader, and the terminal's own reading.
     func testUsageLookFillsTheTerminalsReadingAndSwitchingOffClearsIt() async throws {
         let answer = "P 10 ttys009\nT ttys009\nF 10\ncontext 34\nmodel Sample 5.6\n"
-        server.enableExec(withDelegate: ScriptedExec(replies: [ClaudeUsageHost.lookCommand: answer]))
+        let exec = ScriptedExec(replies: [ClaudeUsageHost.lookCommand: answer])
+        server.enableExec(withDelegate: exec)
         let session = manager.open(server: makeServer())
         try await waitFor("session to connect") { session.state == .connected }
+
+        // Another server is switched on, this one is not: it gets no command.
+        settings.claudeUsageServers = [UUID()]
+        await session.followClaudeUsage()
+        XCTAssertFalse(exec.started.contains(ClaudeUsageHost.lookCommand))
         settings.claudeUsageServers = [session.server.id]
 
         let looks = Task { await session.followClaudeUsage() }

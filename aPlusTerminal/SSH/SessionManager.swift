@@ -929,6 +929,8 @@ final class TerminalSession: Identifiable, Hashable {
     /// `TerminalScreen` runs this while the terminal is on screen.
     func followClaudeUsage() async {
         await claudeUsage.follow {
+            self.settings.claudeUsageServers.contains(self.server.id)
+        } look: {
             await self.connection.runBounded(
                 ClaudeUsageHost.lookCommand,
                 maxBytes: ClaudeUsageHost.maximumAnswerBytes,
