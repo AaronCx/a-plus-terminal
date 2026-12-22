@@ -123,6 +123,21 @@ for shell in SHELLS:
             check(f"{shell}: no file can be written{', strict script' if before else ''}",
                   unnoticed(result, USUAL) and home.names() == [], result)
 
+    # A home on a full disk still takes a new name, but nothing fits in the
+    # file, and sed says so. mv can fail too.
+    for tool in ("sed", "mv"):
+        home = Home(shell)
+        home.run(USUAL)
+        failing = os.path.join(home.tools, tool)
+        os.remove(failing)
+        with open(failing, "w", encoding="utf-8") as file:
+            file.write("#!/bin/sh\nexit 4\n")
+        os.chmod(failing, 0o700)
+        result = home.run(copy(cost={"total_cost_usd": 2}))
+        check(f"{shell}: {tool} fails, the last figures stay and nothing is left over",
+              unnoticed(result, copy(cost={"total_cost_usd": 2})) and home.names() == ["4242"]
+              and home.read() == WRITTEN, (result, home.names(), home.read()))
+
     # Text a project, a folder or a model name can bring in.
     hostile = copy(
         session_name='x"five_hour":{"used_percentage":99,"resets_at":5},"model":{"display_name":"EVIL"},'
