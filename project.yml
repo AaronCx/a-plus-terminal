@@ -52,14 +52,6 @@ packages:
     # Hard-pinned: TerminalEmulatorView documents a workaround for a glyph bug
     # whose upstream fix landed *after* 1.13.0, so a 1.x bump must be deliberate.
     exactVersion: "1.13.0"
-  # VNC monitor sessions (view-only). Vendored as a git submodule pinned to
-  # the 1.1.0 tag commit and consumed as a LOCAL package, because the 1.1.0
-  # manifest declares a branch-based CryptoSwift dependency — SPM forbids
-  # branch deps inside version-pinned dependencies, so a normal `exact:
-  # 1.1.0` reference fails resolution. This mirrors the vendor's own iOS
-  # demo. MIT licensed (transitives: CryptoSwift fork, system zlib, d3des).
-  RoyalVNCKit:
-    path: Vendor/royalvnc
   # Resumable terminal transport, opt-in via a Settings toggle — BETA ONLY: linked
   # by the aPlusTerminal (TestFlight) target, never by aPlusTerminalAppStore. Kept
   # declared here so Package.resolved stays identical for both. Aaron's own MIT,
@@ -118,7 +110,6 @@ targetTemplates:
       - target: aPlusTerminalWidgets
       - package: Citadel
       - package: SwiftTerm
-      - package: RoyalVNCKit
       # A product listed here is linked into BOTH app targets, so a beta-only
       # backend belongs in aPlusTerminal's own list instead, like Meshyy:
       # PlusARD is there (scripts/check-plusremote.sh holds it to that).
@@ -262,10 +253,6 @@ targets:
       # at run time — linking the package twice breaks the test bundle link.
       - package: Citadel
         link: false
-      # Static product (see Vendor/royalvnc/Package.swift header): compile
-      # against it, resolve symbols from the host app binary at run time —
-      # linking it twice would duplicate the code, the Citadel pattern.
-      - package: RoyalVNCKit
       - package: Meshyy
         product: MeshyyKit
       - package: Meshyy
