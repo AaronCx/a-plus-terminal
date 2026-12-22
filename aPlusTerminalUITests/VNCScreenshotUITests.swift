@@ -46,6 +46,8 @@ final class VNCScreenshotUITests: XCTestCase {
         // VNCPerfLiveUITests switches it on, so switch it off for this launch
         // (TestSeed: any value but "1" is off).
         app.launchEnvironment["APLUSTERMINAL_TEST_VNC_TELEMETRY"] = "0"
+        // Nor the FPS counter, whose switch persists in the same way.
+        app.launchArguments += ["-vncFPSCounter", "NO"]
         app.launch()
     }
 
