@@ -688,6 +688,32 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     private var lastActiveTick: CFTimeInterval = 0
     private static let idleInterval: CFTimeInterval = 0.5
 
+    #if MESHYY
+    /// Beta-only: a Mac's video, in a layer of its own under `metalView`,
+    /// which is hidden while video shows. Made when the first picture is
+    /// drawn, and gone soon after video ends: its drawables are as large as
+    /// the canvas on the glass.
+    private var videoLayerView: VNCVideoLayerView?
+    var videoView: VNCVideoLayerView {
+        if let videoLayerView { return videoLayerView }
+        let view = VNCVideoLayerView(device: renderer?.metal?.device)
+        view.drawables.setReturnHandler(Self.drawableHandler(for: self))
+        imageView.insertSubview(view, belowSubview: metalView)
+        videoLayerView = view
+        videoEndedAt = nil
+        return view
+    }
+    /// Where the picture on the screen is. Nil while no video shows.
+    private(set) var videoShownAt: VNCVideoPlace?
+    /// The display's refresh now, until something has been drawn for it.
+    private var videoRefresh: VNCVideoRefresh?
+    /// The tick at which the surface took over from video.
+    private var videoEndedAt: CFTimeInterval?
+    /// How long the hidden video layer stays: the transaction that puts the
+    /// surface in its place needs a few refreshes to reach the glass.
+    private static let videoLayerStays: CFTimeInterval = 0.1
+    #endif
+
     private let touchReporter = VNCTouchBeganReporter()
     // Touch mode's recognizers, on `imageView`. Not private: the tests ask
     // about each of them by identity.
@@ -850,6 +876,9 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
             contentOffset = kept.offset
         }
         layoutMetalView()
+        #if MESHYY
+        layoutVideo()
+        #endif
         // Rotation/size changes arrive without a new frame — the overlay
         // must re-map or it drifts (review finding).
         layoutCursor()
@@ -921,6 +950,11 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
             // loop's reference to the link goes.
             displayLink?.invalidate()
             displayLink = nil
+            #if MESHYY
+            videoShownAt = nil
+            dropVideoLayer()
+            renderer?.videoScreenWentAway()
+            #endif
         }
     }
 
@@ -957,9 +991,37 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         displayLink.map { !$0.isPaused } ?? false
     }
 
-    /// One display-link tick (`timestamp`: the link's, in media time).
-    func presentFrame(at timestamp: CFTimeInterval) {
+    #if MESHYY
+    /// How fast the display link may tick (tests).
+    var displayLinkRange: CAFrameRateRange? { displayLink?.preferredFrameRateRange }
+    #endif
+
+    /// One display-link tick (`timestamp`: the link's, in media time;
+    /// `target`: when the refresh it is for will be on the glass).
+    func presentFrame(at timestamp: CFTimeInterval, target: CFTimeInterval? = nil) {
         guard let renderer else { return }
+        #if MESHYY
+        let showsVideo = renderer.showsVideo
+        // Updates get by with 30. Video is even at 60 or not at all.
+        let slowest: Float = showsVideo ? 60 : 30
+        if let displayLink, displayLink.preferredFrameRateRange.minimum != slowest {
+            displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: slowest, maximum: 60, preferred: 60)
+        }
+        if showsVideo {
+            // Not here: something may still move the canvas in this turn (a
+            // finger, the pointer, a bounce, the keyboard). The layout pass
+            // that ends the turn knows the last place and draws once.
+            renderer.videoRefreshBegins()
+            videoRefresh = VNCVideoRefresh(timestamp: timestamp, target: target)
+            setNeedsLayout()
+            pauseIfIdle(at: timestamp)
+            return
+        }
+        if let videoEndedAt, timestamp - videoEndedAt > Self.videoLayerStays { dropVideoLayer() }
+        // Back from video: the surface's picture and the layers change
+        // together (`endVideo`).
+        metalView.metalLayer.presentsWithTransaction = metalView.isHidden
+        #endif
         switch renderer.present(in: metalView.metalLayer) {
         case .presented(let size):
             lastActiveTick = timestamp
@@ -967,6 +1029,9 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
                 imageView.layer.contents = nil
                 metalView.isHidden = false
             }
+            #if MESHYY
+            endVideo(at: timestamp)
+            #endif
             if size != presentedContentSize {
                 presentedContentSize = size
                 layoutMetalView()
@@ -975,16 +1040,147 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
             lastActiveTick = timestamp
             metalView.isHidden = true
             imageView.layer.contents = image
+            #if MESHYY
+            endVideo(at: timestamp)
+            #endif
         case .busy:
             lastActiveTick = timestamp
         case .nothingNew:
-            // Nothing for a while (a still remote screen): stop ticking until
-            // the renderer has a frame again.
-            if timestamp - lastActiveTick > Self.idleInterval, renderer.consumerWillIdle() {
-                displayLink?.isPaused = true
+            pauseIfIdle(at: timestamp)
+        }
+    }
+
+    /// Nothing for a while (a still remote screen): stop ticking until the
+    /// renderer has a frame again.
+    private func pauseIfIdle(at timestamp: CFTimeInterval) {
+        if timestamp - lastActiveTick > Self.idleInterval, renderer?.consumerWillIdle() == true {
+            displayLink?.isPaused = true
+        }
+    }
+
+    #if MESHYY
+    // MARK: - Video
+
+    /// Where a picture of a screen of this size goes: the place its surface
+    /// has, which is the one pointer positions are worked out for, whatever
+    /// the picture's own size.
+    ///
+    /// The layer is as large as the picture while all of it shows, and moves
+    /// and turns with `imageView` like the surface's. Zoomed in it is the
+    /// visible part, so that no more is drawn than can be seen. The canvas is
+    /// then taken as large as it was fitted: the keyboard's coming and going
+    /// uncovers nothing that is not drawn.
+    private func videoPlace(of screen: CGSize) -> VNCVideoPlace {
+        let glass = max(1, traitCollection.displayScale)
+        let fitted = VNCPointMapping.fittedRect(content: screen, in: imageView.bounds.size)
+        guard zoomScale > minimumZoomScale else {
+            func whole(_ value: CGFloat) -> CGFloat { (value * glass).rounded() / glass }
+            let frame = CGRect(x: whole(fitted.minX), y: whole(fitted.minY),
+                               width: whole(fitted.maxX) - whole(fitted.minX),
+                               height: whole(fitted.maxY) - whole(fitted.minY))
+            return VNCVideoPlace(screen: screen, fitted: fitted, frame: frame, placement: VNCVideoPlacement(
+                pane: frame.size, picture: CGRect(origin: .zero, size: frame.size), scale: glass))
+        }
+        let visible = CGRect(origin: bounds.origin, size: CGSize(width: max(bounds.width, fittedSize.width),
+                                                                 height: max(bounds.height, fittedSize.height)))
+        let picture = imageView.convert(fitted, to: self).offsetBy(dx: -visible.minX, dy: -visible.minY)
+        return VNCVideoPlace(screen: screen, fitted: fitted, frame: imageView.convert(visible, from: self),
+                             placement: VNCVideoPlacement(pane: visible.size, picture: picture, scale: glass))
+    }
+
+    /// Draws what this refresh owes: a new picture, or the one on the screen
+    /// for the place a pinch, a pan or a rotation gave it, or both in one.
+    ///
+    /// A move after that drawing is drawn as well while a drawable is free,
+    /// and does not wait for the next tick. In Low Power Mode the link ticks
+    /// less often than the canvas moves, and zoomed in the layer is no larger
+    /// than what can be seen: moved on without a drawing, it leaves an edge
+    /// bare.
+    private func layoutVideo() {
+        guard let renderer, renderer.showsVideo, framebufferSize != .zero, !bounds.isEmpty else {
+            return keepVideoOnItsPicture()
+        }
+        let refresh = videoRefresh
+        switch renderer.presentVideo(in: videoView, for: refresh, shownAt: videoShownAt, placing: videoPlace(of:)) {
+        case .nothingNew:
+            videoRefresh = nil
+        case .busy:
+            // Still owed: a drawable that comes back in time brings another
+            // layout pass, and the next tick one in any case.
+            keepVideoOnItsPicture()
+            if let refresh { lastActiveTick = refresh.timestamp } else { resumeDisplayLink() }
+        case .drawn(let place):
+            videoRefresh = nil
+            videoEndedAt = nil
+            // Over a still picture the link may be paused: the next move
+            // needs its tick.
+            if let refresh { lastActiveTick = refresh.timestamp } else { resumeDisplayLink() }
+            moveVideoLayer(to: place)
+            if videoView.isHidden {
+                videoView.isHidden = false
+                metalView.isHidden = true
+                imageView.layer.contents = nil
             }
         }
     }
+
+    /// The canvas has moved and nothing can be drawn now. The layer moves with
+    /// what it shows until the next tick draws it for its new place.
+    private func keepVideoOnItsPicture() {
+        guard var shown = videoShownAt else { return }
+        let place = videoPlace(of: shown.screen)
+        guard place != shown else { return }
+        if place.fitted != shown.fitted, shown.fitted.width > 0, shown.fitted.height > 0 {
+            let scale = CGSize(width: place.fitted.width / shown.fitted.width,
+                               height: place.fitted.height / shown.fitted.height)
+            shown.frame = CGRect(x: place.fitted.minX + (shown.frame.minX - shown.fitted.minX) * scale.width,
+                                 y: place.fitted.minY + (shown.frame.minY - shown.fitted.minY) * scale.height,
+                                 width: shown.frame.width * scale.width, height: shown.frame.height * scale.height)
+            shown.fitted = place.fitted
+            moveVideoLayer(to: shown)
+        }
+        resumeDisplayLink()
+    }
+
+    private func moveVideoLayer(to place: VNCVideoPlace) {
+        videoShownAt = place
+        guard videoView.frame != place.frame else { return }
+        if zoomScale > minimumZoomScale {
+            // Its shape changes with the canvas's: stretched from the old one
+            // to the new it would show a distorted picture.
+            UIView.performWithoutAnimation { videoView.frame = place.frame }
+        } else {
+            videoView.frame = place.frame
+        }
+    }
+
+    /// The surface is on the screen again.
+    private func endVideo(at timestamp: CFTimeInterval) {
+        guard videoShownAt != nil else { return }
+        videoShownAt = nil
+        videoRefresh = nil
+        videoView.isHidden = true
+        videoEndedAt = timestamp
+    }
+
+    /// Gives the video layer's drawables back.
+    private func dropVideoLayer() {
+        videoLayerView?.removeFromSuperview()
+        videoLayerView = nil
+        videoRefresh = nil
+        videoEndedAt = nil
+    }
+
+    /// A drawable has come back for which this refresh's drawing waits.
+    /// Built nonisolated: the glass answers on a thread of Metal's.
+    private nonisolated static func drawableHandler(for canvas: VNCCanvasScrollView) -> @Sendable () -> Void {
+        { [weak canvas] in
+            Task { @MainActor in
+                if canvas?.videoRefresh != nil { canvas?.setNeedsLayout() }
+            }
+        }
+    }
+    #endif
 
     // MARK: - Control gestures
 
@@ -1328,9 +1524,9 @@ final class VNCMetalLayerView: UIView {
         layer.framebufferOnly = false
         layer.maximumDrawableCount = 2
         layer.presentsWithTransaction = false
-        // The framebuffer is untagged DeviceRGB, which iOS treats as sRGB
-        // (as the old CGImage layer contents were): colour-match it.
-        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        // Until a session's first picture says otherwise (the renderer sets
+        // it with each picture).
+        layer.colorspace = VNCFramebufferRenderer.plainColourSpace
         // Linear, not trilinear: trilinear would need a mip chain of every
         // (large) frame.
         layer.minificationFilter = .linear
@@ -1354,6 +1550,6 @@ private final class VNCDisplayLinkProxy: NSObject {
             link.invalidate()
             return
         }
-        canvas.presentFrame(at: link.timestamp)
+        canvas.presentFrame(at: link.timestamp, target: link.targetTimestamp)
     }
 }
