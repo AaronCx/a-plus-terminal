@@ -339,6 +339,43 @@ final class ScrollBridgeTraceTests: XCTestCase {
         return (col, row)
     }
 
+    /// A touch counts from the oldest line of the scrollback, a wheel event
+    /// from the top of the screen.
+    func testASwipeWithAScrollbackAboveNamesTheRowOnTheScreen() throws {
+        let h = makeHarness(tracer: nil, escapes: (1...200).map { "line \($0)\r\n" }.joined() + mouseOn)
+        h.view.layoutIfNeeded()
+        let top = h.view.contentOffset.y
+        XCTAssertGreaterThan(top, h.view.bounds.height)
+        h.bridge.beginSwipe()
+        let onScreen = CGPoint(x: 500, y: 100)
+        let bytes = h.bridge.injectSwipe(ticks: 1, up: true, at: CGPoint(x: onScreen.x, y: top + onScreen.y))
+        let cell = expectedCell(h.view, at: onScreen)
+        XCTAssertEqual(String(decoding: bytes, as: UTF8.self), "\u{1B}[<64;\(cell.col);\(cell.row)M")
+    }
+
+    /// A flick goes on for a while after the finger has lifted. Output that
+    /// scrolls below it does not move the place it lifted at.
+    func testAFlickKeepsItsRowWhileOutputScrolls() async throws {
+        let h = makeHarness(tracer: nil, escapes: (1...200).map { "line \($0)\r\n" }.joined() + mouseOn)
+        h.view.layoutIfNeeded()
+        let onScreen = CGPoint(x: 500, y: 600)
+        let cell = expectedCell(h.view, at: onScreen)
+        h.bridge.beginSwipe()
+        h.bridge.injectRelease(velocityY: 1500, at: CGPoint(x: onScreen.x, y: h.view.bounds.minY + onScreen.y))
+        let top = h.view.contentOffset.y
+        let deadline = Date().addingTimeInterval(5)
+        while h.sink.plain.count < 8, Date() < deadline {
+            h.view.feed(text: "more\r\n")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(h.view.contentOffset.y, top, "the output did not scroll")
+        XCTAssertGreaterThanOrEqual(h.sink.plain.count, 8)
+        let one = "\u{1B}[<64;\(cell.col);\(cell.row)M"
+        for bytes in h.sink.plain {
+            XCTAssertEqual(String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: one, with: ""), "")
+        }
+    }
+
     func testMouseArmedRoutesToSGRWheelAndTheRecordNamesItsCause() throws {
         let h = makeHarness(tracer: true, escapes: mouseOn)
         let decision = try XCTUnwrap(h.bridge.beginSwipe())

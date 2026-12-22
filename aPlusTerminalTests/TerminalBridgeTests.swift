@@ -1,3 +1,4 @@
+import SwiftTerm
 import XCTest
 @testable import aPlusTerminal
 
@@ -104,5 +105,63 @@ final class TerminalBridgeTests: XCTestCase {
         // The next typed character must therefore be unaffected.
         XCTAssertFalse(bridge.handleInsert("c"), "Ctrl already disarmed — plain c, no 0x03")
         XCTAssertEqual(sent().count, 1, "no stray control byte was emitted")
+    }
+
+    // MARK: - Paste
+
+    /// What Paste sends for `text` to a program whose output so far is
+    /// `output`.
+    private func pasted(_ text: String, after output: String, prefix: Bool = false) -> [String] {
+        let (bridge, sent) = makeBridge()
+        let view = TerminalEmulatorView(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+        bridge.terminalView = view
+        view.feed(text: output)
+        bridge.prefixActive = prefix
+        bridge.paste(text)
+        return sent().map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// ESC[?2004h: the program asks for pastes to be marked (mode 2004).
+    private let asksForMarks = "\u{1B}[?2004h"
+
+    func testPasteSendsTheTextAsItIsToAProgramThatDidNotAskForMarks() {
+        let text = "echo one\r\necho two\n\ttabbed \u{1B}[31m é 日本 👩‍💻"
+        XCTAssertEqual(pasted(text, after: ""), [text])
+        XCTAssertEqual(pasted(text, after: asksForMarks + "\u{1B}[?2004l"), [text], "the program took its request back")
+    }
+
+    func testPasteMarksSeveralLinesForAProgramThatAskedForIt() {
+        XCTAssertEqual(pasted("echo one\necho two\n", after: asksForMarks),
+                       ["\u{1B}[200~echo one\necho two\n\u{1B}[201~"],
+                       "one write, the lines as they are, between the two marks")
+        XCTAssertEqual(pasted("a\r\nb\tc é 日本 👩‍💻", after: asksForMarks),
+                       ["\u{1B}[200~a\r\nb\tc é 日本 👩‍💻\u{1B}[201~"])
+    }
+
+    /// Text that carries the end mark would close the paste early, and the
+    /// program would take the rest as typed: "rm" would run.
+    func testPastedTextCannotEndThePaste() {
+        let end = "\u{1B}[201~"
+        for text in ["safe\(end)\nrm -rf x\n",
+                     "safe\u{1B}[20\(end)1~\nrm -rf x\n",  // a second mark once the first is cut out
+                     "safe\u{9B}201~\nrm -rf x\n",         // the one-character form of ESC [
+                     "safe\u{03}\nrm -rf x\n"] {            // Ctrl-C, which the host's terminal acts on
+            let sent = pasted(text, after: asksForMarks)
+            XCTAssertEqual(sent.count, 1)
+            let whole = sent.first ?? ""
+            XCTAssertTrue(whole.hasPrefix("\u{1B}[200~safe"), whole.debugDescription)
+            XCTAssertTrue(whole.hasSuffix("\nrm -rf x\n" + end), whole.debugDescription)
+            let body = whole.dropFirst(6).dropLast(6).unicodeScalars
+            XCTAssertFalse(body.contains { ["\u{1B}", "\u{9B}", "\u{03}"].contains($0) }, whole.debugDescription)
+        }
+    }
+
+    func testAnArmedPrefixGoesBeforeTheMarks() {
+        XCTAssertEqual(pasted("x", after: asksForMarks, prefix: true), ["\u{02}\u{1B}[200~x\u{1B}[201~"])
+        XCTAssertEqual(pasted("x", after: "", prefix: true), ["\u{02}x"])
+    }
+
+    func testAnEmptyPasteSendsNothing() {
+        XCTAssertEqual(pasted("", after: asksForMarks), [])
     }
 }

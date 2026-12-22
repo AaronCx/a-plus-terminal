@@ -12,6 +12,42 @@ In the first build after 81, App Store and TestFlight alike:
   the network could carry them. When a computer falls silent the app now asks
   again by itself, and at once when you type or touch. (In TestFlight builds
   this was the setting "Same as other monitors".)
+- **SwiftTerm 1.21.0.** The terminal inside the app moves up from 1.13.0, with
+  the fixes for the advisories its author published on 2026-12-01:
+  GHSA-9jmh-5x69-6m2p, GHSA-45h2-xwcc-qjvw, GHSA-5f3c-w4m7-9mfw,
+  GHSA-ggcc-64xw-85x4 and GHSA-4fp8-c22g-v2h2. One of them let a few bytes of
+  output, from a server or in a file you looked at, end the app. Requests for a
+  checksum of the screen are now refused.
+- **Paste keeps several lines together.** When the program at the other end
+  asks for it, as zsh, newer versions of bash, vim and coding agents do, the
+  Paste key now marks the text as a paste, as Command-V and Paste in the edit
+  menu already did. A shell shows the lines and waits for Return, where it used
+  to run them one by one. **A line that you paste with its line end does not run
+  by itself any more either.** Control characters stay out of such a paste, so
+  pasted text cannot pass itself off as typing. Programs that do not ask get the
+  text as before.
+- **Scrolled up, you stay there.** New output no longer pulls the terminal back
+  to the newest line. Typing, a key of the key bar, Paste and dictation do, and
+  so do a new text size and opening the terminal again. One exception: after you
+  scroll by a page with VoiceOver, new output still takes you back.
+- **A tap is a left click** in programs that use the mouse, such as tmux, vim
+  and htop. It used to arrive as a click of the middle button.
+- **A swipe in a split tmux** scrolls the half under your finger, also when there
+  is history above the screen.
+- **More columns at some font sizes,** the standard size among them, because the
+  width of a character is no longer always rounded up.
+- **What you see:** the character under the cursor can be read, where it was
+  gray on gray before; text in reverse video, such as the selected line of a
+  menu, shows its bar; text can blink (not with Reduce Motion); selected text is
+  teal; symbols that were drawn as emoji are drawn as text.
+- **Copying from a program to the iPhone** (OSC 52) works with more programs.
+  No program can read your clipboard.
+- **Hardware keyboard:** F10, F12 and Insert work, and Shift, Control and Option
+  reach the program together with the arrow and function keys. Option with ← or →
+  still jumps a word. Page Up and Page Down still do with Shift, Control, Option
+  or Command what they do alone, and so does Command with an arrow, Home, End,
+  Escape, Tab, forward delete or a function key, but once: they no longer repeat
+  while you hold them.
 
 In build 81, App Store and TestFlight alike:
 

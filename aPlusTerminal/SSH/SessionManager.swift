@@ -579,6 +579,7 @@ final class TerminalSession: Identifiable, Hashable {
         self.io = io
         terminalView.terminalDelegate = io
         terminalView.inputAccessoryView = nil
+        terminalView.pasteText = { [weak bridge] text in bridge?.paste(text) }
         terminalView.interceptInsert = { [weak bridge] text in
             bridge?.handleInsert(text) ?? false
         }
@@ -701,6 +702,10 @@ final class TerminalSession: Identifiable, Hashable {
             }
             currentWaitSeen = false
             signalPending = false
+            // Output leaves a scrolled-up view where it is, so what the user
+            // sends has to bring its effect into view. Typing does that in
+            // SwiftTerm; the key bar, Paste and dictation go round that.
+            terminalView.showNewestLine()
         }
         onSendInput?(data, countsAsResponse)
         outboxContinuation.yield(.data(data))
@@ -2041,6 +2046,10 @@ private final class SessionIO: TerminalViewDelegate {
             UIPasteboard.general.string = text
         }
     }
+
+    /// An OSC 52 query: the host asks what is on the clipboard. Never told:
+    /// the clipboard of a phone holds passwords and one-time codes.
+    func clipboardRead(source: TerminalView) -> Data? { nil }
 
     /// SwiftTerm parses OSC 8 hyperlinks, which Vite and friends emit. A
     /// loopback host is the one case where handing the URL to Safari is
