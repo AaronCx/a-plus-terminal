@@ -60,7 +60,7 @@ final class ClaudeUsageHostTests: XCTestCase {
             table,                                                          // a shell in the terminal itself
             table + "C /dev/ttys009 /dev/ttys003\n",                        // a shell in the active pane
             table + "C /dev/ttys009 /dev/ttys001\nC /dev/ttys009 /dev/ttys002\n",
-            "P 10 ttys009\nP 20 ttys009\nT ttys009\n"                       // two in one terminal, one stopped
+            "P 10 ttys009\nP 20 ttys009\nT ttys009\n"                       // two in one terminal
         ]
         for head in heads {
             let answer = head + file(10, context: 5) + file(20, context: 6)

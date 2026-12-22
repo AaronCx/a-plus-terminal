@@ -70,22 +70,34 @@ def check(what, connection, expected, named=False, shell="/bin/sh"):
     return answer
 
 
+def report(what, good, detail):
+    print(("ok    " if good else "FAIL  ") + what + ("" if good else f": {detail!r}"))
+    if not good:
+        failures.append(what)
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8") as file:
+        file.write(text)
+
+
+def children(process):
+    return [int(found) for found in
+            subprocess.run(["pgrep", "-P", str(process)], capture_output=True, text=True).stdout.split()]
+
+
 def child(process):
-    for _ in range(50):
-        found = subprocess.run(["pgrep", "-P", str(process)], capture_output=True, text=True).stdout.split()
-        if found:
-            return int(found[0])
-        time.sleep(0.1)
-    sys.exit(f"FAIL: process {process} has no child")
+    seen(lambda: children(process), f"process {process} has no child")
+    return children(process)[0]
 
 
-def seen(what):
+def seen(what, otherwise="a tmux client did not attach"):
     """tmux clients attach in their own time."""
     for _ in range(50):
         if what():
             return
         time.sleep(0.1)
-    sys.exit("FAIL: a tmux client did not attach")
+    sys.exit("FAIL: " + otherwise)
 
 
 def clients():
@@ -133,6 +145,12 @@ try:
     claude = child(child(plain.pid))
     draw(claude, 77, five_hour=7)
     check("no tmux", plain, "5h=61 7d=41 context=77")
+    os.kill(claude, signal.SIGSTOP)
+    time.sleep(0.5)
+    check("that Claude Code is stopped, as by Ctrl-Z", plain, "nothing")
+    os.kill(claude, signal.SIGCONT)
+    time.sleep(0.5)
+    check("and goes on", plain, "5h=61 7d=41 context=77")
     os.kill(claude, signal.SIGKILL)
     time.sleep(0.5)
     ended = connect(["/bin/sh", "-c", "sleep 300; :"])
@@ -142,24 +160,54 @@ try:
     os.utime(os.path.join(folder, panes["s:1.0"]), (old, old))
     check("a reading of 45 minutes ago", first, "nothing")
 
-    # Only this user can write there. Whatever it is, the look stays small.
+    # Only this user can write there. What is not a small file of a running
+    # process is not read, whatever it is. Each one alone, in the place of the
+    # file that counts.
+    mine = os.path.join(folder, panes["s:1.0"])
+    elsewhere = os.path.join(home.name, "elsewhere")
+    write(elsewhere, "context 66\n")
+    os.remove(mine)
+    os.symlink(elsewhere, mine)
+    check("a link in the place of the file", first, "nothing")
+    os.remove(mine)
+    write(mine, "context 66\n" + "A" * 100_000)
+    check("a big file in its place", first, "nothing")
+    os.makedirs(os.path.join(home.name, ".local/bin"))
+    fake = os.path.join(home.name, ".local/bin/find")
+    write(fake, f"#!/bin/sh\necho ./{panes['s:1.0']}\n")
+    os.chmod(fake, 0o700)
+    answer = check("a file that grew after it was listed", first, "5h=- 7d=- context=66")
+    report("and only its beginning is read", 0 < answer.count("A") <= 512, len(answer))
+    os.remove(fake)
+    os.remove(mine)
     draw(panes["s:1.0"], 33, five_hour=61)
-    os.symlink("/etc/passwd", os.path.join(folder, "123"))
-    os.mkfifo(os.path.join(folder, "98"))
-    os.mkdir(os.path.join(folder, "97"))
-    for name, text in (("1 2;touch pwned", "x"), ("$(touch pwned)", "x"), ("99", "A" * 100_000), ("-n", "x")):
-        with open(os.path.join(folder, name), "w", encoding="utf-8") as file:
-            file.write(text)
+    terminal = tmux("display-message", "-p", "-t", "s:1.0", "#{pane_tty}").removeprefix("/dev/")
+    for number in range(200_000, 200_008):
+        # Without the check of the names this is a row of ps: a second Claude Code here.
+        write(os.path.join(folder, f"{number} 1 S {terminal}"), "x")
+        write(os.path.join(folder, str(number)), "context 66\n")
+    for name in ("1 2;touch pwned", "$(touch pwned)", "-n"):
+        write(os.path.join(folder, name), "x")
+    check("files with strange names", first, "5h=61 7d=41 context=33")
+    report("and nothing in a name runs", not os.path.exists(os.path.join(home.name, "pwned"))
+           and not os.path.exists(os.path.join(folder, "pwned")), os.listdir(folder))
+
+    # What ended sessions left does not push out the one on screen.
     for number in range(100_000, 100_060):
-        with open(os.path.join(folder, str(number)), "w", encoding="utf-8") as file:
-            file.write("five_hour 99\n" * 39)
-        os.utime(os.path.join(folder, str(number)), (NOW - 60, NOW - 60))
+        write(os.path.join(folder, str(number)), "five_hour 99\n" * 39)
+    draw(panes["s:1.0"], 33, five_hour=61)
+    answer = check("sixty recent files of ended sessions", first, "5h=61 7d=41 context=33")
+    report("and none of them comes back", "five_hour 99" not in answer, len(answer))
+
+    # The answer has a limit, so a crowd of running ones is cut.
+    crowd = connect(["/bin/sh", "-c", "for i in 1 2 3 4 5 6; do for j in 1 2 3 4 5; do sleep 300 & done; done; wait"])
+    shell = child(crowd.pid)
+    seen(lambda: len(children(shell)) == 30, "thirty processes did not start")
+    for process in children(shell):
+        write(os.path.join(folder, str(process)), "five_hour 99\n" * 39)
     answer = look(first)[0]
-    good = (len(answer) < 16384 and "root:" not in answer and "AAAA" not in answer
-            and not any("pwned" in name for name in os.listdir(home.name) + os.listdir(folder) if name.startswith("pwned")))
-    print(("ok    " if good else "FAIL  ") + f"strange files in the folder: {len(answer)} bytes")
-    if not good:
-        failures.append("strange files in the folder")
+    report("of thirty more that run, 24 are read", answer.count("F ") == 24 and len(answer) < 16384,
+           (answer.count("F "), len(answer)))
 finally:
     for connection in connections:
         connection.kill()
