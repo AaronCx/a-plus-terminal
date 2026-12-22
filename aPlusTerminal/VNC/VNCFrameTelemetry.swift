@@ -20,6 +20,26 @@ import RemoteCore
 ///
 /// Local only: nothing is written to disk and nothing leaves the phone.
 final class VNCFrameTelemetry: @unchecked Sendable {
+    /// What became of the pictures of a video stream.
+    struct VideoCounts: Equatable {
+        /// Pictures that came from the decoder.
+        var decoded = 0
+        /// Pictures that were on the glass.
+        var shown = 0
+        /// Pictures that were let go without ever being there.
+        var dropped = 0
+        /// Refreshes that showed a picture once more because the next one
+        /// was late. A host with nothing to send for a while does not count.
+        var doubled = 0
+
+        static func += (sum: inout VideoCounts, more: VideoCounts) {
+            sum.decoded += more.decoded
+            sum.shown += more.shown
+            sum.dropped += more.dropped
+            sum.doubled += more.doubled
+        }
+    }
+
     /// Rates over the last `Core.window` seconds.
     struct Snapshot: Equatable {
         /// FramebufferUpdate messages per second.
@@ -52,6 +72,11 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         var presentWaitMaxMs = 0.0
         /// Rectangle count per encoding type in the window.
         var encodings: [Int32: Int] = [:]
+        /// Video pictures in the window, and how old the shown ones were:
+        /// from their first byte's arrival to the refresh that showed them.
+        var video = VideoCounts()
+        var videoAgeMeanMs = 0.0
+        var videoAgeMaxMs = 0.0
         /// Name of the encoding with the most rectangles in the window,
         /// "none" when there were none.
         var dominantEncoding = VNCFrameTelemetry.noEncodingName
@@ -76,6 +101,7 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         /// unless the probe is on.
         var serverFrames = 0
         var tornMarkers = 0
+        var video = VideoCounts()
     }
 
     /// The lock-free arithmetic. Timestamps are seconds on any monotonic
@@ -99,10 +125,17 @@ final class VNCFrameTelemetry: @unchecked Sendable {
             var seconds: TimeInterval
         }
 
+        private struct VideoEvent {
+            var time: TimeInterval
+            var counts: VideoCounts
+            var age: TimeInterval?
+        }
+
         private var updates: [Update] = []
         private var presentedFrames: [TimeInterval] = []
         private var presentWaits: [PresentWait] = []
         private var serverFrames: [TimeInterval] = []
+        private var videoEvents: [VideoEvent] = []
         /// The frame index the marker showed at the last end of an update,
         /// and the last index a present counted.
         private var markerIndex: Int?
@@ -118,7 +151,7 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         /// expired events itself, because with the overlay off nothing ever
         /// takes a snapshot, and that is not visible through `snapshot`.
         var retainedEventCount: Int {
-            updates.count + presentedFrames.count + presentWaits.count + serverFrames.count
+            updates.count + presentedFrames.count + presentWaits.count + serverFrames.count + videoEvents.count
         }
 
         /// `duration` is the message's total time; `readWait` and
@@ -178,6 +211,12 @@ final class VNCFrameTelemetry: @unchecked Sendable {
             presentWaits.append(PresentWait(time: now, seconds: seconds))
         }
 
+        mutating func recordVideo(_ counts: VideoCounts, age: TimeInterval?, at now: TimeInterval) {
+            dropExpired(at: now)
+            videoEvents.append(VideoEvent(time: now, counts: counts, age: age))
+            sums.video += counts
+        }
+
         mutating func snapshot(at now: TimeInterval) -> Snapshot {
             dropExpired(at: now)
             var result = Snapshot()
@@ -217,6 +256,12 @@ final class VNCFrameTelemetry: @unchecked Sendable {
                 result.presentWaitMeanMs = presentWaits.reduce(0) { $0 + $1.seconds } / Double(presentWaits.count) * 1000
                 result.presentWaitMaxMs = (presentWaits.map(\.seconds).max() ?? 0) * 1000
             }
+            for event in videoEvents { result.video += event.counts }
+            let ages = videoEvents.compactMap(\.age)
+            if !ages.isEmpty {
+                result.videoAgeMeanMs = ages.reduce(0, +) / Double(ages.count) * 1000
+                result.videoAgeMaxMs = (ages.max() ?? 0) * 1000
+            }
             result.dominantEncoding = VNCFrameTelemetry.dominantEncodingName(in: result.encodings)
             return result
         }
@@ -238,6 +283,7 @@ final class VNCFrameTelemetry: @unchecked Sendable {
             presentedFrames.removeFirst(presentedFrames.prefix { $0 <= cutoff }.count)
             presentWaits.removeFirst(presentWaits.prefix { $0.time <= cutoff }.count)
             serverFrames.removeFirst(serverFrames.prefix { $0 <= cutoff }.count)
+            videoEvents.removeFirst(videoEvents.prefix { $0.time <= cutoff }.count)
         }
     }
 
@@ -298,6 +344,18 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         core.recordPresentedFrame(at: clock())
+    }
+
+    /// Video pictures that came, were shown, dropped or doubled, on any
+    /// thread. A shown one is a new frame on the screen like any other, and
+    /// comes with its `age`.
+    func recordVideo(_ counts: VideoCounts, age: TimeInterval? = nil) {
+        guard counts != VideoCounts() else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        let now = clock()
+        core.recordVideo(counts, age: age, at: now)
+        for _ in 0..<counts.shown { core.recordPresentedFrame(at: now) }
     }
 
     /// How long one present waited for the framebuffer.
@@ -453,6 +511,12 @@ extension VNCFrameTelemetry.Report {
             String(format: "wait %.1f ms  app %.1f ms", snapshot.readWaitMeanMs, snapshot.callbackMeanMs),
             String(format: "presented %.1f fps", snapshot.presentedPerSecond),
         ]
+        // Only once this connection has sent video.
+        if totals.video.decoded > 0 {
+            lines.append("video \(snapshot.video.decoded) in  \(snapshot.video.shown) shown")
+            lines.append("dropped \(snapshot.video.dropped)  doubled \(snapshot.video.doubled)")
+            lines.append(String(format: "age %.1f ms (max %.1f)", snapshot.videoAgeMeanMs, snapshot.videoAgeMaxMs))
+        }
         // Only while a perf run reads the test server's frame marker.
         if readsFrameMarker {
             lines.append(String(format: "server frames %.1f/s", snapshot.serverFramesPerSecond)
@@ -535,6 +599,16 @@ extension VNCFrameTelemetry.Report {
         let totalEncodings: [String: Int]
         let totalServerFrames: Int
         let tornMarkers: Int
+        let videoDecodedPerSec: Int
+        let videoShownPerSec: Int
+        let videoDroppedPerSec: Int
+        let videoDoubledPerSec: Int
+        let videoAgeMeanMs: Double
+        let videoAgeMaxMs: Double
+        let totalVideoDecoded: Int
+        let totalVideoShown: Int
+        let totalVideoDropped: Int
+        let totalVideoDoubled: Int
 
         init(_ report: VNCFrameTelemetry.Report) {
             func rounded(_ value: Double, places: Double) -> Double {
@@ -574,6 +648,16 @@ extension VNCFrameTelemetry.Report {
             totalEncodings = VNCFrameTelemetry.namedHistogram(totals.encodings)
             totalServerFrames = totals.serverFrames
             tornMarkers = totals.tornMarkers
+            videoDecodedPerSec = snapshot.video.decoded
+            videoShownPerSec = snapshot.video.shown
+            videoDroppedPerSec = snapshot.video.dropped
+            videoDoubledPerSec = snapshot.video.doubled
+            videoAgeMeanMs = rounded(snapshot.videoAgeMeanMs, places: 100)
+            videoAgeMaxMs = rounded(snapshot.videoAgeMaxMs, places: 100)
+            totalVideoDecoded = totals.video.decoded
+            totalVideoShown = totals.video.shown
+            totalVideoDropped = totals.video.dropped
+            totalVideoDoubled = totals.video.doubled
         }
     }
 }

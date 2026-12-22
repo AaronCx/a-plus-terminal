@@ -4,6 +4,7 @@
 // imports PlusARD (scripts/check-plusremote.sh holds it to that, and to these
 // first and last lines). 6f makes PlusARD the Mac's default and deletes the
 // switch.
+import CoreGraphics
 import Foundation
 import PlusARD
 import RemoteCore
@@ -79,6 +80,19 @@ enum VNCMacBackendChoice: String, CaseIterable, Identifiable {
     static func shortName(of backend: any RemoteDesktopBackend) -> String {
         if backend is PlusARDBackend { return "screen-sharing" }
         return VNCBackendFactory.built(backend) ? "vnc" : String(describing: type(of: backend))
+    }
+
+    /// The one place that says which session has which colours: what the
+    /// numbers of its framebuffer stand for. PlusARD's session can go over to
+    /// video and back, and its framebuffer is what its video says it is,
+    /// Display P3, so nothing changes its colour at a turn. That was measured
+    /// at one Mac, whose own screen is close to P3 (Q37 in the package's
+    /// docs/protocol/ard.md): if a Mac with another screen sends something
+    /// else, this line is the one to change. Every other session is plain
+    /// VNC and shown as sRGB, a Mac's as well, which looks duller than it is.
+    @MainActor
+    static func surfaceColourSpace(of backend: any RemoteDesktopBackend) -> CGColorSpace {
+        backend is PlusARDBackend ? VNCVideoPainter.colourSpace : VNCFramebufferRenderer.plainColourSpace
     }
 
     /// Hands what PlusARD learns about a Mac to `learnt` the moment it is

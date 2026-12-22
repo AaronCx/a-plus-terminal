@@ -460,6 +460,50 @@ final class VNCFrameTelemetryTests: XCTestCase {
     }
 }
 
+// MARK: - Video
+
+final class VNCVideoTelemetryTests: XCTestCase {
+    /// A shown picture is a new frame on the screen like any other: the FPS
+    /// counter counts it, and only it. The window forgets, the totals do not.
+    func testVideoIsCountedInTheWindowAndInTheTotals() {
+        let clock = ManualClock()
+        let telemetry = VNCFrameTelemetry(clock: { clock.now })
+        for index in 0..<30 {
+            clock.now += 1.0 / 60
+            telemetry.recordVideo(.init(decoded: 1))
+            telemetry.recordVideo(.init(shown: 1), age: index == 7 ? 0.040 : 0.020)
+        }
+        telemetry.recordVideo(.init(dropped: 2))
+        telemetry.recordVideo(.init(doubled: 3))
+        telemetry.recordVideo(.init())
+        let report = telemetry.report()
+        let counts = VNCFrameTelemetry.VideoCounts(decoded: 30, shown: 30, dropped: 2, doubled: 3)
+        XCTAssertEqual(report.snapshot.video, counts)
+        XCTAssertEqual(report.totals.video, counts)
+        XCTAssertEqual(report.fpsText, "30 fps")
+        XCTAssertEqual(report.totals.framesPresented, 30)
+        XCTAssertEqual(report.snapshot.videoAgeMeanMs, (29 * 20 + 40) / 30, accuracy: 1e-6)
+        XCTAssertEqual(report.snapshot.videoAgeMaxMs, 40, accuracy: 1e-6)
+
+        clock.now += 2
+        XCTAssertEqual(telemetry.report().snapshot.video, .init())
+        XCTAssertEqual(telemetry.report().snapshot.videoAgeMeanMs, 0)
+        XCTAssertEqual(telemetry.report().totals.video, counts)
+        telemetry.reset()
+        XCTAssertEqual(telemetry.report().totals.video, .init())
+    }
+
+    /// With the overlay off nothing takes a snapshot: recording itself has to
+    /// forget what is older than the window.
+    func testRecordingAloneKeepsTheWindowSmall() {
+        var core = VNCFrameTelemetry.Core(now: 0)
+        for index in 0..<6_000 {
+            core.recordVideo(.init(decoded: 1), age: nil, at: Double(index) / 60)
+        }
+        XCTAssertLessThanOrEqual(core.retainedEventCount, 61)
+    }
+}
+
 // MARK: - What the overlay shows and what a UI test reads
 
 final class VNCFrameTelemetryReportTests: XCTestCase {
@@ -497,6 +541,10 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
         report.snapshot.serverFramesPerSecond = 41.06
         report.totals.serverFrames = 902
         report.totals.tornMarkers = 3
+        report.snapshot.video = .init(decoded: 60, shown: 58, dropped: 2, doubled: 1)
+        report.snapshot.videoAgeMeanMs = 21.4169
+        report.snapshot.videoAgeMaxMs = 33.0451
+        report.totals.video = .init(shown: 3_580, dropped: 12, doubled: 9)
         return report
     }
 
@@ -536,6 +584,21 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
             "1920x1080  fast  vnc",
         ])
 
+        // The video lines only once a connection has sent video.
+        report.readsFrameMarker = false
+        report.totals.video.decoded = 3_600
+        XCTAssertEqual(report.lines, [
+            "updates 58.2/s  rects 131/s",
+            "decode 3.1 ms (max 9.8)",
+            "wait 12.0 ms  app 6.2 ms",
+            "presented 14.9 fps",
+            "video 60 in  58 shown",
+            "dropped 2  doubled 1",
+            "age 21.4 ms (max 33.0)",
+            "1.84 MB/s  tight",
+            "1920x1080  fast  vnc",
+        ])
+
         XCTAssertEqual(VNCFrameTelemetry.Report().lines, [
             "updates 0.0/s  rects 0/s",
             "decode 0.0 ms (max 0.0)",
@@ -564,7 +627,9 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
     }
 
     func testJSONIsOneLineWithEveryKey() throws {
-        let json = makeReport().json
+        var report = makeReport()
+        report.totals.video.decoded = 3_600
+        let json = report.json
         XCTAssertFalse(json.contains("\n"), "one line: it is an accessibility value and a log line")
         XCTAssertFalse(json.contains(" "), "compact")
         XCTAssertTrue(json.contains(#""encodings":{"copyRect":11,"tight":120}"#), "keys are sorted: \(json)")
@@ -584,6 +649,9 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
             "totalUpdates": 1_400, "totalRects": 3_100, "totalFrames": 360, "totalBytes": 44_000_000,
             "totalDecodeSec": 4.5679, "totalReadWaitSec": 16.8, "totalCallbackSec": 8.7455,
             "totalUpdateSec": 30.1134, "totalElapsedSec": 24,
+            "videoDecodedPerSec": 60, "videoShownPerSec": 58, "videoDroppedPerSec": 2, "videoDoubledPerSec": 1,
+            "videoAgeMeanMs": 21.42, "videoAgeMaxMs": 33.05,
+            "totalVideoDecoded": 3_600, "totalVideoShown": 3_580, "totalVideoDropped": 12, "totalVideoDoubled": 9,
         ]
         for (key, expected) in numbers {
             let value = try XCTUnwrap((object[key] as? NSNumber)?.doubleValue, "\(key) is missing or not a number")

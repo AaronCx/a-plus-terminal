@@ -912,6 +912,7 @@ final class VNCMonitorSession: Identifiable, Hashable {
         // Before connect(): a backend reads its sinks when it starts.
         fresh.frameSink = framebufferRenderer
         #if MESHYY
+        framebufferRenderer.surfaceColourSpace = VNCMacBackendChoice.surfaceColourSpace(of: fresh)
         frameTelemetry.reset()
         // The preset this connection was built with, and the backend that
         // was built, so a perf log says which ran.

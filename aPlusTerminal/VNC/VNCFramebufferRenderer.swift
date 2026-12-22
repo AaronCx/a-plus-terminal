@@ -123,12 +123,17 @@ final class VNCMetalContext: @unchecked Sendable {
     /// The device's row alignment for linear BGRA textures.
     let linearAlignment: Int
 
-    init?() {
+    convenience init?() {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue() else { return nil }
+        self.init(device: device, commandQueue: queue)
+    }
+
+    /// With a queue of the caller's own (tests).
+    init(device: MTLDevice, commandQueue: MTLCommandQueue) {
         self.device = device
-        self.commandQueue = queue
-        self.ciContext = CIContext(mtlCommandQueue: queue)
+        self.commandQueue = commandQueue
+        self.ciContext = CIContext(mtlCommandQueue: commandQueue)
         self.linearAlignment = device.minimumLinearTextureAlignment(for: .bgra8Unorm)
     }
 }
@@ -207,6 +212,13 @@ final class VNCMetalContext: @unchecked Sendable {
 /// the owed frame unrendered until the remote screen next changes. Every
 /// scheduled pass consumes its `trailingGate()`, wanted or not: that call is
 /// what tells the throttle no pass is pending any more.
+///
+/// Video (beta builds). A backend can send whole pictures of a video stream
+/// instead of updates. They never touch the surface's texture or its waits:
+/// `VNCVideoPresenter` keeps and draws them, in a layer of its own. This type
+/// decides which of the two the screen shows (`showsVideo`): video from its
+/// first picture on, and after its end the last picture until the next whole
+/// update has been copied. The pop-out's stills come from whichever is shown.
 ///
 /// Resize. The backend makes a new framebuffer (and IOSurface) on every resize,
 /// sometimes at the same size, so everything is keyed on surface identity:
@@ -293,6 +305,20 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         #endif
     }
 
+    /// What an untagged framebuffer's values are taken as.
+    static let plainColourSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private var feedColourSpace = VNCFramebufferRenderer.plainColourSpace
+    /// Of what is in `presentationTexture`.
+    private var presentationColourSpace = VNCFramebufferRenderer.plainColourSpace
+
+    /// The colours the numbers of the next connection's framebuffers stand
+    /// for: on the screen, and in the pop-out's stills. Set before it starts.
+    /// The picture that is shown keeps its own until a new one is copied.
+    var surfaceColourSpace: CGColorSpace {
+        get { withLock { feedColourSpace } }
+        set { withLock { feedColourSpace = newValue } }
+    }
+
     #if MESHYY
     private var telemetry: VNCFrameTelemetry?
     /// Beta-only: where presented frames and present waits are counted.
@@ -300,6 +326,12 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         get { withLock { telemetry } }
         set { withLock { telemetry = newValue } }
     }
+
+    let video: VNCVideoPresenter
+    /// From the first video picture until the source ends video or leaves.
+    private var videoRunning = false
+    /// The last video picture is newer than the last surface copy.
+    private var videoIsNewest = false
     #endif
 
     init(
@@ -314,6 +346,9 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         self.scheduleAfter = scheduleAfter
         self.snapshotThrottle = VNCFrameThrottle(minInterval: Self.snapshotInterval, clock: clock)
         self.fallbackCIContext = metal == nil ? CIContext() : nil
+        #if MESHYY
+        self.video = VNCVideoPresenter(metal: metal, clock: clock)
+        #endif
         // Posted on the main thread; the flag is read by the backend's threads.
         let center = NotificationCenter.default
         appStateObservers = [
@@ -324,6 +359,9 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
                 [weak self] _ in self?.setGPUAllowed(true)
             },
         ]
+        #if MESHYY
+        video.onNeedsDrawing = { [weak self] in self?.wakeConsumer() }
+        #endif
     }
 
     deinit {
@@ -339,7 +377,13 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
     /// Whether the app may use the GPU: false in the background. Driven by
     /// the app-state notifications; internal for tests.
     func setGPUAllowed(_ allowed: Bool) {
-        withLock { gpuAllowed = allowed }
+        withLock {
+            gpuAllowed = allowed
+            #if MESHYY
+            // A drawing that was on its way out may have been refused.
+            if allowed { video.setNeedsDrawing() }
+            #endif
+        }
     }
 
     // MARK: Feed (backend threads)
@@ -351,7 +395,17 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
             isClosed = false
             activeSource = source
             dropFramebuffer()
+            #if MESHYY
+            videoRunning = false
+            #endif
         }
+        #if MESHYY
+        // Building the shader can take half a second: long before a backend
+        // asks `canShowVideo`, which waits for it.
+        if metal != nil {
+            DispatchQueue.global(qos: .userInitiated).async { _ = VNCVideoPainter.shared }
+        }
+        #endif
     }
 
     /// The connection closed: let go of its framebuffer and surface at once.
@@ -361,6 +415,9 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
             guard activeSource === source else { return }
             activeSource = nil
             dropFramebuffer()
+            #if MESHYY
+            videoRunning = false
+            #endif
         }
     }
 
@@ -386,6 +443,11 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
             fallbackImage = nil
             frameReady = false
             snapshotsWanted = false
+            #if MESHYY
+            videoRunning = false
+            videoIsNewest = false
+            video.removeAll()
+            #endif
         }
     }
 
@@ -458,6 +520,7 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         }
         writing = true
         let gpu = gpuAllowed
+        let colourSpace = feedColourSpace
         // PiP reads snapshots from this texture, possibly after the app went
         // to the background: keep it CPU-readable (see the type's comment).
         let cpuReadable = snapshotsWanted
@@ -510,7 +573,7 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
             }
         case .image:
             target = nil
-            image = makeSnapshotImage(from: framebuffer, gpu: gpu)
+            image = makeSnapshotImage(from: framebuffer, gpu: gpu, colourSpace: colourSpace)
             copied = image != nil
         }
         #if MESHYY
@@ -544,8 +607,17 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
             probe?.recordFrameMarker(marker)
             #endif
             presentationTexture = target
+            presentationColourSpace = colourSpace
             fallbackImage = image
             frameReady = true
+            #if MESHYY
+            // While video runs this is an update that was still being copied
+            // when it began, and older.
+            if videoIsNewest, !videoRunning {
+                videoIsNewest = false
+                video.removeAll()
+            }
+            #endif
             wake = consumerIdle ? frameReadyHandler : nil
             consumerIdle = false
             // PiP bound during this copy, which may then have gone to a
@@ -574,7 +646,7 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         case .emit:
             // The leading edge renders from the IOSurface, here on the
             // receive task, where it is consistent.
-            if let snapshotImage = image ?? makeSnapshotImage(from: framebuffer, gpu: gpu),
+            if let snapshotImage = image ?? makeSnapshotImage(from: framebuffer, gpu: gpu, colourSpace: colourSpace),
                withLock({ source === activeSource && framebuffer === self.framebuffer }) {
                 deliverSnapshot(snapshotImage, size: CGSize(width: width, height: height))
             }
@@ -648,47 +720,53 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
     /// Wrap the IOSurface while the backend holds it steady. In the
     /// background, with plain memory or if Core Image fails, scale the
     /// same top-down BGRA pixels on the CPU.
-    private func makeSnapshotImage(from framebuffer: any RemoteFrameSurface, gpu: Bool) -> CGImage? {
+    private func makeSnapshotImage(from framebuffer: any RemoteFrameSurface, gpu: Bool,
+                                   colourSpace: CGColorSpace) -> CGImage? {
         framebuffer.withReadAccess { base in
             let width = framebuffer.pixelWidth
             let height = framebuffer.pixelHeight
             if gpu, let surface = framebuffer.ioSurface {
-                let image = CIImage(ioSurface: surface, options: [.colorSpace: CGColorSpaceCreateDeviceRGB()])
-                if let rendered = render(image, size: CGSize(width: width, height: height)) { return rendered }
+                let image = CIImage(ioSurface: surface, options: [.colorSpace: colourSpace])
+                if let rendered = render(image, size: CGSize(width: width, height: height), colourSpace: colourSpace) {
+                    return rendered
+                }
             }
-            return Self.cpuDownscale(bytes: base, width: width, height: height, bytesPerRow: width * 4)
+            return Self.cpuDownscale(bytes: base, width: width, height: height, bytesPerRow: width * 4,
+                                     colourSpace: colourSpace)
         }
     }
 
-    private func render(_ image: CIImage, size: CGSize) -> CGImage? {
+    private func render(_ image: CIImage, size: CGSize, colourSpace: CGColorSpace) -> CGImage? {
         guard let context = metal?.ciContext ?? fallbackCIContext else { return nil }
         let scale = min(1, Self.snapshotMaxEdge / max(size.width, max(size.height, 1)))
         let scaled = scale < 1 ? image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : image
         noteGPUWork()
         // CoreImage's intermediates (and what they hold: the surface or the
         // presentation texture) go when this returns.
-        return autoreleasepool { context.createCGImage(scaled, from: scaled.extent) }
+        return autoreleasepool {
+            context.createCGImage(scaled, from: scaled.extent, format: .RGBA8, colorSpace: colourSpace)
+        }
     }
 
     /// BGRA rows (top-down) scaled to at most `snapshotMaxEdge` on the CPU,
     /// with CoreGraphics: no GPU, for the background.
-    static func cpuDownscale(bytes: UnsafeRawPointer, width: Int, height: Int, bytesPerRow: Int) -> CGImage? {
+    static func cpuDownscale(bytes: UnsafeRawPointer, width: Int, height: Int, bytesPerRow: Int,
+                             colourSpace: CGColorSpace = plainColourSpace) -> CGImage? {
         guard width > 0, height > 0 else { return nil }
         let scale = min(1, snapshotMaxEdge / CGFloat(max(width, height)))
         let outWidth = max(1, Int((CGFloat(width) * scale).rounded()))
         let outHeight = max(1, Int((CGFloat(height) * scale).rounded()))
         // B, G, R, A in memory = a little-endian 32-bit xRGB pixel.
         let bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        let space = CGColorSpaceCreateDeviceRGB()
         // No copy: the bytes outlive the synchronous draw below.
         guard let provider = CGDataProvider(dataInfo: nil, data: bytes, size: bytesPerRow * height,
                                             releaseData: { _, _, _ in }),
               let source = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                                   bytesPerRow: bytesPerRow, space: space,
+                                   bytesPerRow: bytesPerRow, space: colourSpace,
                                    bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo), provider: provider,
                                    decode: nil, shouldInterpolate: true, intent: .defaultIntent),
               let context = CGContext(data: nil, width: outWidth, height: outHeight, bitsPerComponent: 8,
-                                      bytesPerRow: 0, space: space, bitmapInfo: bitmapInfo) else { return nil }
+                                      bytesPerRow: 0, space: colourSpace, bitmapInfo: bitmapInfo) else { return nil }
         context.interpolationQuality = .medium
         context.draw(source, in: CGRect(x: 0, y: 0, width: outWidth, height: outHeight))
         return context.makeImage()
@@ -715,6 +793,12 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
     /// The next ready frame then calls the frame-ready handler once.
     func consumerWillIdle() -> Bool {
         withLock {
+            #if MESHYY
+            if videoIsNewest {
+                consumerIdle = !video.hasWork
+                return consumerIdle
+            }
+            #endif
             guard !frameReady, !writing else { return false }
             consumerIdle = true
             return true
@@ -751,10 +835,12 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
             lock.unlock()
             return .busy
         }
+        let colourSpace = presentationColourSpace
         lock.unlock()
 
         let size = CGSize(width: texture.width, height: texture.height)
         if layer.drawableSize != size { layer.drawableSize = size }
+        if layer.colorspace != colourSpace { layer.colorspace = colourSpace }
         // Outside the lock: this can block until a drawable is free.
         guard let drawable = layer.nextDrawable(),
               drawable.texture.width == texture.width, drawable.texture.height == texture.height else { return .busy }
@@ -772,7 +858,14 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
                      to: drawable.texture, destinationSlice: 0, destinationLevel: 0,
                      destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
         encoder.endEncoding()
+        #if MESHYY
+        // The turn from video back to the surface: the drawable goes out with
+        // the transaction that uncovers its layer (below).
+        let withTransaction = layer.presentsWithTransaction
+        if !withTransaction { commandBuffer.present(drawable) }
+        #else
         commandBuffer.present(drawable)
+        #endif
         // Counted under the lock before the commit, so a copy that starts
         // after this waits for it before overwriting the texture.
         presentsInFlight += 1
@@ -783,6 +876,12 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         commandBuffer.commit()
         markFramePresented()
         lock.unlock()
+        #if MESHYY
+        if withTransaction {
+            commandBuffer.waitUntilScheduled()
+            drawable.present()
+        }
+        #endif
         return .presented(size)
     }
 
@@ -815,6 +914,82 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         wake?()
     }
 
+    #if MESHYY
+    // MARK: Video
+
+    /// Whether the screen shows video now, and not the surface.
+    var showsVideo: Bool { withLock { videoIsNewest } }
+
+    /// Not in the background, where there is no GPU: a session that comes
+    /// back to the front offers video again.
+    var canShowVideo: Bool {
+        guard metal != nil, withLock({ gpuAllowed && !isClosed }) else { return false }
+        return VNCVideoPainter.shared != nil
+    }
+
+    func videoPictureDidArrive(_ picture: RemoteVideoPicture, source: AnyObject) {
+        lock.lock()
+        guard source === activeSource, !isClosed else {
+            lock.unlock()
+            return
+        }
+        videoRunning = true
+        videoIsNewest = true
+        let dropped = video.add(picture, screen: CGSize(width: framebufferWidth, height: framebufferHeight))
+        let telemetry = self.telemetry
+        let snapshot = snapshotsWanted ? snapshotThrottle.decide(force: false) : nil
+        let wake = consumerIdle ? frameReadyHandler : nil
+        consumerIdle = false
+        lock.unlock()
+
+        telemetry?.recordVideo(VNCFrameTelemetry.VideoCounts(decoded: 1, dropped: dropped))
+        wake?()
+        // Never here: the next picture waits for this call.
+        switch snapshot {
+        case .emit: scheduleAfter(0) { [weak self] in self?.deliverSnapshotFromPresentation() }
+        case .suppressed(let trailingAfter?): scheduleTrailingSnapshot(after: trailingAfter)
+        case .suppressed(nil), nil: break
+        }
+    }
+
+    /// The last picture stays until the next whole update is copied.
+    func videoDidEnd(source: AnyObject) {
+        withLock {
+            if source === activeSource { videoRunning = false }
+        }
+    }
+
+    /// A refresh of the display begins while video shows.
+    func videoRefreshBegins() {
+        video.refreshBegins()
+    }
+
+    /// `VNCVideoPresenter.present`, unless the app may not use the GPU.
+    @MainActor
+    func presentVideo(in view: VNCVideoLayerView, for refresh: VNCVideoRefresh?, shownAt: VNCVideoPlace?,
+                      placing: (CGSize) -> VNCVideoPlace) -> VNCVideoPresenter.Outcome {
+        let (allowed, telemetry) = withLock { (gpuAllowed, self.telemetry) }
+        guard allowed else { return .busy }
+        let outcome = video.present(in: view, for: refresh, shownAt: shownAt, placing: placing, telemetry: telemetry)
+        if case .drawn = outcome { noteGPUWork() }
+        return outcome
+    }
+
+    /// The canvas has left the screen, and its video layer is gone.
+    func videoScreenWentAway() {
+        let dropped = video.screenWentAway()
+        frameTelemetry?.recordVideo(VNCFrameTelemetry.VideoCounts(dropped: dropped))
+    }
+
+    private func wakeConsumer() {
+        let wake = withLock { () -> (() -> Void)? in
+            defer { consumerIdle = false }
+            return consumerIdle ? frameReadyHandler : nil
+        }
+        wake?()
+    }
+    #endif
+
     // MARK: PiP snapshots
 
     /// PiP is bound (the session's `pipInvalidate` is set) and reads
@@ -846,15 +1021,17 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
         let (decision, wanted) = withLock { (snapshotThrottle.trailingGate(), snapshotsWanted) }
         switch decision {
         case .emit:
-            if wanted, let image = snapshotFromPresentation(maxWait: 1) {
-                let size = withLock { CGSize(width: framebufferWidth, height: framebufferHeight) }
-                deliverSnapshot(image, size: size)
-            }
+            if wanted { deliverSnapshotFromPresentation() }
         case .retry(let delay):
             scheduleTrailingSnapshot(after: delay)
         case .skip:
             break
         }
+    }
+
+    private func deliverSnapshotFromPresentation() {
+        guard let image = snapshotFromPresentation(maxWait: 1) else { return }
+        deliverSnapshot(image, size: withLock { CGSize(width: framebufferWidth, height: framebufferHeight) })
     }
 
     /// Renders the presentation texture (consistent between copies: a copy
@@ -863,6 +1040,11 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
     /// texture can be read: the CPU path's, which the background uses, and
     /// every path's while PiP wants snapshots.
     private func snapshotFromPresentation(maxWait: TimeInterval) -> CGImage? {
+        #if MESHYY
+        if let picture = withLock({ videoIsNewest ? video.newest : nil }) {
+            return VNCVideoStill.make(from: picture.picture, shape: picture.screen)
+        }
+        #endif
         lock.lock()
         let deadline = Date(timeIntervalSinceNow: maxWait)
         while writing {
@@ -877,6 +1059,7 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
             return image
         }
         let gpu = gpuAllowed
+        let colourSpace = presentationColourSpace
         guard let texture = presentationTexture, gpu || texture.storageMode == .shared else {
             lock.unlock()
             return nil
@@ -897,13 +1080,13 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
                 texture.getBytes(base, bytesPerRow: bytesPerRow,
                                  from: MTLRegionMake2D(0, 0, texture.width, texture.height), mipmapLevel: 0)
                 return Self.cpuDownscale(bytes: base, width: texture.width, height: texture.height,
-                                         bytesPerRow: bytesPerRow)
+                                         bytesPerRow: bytesPerRow, colourSpace: colourSpace)
             }
         }
         // CoreImage's y axis points up; row 0 of a Metal texture is the top.
-        guard let image = CIImage(mtlTexture: texture, options: [.colorSpace: CGColorSpaceCreateDeviceRGB()])?
+        guard let image = CIImage(mtlTexture: texture, options: [.colorSpace: colourSpace])?
             .oriented(.downMirrored) else { return nil }
-        return render(image, size: CGSize(width: texture.width, height: texture.height))
+        return render(image, size: CGSize(width: texture.width, height: texture.height), colourSpace: colourSpace)
     }
 
     private func deliverSnapshot(_ image: CGImage, size: CGSize) {
