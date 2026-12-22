@@ -6,10 +6,17 @@ export DEVELOPER_DIR
 SIM_NAME ?= $(shell DEVELOPER_DIR=$(DEVELOPER_DIR) xcrun simctl list devices available | grep -oE 'iPhone [A-Za-z0-9 ]+' | head -1 | sed 's/ *$$//')
 DEST := platform=iOS Simulator,name=$(SIM_NAME)
 
-XCBUILD := xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal -destination '$(DEST)'
+# SwiftTerm brings a build tool plugin, and xcodebuild refuses to run one that
+# nobody has approved by hand in Xcode, which a CI runner cannot do. The flag
+# skips that question for every package, so what is allowed to run is what the
+# pins in project.yml and Package.resolved name: read the plugin when one of
+# them moves. Only commands that compile need it.
+PLUGINS := -skipPackagePluginValidation
+
+XCBUILD := xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal -destination '$(DEST)' $(PLUGINS)
 # The App Store candidate: same app, built WITHOUT meshyy (no MESHYY condition,
 # no Meshyy package). See project.yml targetTemplates.
-XCBUILD_APPSTORE := xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminalAppStore -destination '$(DEST)'
+XCBUILD_APPSTORE := xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminalAppStore -destination '$(DEST)' $(PLUGINS)
 
 # A checkout of https://github.com/AaronCx/a-plus-vnc, for `test-plusrfb-live`
 # only: the app takes that package at a pinned version, and the package tests

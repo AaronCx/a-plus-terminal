@@ -13,7 +13,9 @@ name: Duo (iOS 27.1 SDK)
 # exercised on a device, not here.
 # Every xcodebuild that compiles passes DUO_SDK_CONDITION=DUO_SDK, which turns
 # on `#if DUO_SDK` (laptop mode's iOS 27.1 fold reads; project.yml keeps it
-# empty for ci.yml's iOS 26 SDK). test-without-building compiles nothing.
+# empty for ci.yml's iOS 26 SDK), and -skipPackagePluginValidation, without
+# which it refuses to run SwiftTerm's build plugin (see PLUGINS in the
+# Makefile). test-without-building compiles nothing and needs neither.
 
 on:
   workflow_dispatch:
@@ -44,7 +46,7 @@ jobs:
           set -o pipefail
           xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminalAppStore \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath DD \
-            DUO_SDK_CONDITION=DUO_SDK build 2>&1 \
+            -skipPackagePluginValidation DUO_SDK_CONDITION=DUO_SDK build 2>&1 \
             | tee "$OUT/build-appstore.log" | grep -E 'error:|BUILD (SUCCEEDED|FAILED)'
 
       - name: Build beta app and tests for Duo
@@ -53,7 +55,7 @@ jobs:
           set -o pipefail
           xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath DD \
-            DUO_SDK_CONDITION=DUO_SDK build-for-testing 2>&1 \
+            -skipPackagePluginValidation DUO_SDK_CONDITION=DUO_SDK build-for-testing 2>&1 \
             | tee "$OUT/build-beta.log" | grep -E 'error:|TEST BUILD (SUCCEEDED|FAILED)'
 
       # A fresh iOS 27.1 Duo simulator's first boot holds this VM at load
@@ -144,6 +146,7 @@ jobs:
           set -o pipefail
           xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath DD \
+            -skipPackagePluginValidation \
             APLUSTERMINAL_DUO=1 DUO_SDK_CONDITION=DUO_SDK build-for-testing 2>&1 \
             | tee "$OUT/build-ui.log" | grep -E 'error:|TEST BUILD (SUCCEEDED|FAILED)'
 

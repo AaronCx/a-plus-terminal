@@ -24,6 +24,11 @@ encodes.
   `PlusRemote`) is the project's own code with no dependencies, pinned to an
   exact version. Changes to it go there, under the rules in its `CLAUDE.md`,
   including which sources may be read.
+- **SwiftTerm runs a small tool on the Mac that builds.** It is a build tool
+  plugin of the package. Xcode asks once whether to trust it, and an
+  `xcodebuild` that compiles needs `-skipPackagePluginValidation` (`make` and
+  the workflows pass it). The flag skips the question for every package, so at
+  each version bump look for new plugins and read this one again.
 - **The Xcode project is generated.** Edit `project.yml`, run
   `make generate`; never commit `aPlusTerminal.xcodeproj` edits.
 - **Tests ride with the change.** Live meshyy tests skip cleanly on machines

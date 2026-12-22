@@ -33,8 +33,10 @@ Privacy-first iOS SSH terminal. Spec: `~/Documents/github/relay-ios-terminal-spe
   `scripts/ship-testflight.sh` passes it only with `--duo` (a test build), so
   their other builds have no laptop mode. Build the gated path
   locally with
-  `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal -destination 'platform=iOS Simulator,name=iPhone Duo' DUO_SDK_CONDITION=DUO_SDK build`
-  (and `-scheme aPlusTerminalAppStore`).
+  `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal -destination 'platform=iOS Simulator,name=iPhone Duo' -skipPackagePluginValidation DUO_SDK_CONDITION=DUO_SDK build`
+  (and `-scheme aPlusTerminalAppStore`). Every `xcodebuild` that compiles needs
+  `-skipPackagePluginValidation`: SwiftTerm brings a build tool plugin, which
+  Xcode otherwise wants approved by hand.
 - No local build catches a 27.1 call left outside `#if DUO_SDK`. Xcode 27.2
   is the only Xcode here and its SDK has the fold APIs with or without
   `DUO_SDK`, so `make build` compiles such a call; only `ci.yml` (Xcode 26)

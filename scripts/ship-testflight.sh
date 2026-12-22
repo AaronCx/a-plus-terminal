@@ -258,12 +258,14 @@ printf 'unlock-keychain -p "%s" relay-ci.keychain\n' "$kc_pass" | security -i >/
   || { unset kc_pass; die "could not unlock relay-ci.keychain"; }
 unset kc_pass
 
-# [4] Archive (manual signing; DEVELOPER_DIR mandatory or archives silently no-op)
+# [4] Archive (manual signing; DEVELOPER_DIR mandatory or archives silently no-op;
+# the plugin flag as in the Makefile, see PLUGINS there)
 mkdir -p "$ARCHIVE_DIR" || die "could not create $ARCHIVE_DIR"
 rm -rf "$ARCHIVE"
 echo "Archiving $SCHEME -> $ARCHIVE (log: $ARCHIVE_LOG)"
 DEVELOPER_DIR="$DEV_DIR" xcodebuild -project aPlusTerminal.xcodeproj -scheme "$SCHEME" \
   -destination 'generic/platform=iOS' archive -archivePath "$ARCHIVE" \
+  -skipPackagePluginValidation \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" DEVELOPMENT_TEAM="$TEAM" \
   APLUSTERMINAL_PROFILE_APP="aPlusTerminal App Store" \
   APLUSTERMINAL_PROFILE_WIDGET="aPlusTerminal Widgets App Store" \
