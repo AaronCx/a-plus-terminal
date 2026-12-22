@@ -1,6 +1,15 @@
 {
-  "originHash" : "57ac61042023b5417bf116b5473e5516f31465e99b965c5e8620c3d9b32b48b7",
+  "originHash" : "c84c6dca7d231155172ee8cec801967ee45acc644483be32030b8c1b5964e593",
   "pins" : [
+    {
+      "identity" : "a-plus-vnc",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/AaronCx/a-plus-vnc.git",
+      "state" : {
+        "revision" : "ee6dbd7982d64f33c5047315fc4531ee7565e372",
+        "version" : "0.1.0"
+      }
+    },
     {
       "identity" : "bigint",
       "kind" : "remoteSourceControl",
