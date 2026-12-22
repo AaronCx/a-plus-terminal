@@ -206,15 +206,34 @@ final class ClaudeUsageSessionTests: XCTestCase {
         await session.follow(isOn: isOn, look: { host.look() }, claudeNamed: { named }, pause: { try host.pause($0) })
     }
 
-    func testLooksAreFrequentOnlyWhileThereIsAReading() async {
+    /// A person looks at a shell pane and comes back to the Claude pane.
+    func testLooksStayFrequentForFiveMinutesAfterAReading() async throws {
         let session = ClaudeUsageSession()
         session.setConnected(true)
-        let host = Host(["", reading, reading, "", ""])
+        let host = Host(["", reading, reading] + Array(repeating: "", count: 5))
         await follow(session, host)
-        XCTAssertEqual(host.looks, 5)
-        XCTAssertEqual(host.pauses.map(\.components.seconds), [2, 120, 30, 30, 120, 120])
+        XCTAssertEqual(host.pauses.map(\.components.seconds), [2, 120, 30, 30, 30, 30, 30, 30, 30])
         XCTAssertNil(session.sample)
         XCTAssertTrue(session.hadReading)
+
+        // Leaving the app and coming back does not start it afresh.
+        host.answers = Array(repeating: "", count: 6)
+        host.pauses = []
+        await follow(session, host)
+        XCTAssertEqual(host.pauses.map(\.components.seconds), [2, 30, 30, 30, 30, 120, 120])
+
+        host.answers = [reading, ""]
+        host.pauses = []
+        await follow(session, host)
+        XCTAssertEqual(host.pauses.map(\.components.seconds), [2, 30, 30])
+
+        // Another connection knows nothing of it.
+        session.setConnected(false)
+        session.setConnected(true)
+        host.answers = [""]
+        host.pauses = []
+        await follow(session, host)
+        XCTAssertEqual(host.pauses.map(\.components.seconds), [2, 120])
     }
 
     func testAServerThatIsOffIsNeverLookedAt() async {

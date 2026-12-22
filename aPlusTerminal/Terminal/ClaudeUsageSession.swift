@@ -11,6 +11,9 @@ final class ClaudeUsageSession {
     @ObservationIgnored var onChange: (() -> Void)?
 
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    /// Looks on this connection that found nothing since the last reading.
+    /// nil before the first one.
+    @ObservationIgnored private var looksSinceReading: Int?
 
     deinit {
         refreshTask?.cancel()
@@ -21,6 +24,7 @@ final class ClaudeUsageSession {
         connectionID = connected ? UUID() : nil
         if !connected {
             hadReading = false
+            looksSinceReading = nil
             replaceSample(nil, at: .now)
         }
     }
@@ -46,6 +50,9 @@ final class ClaudeUsageSession {
     static let settling: Duration = .seconds(2)
     static let pauseAfterReading: Duration = .seconds(30)
     static let pauseAfterNothing: Duration = .seconds(120)
+    /// Nothing found keeps the short pause for five minutes after a reading. A
+    /// person who looks at another tmux pane often comes back.
+    static let shortPausesAfterReading = 10
 
     /// Looks at the host again and again. The terminal's screen owns the task,
     /// so it is cancelled as soon as the terminal is out of sight or the app
@@ -71,11 +78,13 @@ final class ClaudeUsageSession {
                 failures = 0
                 let found = ClaudeUsageHost.sample(from: answer, claudeNamed: claudeNamed(), now: .now)
                 guard receive(found, connectionID: connectionID) else { return }
+                looksSinceReading = sample == nil ? looksSinceReading.map { $0 + 1 } : 0
             } else {
                 failures += 1
                 if failures == 2 { return }
             }
-            wait = sample == nil ? Self.pauseAfterNothing : Self.pauseAfterReading
+            let isRecent = looksSinceReading.map { $0 < Self.shortPausesAfterReading } ?? false
+            wait = isRecent ? Self.pauseAfterReading : Self.pauseAfterNothing
         }
     }
 
