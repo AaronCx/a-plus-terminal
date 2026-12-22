@@ -67,6 +67,20 @@ final class ServerStoreTests: XCTestCase {
         XCTAssertTrue(ServerStore(fileURL: fileURL).servers.isEmpty)
     }
 
+    func testRemoveTellsWhoKeepsSomethingAboutTheServer() {
+        let store = ServerStore(fileURL: fileURL)
+        let kept = Server(name: "Mac mini", host: "mini.local", username: "user")
+        let deleted = Server(name: "Old", host: "old.local", username: "user")
+        store.add(kept)
+        store.add(deleted)
+        var told: [UUID] = []
+        store.onRemove = { told.append($0) }
+        store.update(kept)
+        XCTAssertEqual(told, [])
+        store.remove(id: deleted.id)
+        XCTAssertEqual(told, [deleted.id])
+    }
+
     func testDisplayAddressOmitsDefaultPort() {
         XCTAssertEqual(Server(name: "a", host: "h", username: "u").displayAddress, "h")
         XCTAssertEqual(Server(name: "a", host: "h", port: 2222, username: "u").displayAddress, "h:2222")
