@@ -62,6 +62,7 @@ so CI skips it.
 ```sh
 scripts/vnc-perf/serve.sh start --port 5901
 xcodebuild test -project aPlusTerminal.xcodeproj -scheme aPlusTerminal \
+  -skipPackagePluginValidation \
   -only-testing:aPlusTerminalUITests/VNCPerfLiveUITests \
   -destination 'platform=iOS Simulator,id=<udid>' \
   APLUSTERMINAL_LIVE_QA=1 APLUSTERMINAL_VNC_PERF_SECONDS=42 \

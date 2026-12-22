@@ -387,17 +387,10 @@ final class AgentNotificationLiveUITests: XCTestCase {
         }
     }
 
-    /// Pasteboard + the accessory bar's Paste button: XCUITest's keyboard
-    /// focus detection is unreliable against a custom `UIKeyInput` view. The
-    /// app writes the bytes raw (no bracketed paste), so send Enter on its own
-    /// when a TUI must see it as a key rather than part of a paste.
+    /// The accessory bar's Paste button, then Return on the keyboard
+    /// (`pasteIntoTerminal`).
     private func type(_ text: String, settle: UInt32 = 2) {
-        UIPasteboard.general.string = text
-        app.buttons["Paste"].tap()
-        let allowPaste = springboard.alerts.buttons["Allow Paste"]
-        if allowPaste.waitForExistence(timeout: 3) {
-            allowPaste.tap()
-        }
+        app.pasteIntoTerminal(text)
         acceptNotificationPermissionIfAsked()
         sleep(settle)
     }

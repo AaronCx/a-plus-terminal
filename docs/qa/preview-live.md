@@ -83,6 +83,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 xcodebuild \
   -project aPlusTerminal.xcodeproj -scheme aPlusTerminal \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+  -skipPackagePluginValidation \
   -only-testing:aPlusTerminalTests/PreviewLiveTests test
 ```
 

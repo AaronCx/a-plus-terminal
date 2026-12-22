@@ -74,7 +74,7 @@ The device still has to confirm it.
 |---|---|---|
 | B1 | With the keyboard up in tmux (or `top`), fold slowly from flat to laptop, then back. | The session stays connected, with no "Reconnecting". tmux redraws for the final size, not for every step of the fold (watch the status line: one redraw per settled pose, not a flicker of sizes). |
 | B2 | Right after B1, type without touching the screen. | The keystrokes reach the shell. Keyboard focus survived the fold. |
-| B3 | In a plain shell, run `seq 1 2000` and scroll up about 300 lines. Fold flat → laptop → flat. | The same lines stay in view each time. The view does not jump to the newest line. (New output arriving afterwards does jump to it, as before.) |
+| B3 | In a plain shell, run `seq 1 2000` and scroll up about 300 lines. Fold flat → laptop → flat. | The same lines stay in view each time. The view does not jump to the newest line, and still does not when new output arrives afterwards (run `(sleep 20; seq 1 50) &` before you scroll up). A key of the key bar, or typing, goes back to the newest line. |
 | B4 | Close the phone (fold shut) mid-session, then open it again. | Same session, still connected. The terminal fills the outer display and then the inner one. No stray keyboard over the session list. |
 | B5 | Laptop pose: open Dictate from the bar and say something. | The dictation sheet opens, and the text lands in the terminal. |
 

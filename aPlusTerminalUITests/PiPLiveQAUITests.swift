@@ -11,6 +11,7 @@ import XCTest
 /// Skipped unless `APLUSTERMINAL_LIVE_QA=1` (CI never runs it) and skipped
 /// wherever PiP is unsupported (any simulator). Run against a real device:
 ///   xcodebuild test -project aPlusTerminal.xcodeproj -scheme aPlusTerminal \
+///     -skipPackagePluginValidation \
 ///     -only-testing:aPlusTerminalUITests/PiPLiveQAUITests \
 ///     -destination 'platform=iOS,id=<udid>' \
 ///     TEST_RUNNER_APLUSTERMINAL_LIVE_QA=1 \

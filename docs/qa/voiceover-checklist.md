@@ -27,8 +27,10 @@ Status from the PR 12 audit. Re-verify on device with VoiceOver on
 
 ## Known limitations (V1)
 
-- The terminal canvas itself is SwiftTerm's `TerminalView`; VoiceOver support
-  for terminal content is upstream's domain and limited — consistent with
-  other iOS terminals.
+- The terminal canvas itself is SwiftTerm's `TerminalView`, and VoiceOver
+  support for terminal content is upstream's domain. Since 1.21.0 the canvas is
+  one element that can be read by line and scrolled by page. Not checked on a
+  device yet: that it reads the lines on screen, that speech survives output
+  that keeps coming, and that a page scroll at the very top is harmless.
 - Dictation transcript preview is plain `Text` and is readable, but live
   updates announce only on focus change.

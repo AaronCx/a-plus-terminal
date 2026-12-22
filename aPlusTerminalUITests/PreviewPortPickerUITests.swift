@@ -25,6 +25,7 @@ import XCTest
 /// `TEST_RUNNER_` prefix quoted in the older suites here does not reach a UI
 /// test runner on Xcode 26):
 ///   xcodebuild test -project aPlusTerminal.xcodeproj -scheme aPlusTerminal \
+///     -skipPackagePluginValidation \
 ///     -only-testing:aPlusTerminalUITests/PreviewPortPickerUITests \
 ///     -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
 ///     APLUSTERMINAL_LIVE_QA=1 \
@@ -137,13 +138,7 @@ final class PreviewScreenshotUITests: XCTestCase {
 
     /// Pasteboard route, as in the other live suites.
     private func type(_ text: String, settle: UInt32 = 2) {
-        UIPasteboard.general.string = text
-        app.buttons["Paste"].tap()
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let allow = springboard.alerts.buttons["Allow Paste"]
-        if allow.waitForExistence(timeout: 3) {
-            allow.tap()
-        }
+        app.pasteIntoTerminal(text)
         sleep(settle)
     }
 
