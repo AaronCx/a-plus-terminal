@@ -154,11 +154,8 @@ struct TerminalScreen: View {
             }
         }
         // The dock's outer inset keeps the chip above both the fold and
-        // the keys. Use one line whether the bar docks above or below it.
-        .modifier(ClaudeUsageDock(
-            sample: session.state == .connected ? session.claudeUsage.sample : nil,
-            compact: laptopDock != nil
-        ))
+        // the keys.
+        .modifier(ClaudeUsageDock(usage: session.claudeUsage))
         // Only the bottom inset changes in laptop mode. The ZStack above, and
         // TerminalHostView's place in it, stay exactly as they are, so a fold
         // is a pure relayout: the session, its first responder and its

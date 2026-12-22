@@ -6,6 +6,8 @@ import Observation
 final class ClaudeUsageSession {
     private(set) var sample: ClaudeUsageSample?
     private(set) var connectionID: UUID?
+    /// This connection has shown a reading, so the strip keeps its place.
+    private(set) var hadReading = false
     @ObservationIgnored var onChange: (() -> Void)?
 
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
@@ -18,6 +20,7 @@ final class ClaudeUsageSession {
         guard connected != (connectionID != nil) else { return }
         connectionID = connected ? UUID() : nil
         if !connected {
+            hadReading = false
             replaceSample(nil, at: .now)
         }
     }
@@ -44,6 +47,7 @@ final class ClaudeUsageSession {
     private func replaceSample(_ newSample: ClaudeUsageSample?, at now: Date) {
         guard sample != newSample else { return }
         sample = newSample
+        if newSample != nil { hadReading = true }
         scheduleRefresh(after: now)
         onChange?()
     }

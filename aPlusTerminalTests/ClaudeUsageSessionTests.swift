@@ -98,6 +98,25 @@ final class ClaudeUsageSessionTests: XCTestCase {
         XCTAssertEqual(changes, 4)
     }
 
+    func testTheStripKeepsItsPlaceFromTheFirstReadingToTheDisconnect() throws {
+        let session = ClaudeUsageSession()
+        session.setConnected(true)
+        let connectionID = try XCTUnwrap(session.connectionID)
+        session.receive(Data("{}".utf8), connectionID: connectionID, at: observedAt)
+        XCTAssertFalse(session.hadReading, "Nothing was read yet")
+
+        session.receive(contextSnapshot, connectionID: connectionID, at: observedAt)
+        XCTAssertTrue(session.hadReading)
+        session.receive(Data("{}".utf8), connectionID: connectionID, at: observedAt)
+        XCTAssertNil(session.sample)
+        XCTAssertTrue(session.hadReading)
+
+        session.setConnected(false)
+        XCTAssertFalse(session.hadReading)
+        session.setConnected(true)
+        XCTAssertFalse(session.hadReading)
+    }
+
     func testClockCorrectionCannotRestoreAResetLimit() throws {
         let session = ClaudeUsageSession()
         session.setConnected(true)
