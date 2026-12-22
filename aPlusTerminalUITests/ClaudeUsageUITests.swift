@@ -157,8 +157,18 @@ final class ClaudeUsageUITests: XCTestCase {
         ] {
             app.buttons["Next reading"].tap()
             XCTAssertTrue(reading(in: app, label: label, value: value).waitForExistence(timeout: 5), value)
-            XCTAssertEqual(prompt.frame, terminal, value)
-            XCTAssertEqual(chip.frame, strip, value)
+            assertSame(prompt.frame, terminal, value)
+            assertSame(chip.frame, strip, value)
+        }
+    }
+
+    /// The same place and size but for the rounding of the frames' own
+    /// arithmetic, which showed in the 13th decimal.
+    private func assertSame(_ frame: CGRect, _ expected: CGRect, _ message: String,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        for (name, side) in [("x", \CGRect.minX), ("y", \.minY), ("width", \.width), ("height", \.height)] {
+            XCTAssertEqual(frame[keyPath: side], expected[keyPath: side], accuracy: 0.01,
+                           "\(name): \(message)", file: file, line: line)
         }
     }
 
@@ -278,7 +288,7 @@ final class ClaudeUsageUITests: XCTestCase {
         }
         expectation(for: grew, evaluatedWith: chip)
         waitForExpectations(timeout: 5)
-        XCTAssertEqual(deck.frame, deckFrame)
+        assertSame(deck.frame, deckFrame, "deck")
         XCTAssertLessThanOrEqual(chip.frame.maxY, fold - 20 + 1)
         XCTAssertLessThanOrEqual(chip.frame.maxY, deckFrame.minY)
         XCTAssertEqual(chip.label, "Claude Code near usage limit")
@@ -296,22 +306,22 @@ final class ClaudeUsageUITests: XCTestCase {
         XCTAssertEqual(chip.value as? String, details)
         app.buttons["Move keys below fold"].tap()
         XCTAssertTrue(app.buttons["Move keys above fold"].waitForExistence(timeout: 5))
-        XCTAssertEqual(deck.frame, deckFrame)
+        assertSame(deck.frame, deckFrame, "deck")
 
         let withUsage = prompt.frame
         app.buttons["Show empty session"].tap()
         XCTAssertTrue(chip.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(deck.frame, deckFrame)
+        assertSame(deck.frame, deckFrame, "deck")
         let withoutUsage = prompt.frame
         XCTAssertGreaterThan(withoutUsage.maxY, withUsage.maxY)
         XCTAssertLessThanOrEqual(withoutUsage.maxY, fold - 20 + 1)
         app.buttons["Show sampled session"].tap()
         XCTAssertTrue(chip.waitForExistence(timeout: 5))
-        XCTAssertEqual(prompt.frame, withUsage)
+        assertSame(prompt.frame, withUsage, "prompt")
         // An expired reading leaves the strip, so the terminal keeps its size.
         app.buttons["Expire sample"].tap()
         XCTAssertTrue(noReading(in: app).waitForExistence(timeout: 5))
-        XCTAssertEqual(deck.frame, deckFrame)
-        XCTAssertEqual(prompt.frame, withUsage)
+        assertSame(deck.frame, deckFrame, "deck")
+        assertSame(prompt.frame, withUsage, "prompt")
     }
 }
