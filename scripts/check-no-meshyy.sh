@@ -25,11 +25,12 @@
 #      The same goes for the other beta-only diagnostic, the Monitor telemetry
 #      overlay: its Settings copy and its type and symbol names
 #      (VNCFrameTelemetry, VNCTelemetryOverlay, vncTelemetryOverlay); and for
-#      the beta-only switch to our own VNC client: its Settings label, its
-#      type (VNCBackendChoice), and PlusRFB itself, every symbol, type name
-#      and string of the module, until step 5 makes it the default; and the
-#      same for PlusARD, our own Apple Screen Sharing client, and its Mac
-#      monitor switch (VNCMacBackendChoice), until 6f;
+#      PlusARD, our own Apple Screen Sharing client, every symbol, type name
+#      and string of the module, with its Mac monitor switch (its Settings
+#      label and its type, VNCMacBackendChoice), until 6f makes it the Mac's
+#      default. PlusRFB, our own VNC client, is in both builds and is not
+#      looked for. The switch between two VNC clients that build 80 had, and
+#      the third-party client behind it, are in no build any more;
 #   3. no Meshyy framework or file anywhere in the bundle;
 #   4. `otool -L` links nothing Meshyy;
 #   5. no QUIC symbol is imported from Network.framework. Plain "quic" STRINGS
@@ -93,11 +94,10 @@ copy_needles=("Use meshyy" "meshyyd" "Resuming your session" "Still Running" "Re
 # toggle's label, a phrase from its footer, and the overlay's accessibility id.
 # The first two are longer than 15 bytes, so they also hold on an archive.
 copy_needles+=("Monitor telemetry overlay" "frame statistics on the Monitor screen" "vnc.telemetry")
-# The Monitor's VNC backend switch (Settings → Diagnostics): the picker's
-# label, 19 bytes, so it also holds on an archive.
-copy_needles+=("Monitor VNC backend")
-# The Mac monitor's backend switch, beside it: its label, 19 bytes.
-copy_needles+=("Mac monitor backend")
+# The Mac monitor's backend switch (Settings → Diagnostics): the picker's
+# label, 19 bytes, so it also holds on an archive. And the label of the
+# switch between two VNC clients that was beside it until build 80.
+copy_needles+=("Mac monitor backend" "Monitor VNC backend")
 # Distinctive enough to match in any case — also catches prose such as a
 # privacy-policy paragraph about "the optional scroll trace". The rest are the
 # scroll trace's type/symbol names (ScrollTrace*, scrollTrace*, the tracer, the
@@ -106,29 +106,25 @@ copy_needles+=("Mac monitor backend")
 icase_needles=("scroll trace" "aplus-scroll-trace" "scrolltrace" "scrollgesturetracer"
                "buildchannel" "diagnosticuploadrace")
 # Monitor telemetry: the collector and overlay types (VNCFrameTelemetry* and
-# what is nested in it, such as its CallbackTimer; VNCTelemetryOverlay), the
-# setting and its key (vncTelemetryOverlay, settings.vncTelemetry) and the
-# DEBUG launch seam (…_TEST_VNC_TELEMETRY).
-# The vendored SDK's per-message hook that feeds it (framebufferUpdateHandler,
-# FramebufferUpdateInfo with its duration, readWaitDuration and byteCount, the
-# opt-in measuresFramebufferUpdateReads) is NOT a needle: RoyalVNCKit is
-# compiled once for both targets, and the hook is a general end-of-message
-# signal with timings any client could use, not telemetry.
+# what is nested in it; VNCTelemetryOverlay), the setting and its key
+# (vncTelemetryOverlay, settings.vncTelemetry) and the DEBUG launch seam
+# (…_TEST_VNC_TELEMETRY).
+# The per-update statistics that feed it (RemoteCore's RemoteStatsSink and
+# its report) are NOT a needle: the package is compiled once for both
+# targets, and they are timings any client could use. The App Store build
+# sets no such sink.
 icase_needles+=("vncframetelemetry" "vnctelemetry" "vnc_telemetry")
-# PlusRFB, our own VNC client, is linked into the beta target only until step 5
-# makes it the default, and the switch that chooses it is beta-only for good:
-# the module's name (in every one of its symbols and type names) and the
-# switch's type and settings key (VNCBackendChoice, vncBackendChoice).
-# The package (https://github.com/AaronCx/a-plus-vnc) names neither the switch
-# nor anything else on these lists apart from its own modules, and only
-# RemoteCore of it is linked into the App Store target. Step 5 deletes
-# "plusrfb" here.
-icase_needles+=("plusrfb" "vncbackendchoice")
-# PlusARD the same way until 6f makes it the Mac's default: the module's name
-# and the Mac monitor switch's type and key (VNCMacBackendChoice,
-# vncMacBackendChoice). check-plusremote.sh leaves out "plusard" for the
-# same reason as "plusrfb".
+# PlusARD is linked into the beta target only until 6f makes it the Mac's
+# default: the module's name (in every one of its symbols and type names) and
+# the Mac monitor switch's type and key (VNCMacBackendChoice,
+# vncMacBackendChoice). The package (https://github.com/AaronCx/a-plus-vnc)
+# names nothing on these lists apart from that module, and only RemoteCore
+# and PlusRFB of it are linked into the App Store target: "plusard" in one of
+# their strings fails here too. 6f deletes both.
 icase_needles+=("plusard" "vncmacbackend")
+# The third-party VNC client of 1.0.4, its CryptoSwift fork and the switch
+# between it and our own (VNCBackendChoice): gone from every build.
+icase_needles+=("royalvnc" "cryptoswift" "vncbackendchoice")
 quic_symbols='NWProtocolQUIC|NWParametersC4quic|_nw_quic_|nw_protocol_copy_quic|nw_protocol_options_is_quic'
 
 plist_value() {  # plist_value <plist> <key> — prints the value as JSON, or nothing

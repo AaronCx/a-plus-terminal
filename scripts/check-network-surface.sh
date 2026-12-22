@@ -10,7 +10,7 @@
 # Audited layers (each explains its own traffic):
 #   aPlusTerminal/SSH/       — the product: user-initiated SSH
 #   aPlusTerminal/Meshyy/    — the meshyy transport (QUIC to the user's host)
-#   aPlusTerminal/VNC/ + Vendor/royalvnc — the VNC monitor
+#   aPlusTerminal/VNC/       — the VNC monitor
 #   aPlusTerminal/Network/   — Bonjour discovery, reachability, wake-on-LAN:
 #                              local-network only, no internet endpoints
 #   aPlusTerminal/Preview/   — the localhost preview's loopback listener
@@ -22,7 +22,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 symbols='import Network|URLSession|NWConnection|NWListener|NWBrowser|CFSocket|CFStream|getaddrinfo\('
-allowed='^(aPlusTerminal/(SSH|Meshyy|VNC|Network|Preview)/|Vendor/royalvnc/|aPlusTerminalTests/|aPlusTerminalUITests/)'
+allowed='^(aPlusTerminal/(SSH|Meshyy|VNC|Network|Preview)/|aPlusTerminalTests/|aPlusTerminalUITests/)'
 
 fail=0
 while IFS= read -r file; do

@@ -2,9 +2,9 @@
 # a+Terminal: the dependency policy, CI-enforced.
 #
 # The allowed list is closed: SwiftTerm, Citadel (with what it pulls in),
-# Aaron's own Meshyy, the vendored RoyalVNCKit with its CryptoSwift fork
-# (both go when our own VNC client replaces them), and Aaron's own a-plus-vnc
-# (the package PlusRemote), which has no dependencies at all. A new
+# and Aaron's own Meshyy and a-plus-vnc (the package PlusRemote), the latter
+# with no dependencies at all. All of them are remote and pinned: nothing is
+# vendored, and no package manifest lives in this repository. A new
 # dependency is a design decision, not a commit, so this gate fails when one
 # appears by any of the ways it can arrive:
 #   1. a new remote package, direct or transitive: a new identity in the
@@ -13,16 +13,15 @@
 #      form XcodeGen reads (a local package is never written to
 #      Package.resolved, and neither is anything before the next resolution),
 #      a second `packages:` block, or a `localPackages:` list;
-#   3. a `.package(` in a manifest inside this repo;
-#   4. a binary target, a system library target or a plugin in a manifest
-#      (a remote binary target is downloaded at resolution and is never
-#      written to Package.resolved);
+#   3. a package manifest anywhere in this repo, vendored or our own;
+#   4. a file under Vendor/, or a second copy of PlusRemote's sources beside
+#      the pinned package (a folder RemoteCore, PlusRFB or PlusARD): two
+#      copies drift apart, and the build takes one of them;
 #   5. a prebuilt or Carthage framework among a target's dependencies in
 #      project.yml, wherever in the entry its key is written.
-# It also fails on a new Package.swift or Package.resolved anywhere in the
-# repo, on an app lockfile without pins, on a second folder under Vendor/,
-# on a .gitmodules file, and on a project.yml that includes another spec
-# file (this gate reads project.yml alone).
+# It also fails on a second Package.resolved anywhere in the repo, on an app
+# lockfile without pins, on a .gitmodules file, and on a project.yml that
+# includes another spec file (this gate reads project.yml alone).
 #
 # Usage: scripts/check-deps.sh [root]
 # `root` defaults to the repo this script lives in. Bash, git, find and
@@ -31,8 +30,7 @@
 # that resolution rewrote.
 #
 # When a dependency is removed, delete its line below in the same pull
-# request (step 5 of the remote desktop plan removes `cryptoswift`, the
-# RoyalVNCKit package entry and Vendor/royalvnc/Package.swift).
+# request.
 set -euo pipefail
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 cd "$root"
@@ -43,7 +41,6 @@ cd "$root"
 allowed_pins='a-plus-vnc https://github.com/aaroncx/a-plus-vnc
 bigint https://github.com/attaswift/bigint
 citadel https://github.com/orlandos-nl/citadel
-cryptoswift https://github.com/royalapplications/cryptoswift
 meshyy https://github.com/aaroncx/meshyy
 swift-argument-parser https://github.com/apple/swift-argument-parser
 swift-asn1 https://github.com/apple/swift-asn1
@@ -59,18 +56,10 @@ swiftterm https://github.com/migueldeicaza/swiftterm'
 # name, kind (url or path), value: the `packages:` block of project.yml.
 allowed_packages='Citadel url https://github.com/orlandos-nl/Citadel.git
 SwiftTerm url https://github.com/migueldeicaza/SwiftTerm.git
-RoyalVNCKit path Vendor/royalvnc
 Meshyy url https://github.com/AaronCx/meshyy.git
 PlusRemote url https://github.com/AaronCx/a-plus-vnc.git'
 
-allowed_manifests='Vendor/royalvnc/Package.swift'
-
 app_lockfile='aPlusTerminal.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
-# The second one is a stale copy inside the vendored tree. The build does not
-# read it. If a tool rewrites it, restore it (git checkout -- <file>); never
-# commit the rewrite.
-allowed_lockfiles="$app_lockfile
-Vendor/royalvnc/Package.resolved"
 
 fail=0
 failures=0
@@ -92,7 +81,7 @@ files() {
     fi
 }
 
-# 1. Lockfiles: only the known ones, in the layout this gate reads, with
+# 1. Lockfiles: only the app's own, in the layout this gate reads, with
 #    only known pins. The reader exits 3 when the file has no top-level
 #    "pins" list: an older layout keeps its pins one level down, where they
 #    would otherwise go unread.
@@ -103,8 +92,8 @@ if [[ ! -f $app_lockfile ]]; then
 fi
 while IFS= read -r lockfile; do
     [[ -n $lockfile ]] || continue
-    listed "$lockfile" "$allowed_lockfiles" \
-        || bad "$lockfile: a Package.resolved outside the known two."
+    [[ $lockfile == "$app_lockfile" ]] \
+        || bad "$lockfile: a Package.resolved beside the app's own."
     [[ -f $lockfile ]] || continue
     status=0
     pins=$(python3 -I -c '
@@ -194,36 +183,28 @@ if [[ -f project.yml ]]; then
     fi
 fi
 
-# 3. Manifests: only the known ones, with only the known remote dependency,
-#    counted by occurrence (two can share a line), and with no target kind
-#    that brings in code from elsewhere. A call is recognised with or without
-#    white space before its parenthesis: both compile.
+# 3. No package in this repo: whatever a manifest here declared (a remote
+#    package, a binary target, a plugin) would arrive past the lists above.
 while IFS= read -r manifest; do
     [[ -n $manifest ]] || continue
-    listed "$manifest" "$allowed_manifests" || bad "$manifest: a package manifest outside the known one."
+    bad "$manifest: a package manifest. Every package is remote and pinned; none lives in this repository."
 done < <(files | grep -E '(^|/)Package(@swift-[0-9.]+)?\.swift$' || true)
 
-if [[ -f Vendor/royalvnc/Package.swift ]]; then
-    count=$(grep -oE '\.package[[:space:]]*\(' Vendor/royalvnc/Package.swift | grep -c . || true)
-    if [[ $count -ne 1 ]] || ! grep -qF '.package(url: "https://github.com/royalapplications/CryptoSwift.git"' Vendor/royalvnc/Package.swift; then
-        bad "Vendor/royalvnc/Package.swift: expected exactly one dependency, the CryptoSwift fork; found $count \".package(\" entries."
-    fi
-fi
-while IFS= read -r manifest; do
-    [[ -n $manifest && -f $manifest ]] || continue
-    lines=$(grep -nE '\.(binaryTarget|systemLibrary|plugin)[[:space:]]*\(' "$manifest" || true)
-    [[ -z $lines ]] || bad "$manifest declares a binary target, a system library target or a plugin. Each brings in code that Package.resolved never lists: $lines"
-done <<<"$allowed_manifests"
-
-# 4. No other way in: one vendored tree, no submodules.
+# 4. No other way in: nothing vendored, no second copy of the remote desktop
+#    package under any folder, no submodules. In any letter case: this Mac's
+#    file system does not tell vendor/ from Vendor/.
 [[ ! -e .gitmodules ]] || bad ".gitmodules exists: submodules are not allowed."
-while IFS= read -r vendored; do
-    [[ -n $vendored ]] || continue
-    [[ $vendored == royalvnc ]] || bad "Vendor/$vendored: only Vendor/royalvnc is allowed."
-done < <(files | sed -n 's|^Vendor/\([^/]*\)/.*|\1|p' | sort -u)
+while IFS= read -r tree; do
+    [[ -n $tree ]] || continue
+    bad "$tree/: third-party or package sources inside this repository. Nothing is vendored here."
+done < <(files | grep -iE '^(vendor|vendored|third[-_ ]?party|packages)/' | sed -E 's|^([^/]*(/[^/]*)?)/.*|\1|' | sort -u || true)
+while IFS= read -r tree; do
+    [[ -n $tree ]] || continue
+    bad "$tree/: a second copy of a module of PlusRemote. Change it at https://github.com/AaronCx/a-plus-vnc and pin the new version."
+done < <(files | sed -nE 's#^((.*/)?(RemoteCore|PlusRFB|PlusARD))/.*#\1#p' | sort -u)
 
 if [[ $fail -eq 0 ]]; then
-    echo "OK: dependencies are the allowed list (lockfile pins, project.yml packages and target dependencies, manifests)."
+    echo "OK: dependencies are the allowed list (lockfile pins, project.yml packages and target dependencies; nothing vendored)."
 elif [[ $lockfile_missing -eq 0 || $failures -gt 1 ]]; then
     # Not printed when the lockfile is all that is missing: that is restored,
     # not agreed.
