@@ -151,6 +151,8 @@ final class ClaudeUsageUITests: XCTestCase {
             ("Claude Code usage limit reached", "Weekly 100%, 5-hour 12%"),
             ("Claude Code usage", "\(long), $1,234.56"),
             ("Claude Code usage", "Context 7%"),
+            // Near and at the limit, and no warning: it is not this terminal's.
+            ("Claude Code usage", "Other session, 5-hour 95%, Weekly 100%"),
             ("Claude Code usage", "No Claude Code reading for this pane")
         ] {
             app.buttons["Next reading"].tap()

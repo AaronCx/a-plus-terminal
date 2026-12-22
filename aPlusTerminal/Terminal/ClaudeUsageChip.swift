@@ -40,6 +40,8 @@ struct ClaudeUsageDock: ViewModifier {
 
 struct ClaudeUsageChip: View {
     static let noReading = "No Claude Code reading for this pane"
+    /// In front of limits that are not known to be this terminal's.
+    static let otherSession = "Other session"
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -140,6 +142,7 @@ struct ClaudeUsageChip: View {
             shortLimit = limits.first.map { "\($0.short) \($0.used)%" }
         }
         var fields = limits.map { "\($0.name) \($0.used)%" }
+        if usage.isOfAnotherSession { fields.insert(Self.otherSession, at: 0) }
         if let percent = usage.contextUsedPercentage { fields.append("Context \(percent)%") }
         if let model = usage.modelDisplayName { fields.append(model) }
         if let cost = usage.totalCostUSD { fields.append(cost.formatted(.currency(code: "USD"))) }

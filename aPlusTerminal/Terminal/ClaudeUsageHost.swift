@@ -29,6 +29,7 @@ enum ClaudeUsageHost {
     ///     T tty           the terminal of this SSH connection
     ///     C client pane   a tmux client, and the terminal of its active pane
     ///     P pid tty       a Claude Code that is running, and its terminal
+    ///     N tty           the terminal of one that has written nothing lately
     ///     F pid           the fields that Claude Code wrote follow, one a line
     ///
     /// nil means there is nothing that belongs to the terminal on screen.
@@ -36,6 +37,7 @@ enum ClaudeUsageHost {
         var own: Set<String> = []
         var panesOfClient: [String: Set<String>] = [:]
         var terminalOfClaude: [String: String] = [:]
+        var terminalsWithoutFigures: Set<String> = []
         var fields: [String: [String: String]] = [:]
         var current: String?
         for line in answer.split(whereSeparator: \.isNewline) {
@@ -46,6 +48,7 @@ enum ClaudeUsageHost {
             case "T": own.formUnion(rest)
             case "C": if rest.count == 2 { panesOfClient[rest[0], default: []].insert(rest[1]) }
             case "P": if rest.count == 2 { terminalOfClaude[rest[0]] = rest[1] }
+            case "N": terminalsWithoutFigures.formUnion(rest)
             case "F":
                 current = words[1]
                 fields[words[1]] = [:]
@@ -56,68 +59,52 @@ enum ClaudeUsageHost {
         let readings = fields.filter { terminalOfClaude[$0.key] != nil }
 
         // What is on screen is the connection's own terminal or, when a tmux
-        // client runs in it, that client's active pane. Anything but exactly
-        // one terminal with exactly one Claude Code in it is unknown.
-        var onScreen: [String: String]?
+        // client runs in it, that client's active pane.
         if own.count == 1, let terminal = own.first {
             let panes = panesOfClient[terminal] ?? [terminal]
             let here = readings.filter { panes.contains(terminalOfClaude[$0.key] ?? "") }
-            if panes.count == 1, here.count == 1 { onScreen = here.first?.value }
+            if panes.count == 1, here.count == 1, let reading = here.first?.value {
+                // Nothing names the account in a reading. So its limits, and
+                // their warning, are its own or none, whatever others know.
+                return ClaudeUsageSample(
+                    observedAt: now,
+                    fiveHour: limit("five_hour", in: [reading], now: now),
+                    sevenDay: limit("seven_day", in: [reading], now: now),
+                    contextUsedPercentage: reading["context"].flatMap(number),
+                    modelDisplayName: reading["model"],
+                    totalCostUSD: reading["cost_usd"].flatMap(number)
+                )
+            }
+            if here.isEmpty, panes.count == 1, panes.isSubset(of: terminalsWithoutFigures) { return nil }
         }
-        // Unknown: the account's limits alone, and only where the app itself
-        // has recognised Claude Code.
-        guard onScreen != nil || claudeNamed else { return nil }
 
-        let account = readingsOfOneAccount(among: Array(readings.values), onScreen: onScreen)
+        // It cannot be told which one is on screen, or whether one is. Where
+        // the app itself has recognised Claude Code, the limits of the others
+        // are shown as theirs, if all of them seem to be of one account.
+        guard claudeNamed else { return nil }
+        let limited = readings.values.filter { $0["five_hour"] != nil || $0["seven_day"] != nil }
+        guard endTogether(limited) else { return nil }
         return ClaudeUsageSample(
             observedAt: now,
-            fiveHour: limit("five_hour", in: account, now: now),
-            sevenDay: limit("seven_day", in: account, now: now),
-            contextUsedPercentage: onScreen?["context"].flatMap(number),
-            modelDisplayName: onScreen?["model"],
-            totalCostUSD: onScreen?["cost_usd"].flatMap(number)
+            fiveHour: limit("five_hour", in: limited, now: now),
+            sevenDay: limit("seven_day", in: limited, now: now),
+            isOfAnotherSession: true
         )
     }
 
-    /// The readings that may speak for the terminal on screen, once for both
-    /// limits. A limit belongs to the account, and each session knows it only
-    /// as of its own last answer, so another session may know more. It counts
-    /// only when nothing speaks for a second account.
-    private static func readingsOfOneAccount(
-        among readings: [[String: String]], onScreen: [String: String]?
-    ) -> [[String: String]] {
-        func hasLimit(_ reading: [String: String]) -> Bool {
-            reading["five_hour"] != nil || reading["seven_day"] != nil
+    /// Two accounts used at the same time of day can have their five hours end
+    /// together, and now and then their weeks. Hardly ever both.
+    private static func endTogether(_ readings: [[String: String]]) -> Bool {
+        readings.count < 2 || ["five_hour_resets", "seven_day_resets"].allSatisfy { name in
+            let ends = readings.compactMap { $0[name].flatMap(number) }.sorted()
+            guard ends.count == readings.count, let first = ends.first, let last = ends.last else { return false }
+            return last - first <= 300
         }
-        if let onScreen {
-            if hasLimit(onScreen) { return [onScreen] + readings.filter { isSameAccount($0, onScreen) } }
-            // The context is known from the first answer on, and so are the
-            // limits of a subscription. A session with the one and none of the
-            // others is paid per use, and another account is not its own.
-            if onScreen["context"] != nil { return [] }
-        }
-        let limited = readings.filter(hasLimit)
-        let isOneAccount = limited.indices.allSatisfy { index in
-            limited[..<index].allSatisfy { isSameAccount($0, limited[index]) }
-        }
-        return isOneAccount ? limited : []
-    }
-
-    /// Nothing names the account, so the ends of its windows have to. The weeks
-    /// must end together, and the five hours too where both are known. The five
-    /// hours alone prove little: two accounts used at the same time of day can
-    /// have them end together.
-    private static func isSameAccount(_ one: [String: String], _ other: [String: String]) -> Bool {
-        func endTogether(_ name: String) -> Bool? {
-            guard let end = one[name].flatMap(number), let otherEnd = other[name].flatMap(number) else { return nil }
-            return abs(end - otherEnd) <= 300
-        }
-        return endTogether("seven_day_resets") == true && endTogether("five_hour_resets") != false
     }
 
     /// Use only grows inside one window, so the highest figure is the newest.
-    private static func limit(_ name: String, in account: [[String: String]], now: Date) -> ClaudeUsageSample.Limit? {
-        account.compactMap { reading -> ClaudeUsageSample.Limit? in
+    private static func limit(_ name: String, in readings: [[String: String]], now: Date) -> ClaudeUsageSample.Limit? {
+        readings.compactMap { reading -> ClaudeUsageSample.Limit? in
             guard let used = reading[name].flatMap(number),
                   let resets = reading[name + "_resets"].flatMap(number),
                   resets > now.timeIntervalSince1970,
