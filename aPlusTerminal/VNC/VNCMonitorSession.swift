@@ -107,9 +107,11 @@ enum VNCErrorMapper {
     /// The host asked for a VNC password and the monitor holds an account's,
     /// which is not sent for one (`VNCMonitorSession.credential(for:)`). The
     /// backend only knows that it got no password; what was kept back, and
-    /// where to say otherwise, the app knows. The two choices are named as
-    /// the edit form labels them.
-    static let passwordKeptBack = "This host asks for a VNC password only, not for an account. "
+    /// where to say otherwise, the app knows. It does not know what else the
+    /// host offered: an account sign-in this app does not speak (MS-Logon II)
+    /// can be beside the VNC password, so the sentence is about what the app
+    /// can use. The two choices are named as the edit form labels them.
+    static let passwordKeptBack = "The only sign-in this app can use with this host asks for a VNC password, not for an account. "
         + "Your account's password was not sent. If the saved password is a VNC password, "
         + "open Edit Monitor and choose Other computer (VNC) and VNC Password."
 
