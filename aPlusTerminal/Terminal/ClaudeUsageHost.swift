@@ -68,41 +68,62 @@ enum ClaudeUsageHost {
         // has recognised Claude Code.
         guard onScreen != nil || claudeNamed else { return nil }
 
+        let account = readingsOfOneAccount(among: Array(readings.values), onScreen: onScreen)
         return ClaudeUsageSample(
             observedAt: now,
-            fiveHour: limit("five_hour", in: Array(readings.values), onScreen: onScreen, now: now),
-            sevenDay: limit("seven_day", in: Array(readings.values), onScreen: onScreen, now: now),
+            fiveHour: limit("five_hour", in: account, now: now),
+            sevenDay: limit("seven_day", in: account, now: now),
             contextUsedPercentage: onScreen?["context"].flatMap(number),
             modelDisplayName: onScreen?["model"],
             totalCostUSD: onScreen?["cost_usd"].flatMap(number)
         )
     }
 
-    /// A limit belongs to the account, and each session knows it only as of
-    /// its own last answer. Use only grows inside one window, so the highest
-    /// figure is the newest. Windows that end at different times are different
-    /// accounts: then only the session on screen may speak.
-    private static func limit(
-        _ name: String, in readings: [[String: String]], onScreen: [String: String]?, now: Date
-    ) -> ClaudeUsageSample.Limit? {
-        // The context is known from the first answer on, and so are the limits
-        // of a subscription. A session with the one and none of the others is
-        // paid per use, and another session's account is not its own.
-        if let onScreen, onScreen["context"] != nil,
-           onScreen["five_hour"] == nil, onScreen["seven_day"] == nil { return nil }
+    /// The readings that may speak for the terminal on screen, once for both
+    /// limits. A limit belongs to the account, and each session knows it only
+    /// as of its own last answer, so another session may know more. It counts
+    /// only when nothing speaks for a second account.
+    private static func readingsOfOneAccount(
+        among readings: [[String: String]], onScreen: [String: String]?
+    ) -> [[String: String]] {
+        func hasLimit(_ reading: [String: String]) -> Bool {
+            reading["five_hour"] != nil || reading["seven_day"] != nil
+        }
+        if let onScreen {
+            if hasLimit(onScreen) { return [onScreen] + readings.filter { isSameAccount($0, onScreen) } }
+            // The context is known from the first answer on, and so are the
+            // limits of a subscription. A session with the one and none of the
+            // others is paid per use, and another account is not its own.
+            if onScreen["context"] != nil { return [] }
+        }
+        let limited = readings.filter(hasLimit)
+        let isOneAccount = limited.indices.allSatisfy { index in
+            limited[..<index].allSatisfy { isSameAccount($0, limited[index]) }
+        }
+        return isOneAccount ? limited : []
+    }
 
-        func parse(_ reading: [String: String]) -> (used: Double, resets: Double)? {
+    /// Nothing names the account, so the ends of its windows have to. The weeks
+    /// must end together, and the five hours too where both are known. The five
+    /// hours alone prove little: two accounts used at the same time of day can
+    /// have them end together.
+    private static func isSameAccount(_ one: [String: String], _ other: [String: String]) -> Bool {
+        func endTogether(_ name: String) -> Bool? {
+            guard let end = one[name].flatMap(number), let otherEnd = other[name].flatMap(number) else { return nil }
+            return abs(end - otherEnd) <= 300
+        }
+        return endTogether("seven_day_resets") == true && endTogether("five_hour_resets") != false
+    }
+
+    /// Use only grows inside one window, so the highest figure is the newest.
+    private static func limit(_ name: String, in account: [[String: String]], now: Date) -> ClaudeUsageSample.Limit? {
+        account.compactMap { reading -> ClaudeUsageSample.Limit? in
             guard let used = reading[name].flatMap(number),
                   let resets = reading[name + "_resets"].flatMap(number),
                   resets > now.timeIntervalSince1970,
                   resets < now.timeIntervalSince1970 + 8 * 86_400 else { return nil }
-            return (used, resets)
-        }
-        let all = readings.compactMap(parse)
-        guard let first = all.map(\.resets).min(), let last = all.map(\.resets).max() else { return nil }
-        let isOneAccount = last - first <= 300
-        guard let chosen = isOneAccount ? all.max(by: { $0.used < $1.used }) : onScreen.flatMap(parse) else { return nil }
-        return .init(usedPercentage: chosen.used, resetsAt: Date(timeIntervalSince1970: chosen.resets))
+            return .init(usedPercentage: used, resetsAt: Date(timeIntervalSince1970: resets))
+        }.max { $0.usedPercentage < $1.usedPercentage }
     }
 
     /// Plain decimals, which is all the snippet lets through: no sign, no
