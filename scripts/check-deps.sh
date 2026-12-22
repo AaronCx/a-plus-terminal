@@ -14,14 +14,27 @@
 #      Package.resolved, and neither is anything before the next resolution),
 #      a second `packages:` block, or a `localPackages:` list;
 #   3. a package manifest anywhere in this repo, vendored or our own;
-#   4. a file under Vendor/, or a second copy of PlusRemote's sources beside
-#      the pinned package (a folder RemoteCore, PlusRFB or PlusARD): two
-#      copies drift apart, and the build takes one of them;
+#   4. sources that came from elsewhere, copied in: a folder that is named as
+#      such folders are (Vendor, External, deps, ...) at any depth, because
+#      every file under aPlusTerminal/ is compiled into both app targets; any
+#      C, C++ or Objective-C file or built library, of which this repository
+#      has none; or a second copy of PlusRemote's sources beside the pinned
+#      package (a folder RemoteCore, PlusRFB or PlusARD): two copies drift
+#      apart, and the build takes one of them;
 #   5. a prebuilt or Carthage framework among a target's dependencies in
 #      project.yml, wherever in the entry its key is written.
 # It also fails on a second Package.resolved anywhere in the repo, on an app
 # lockfile without pins, on a .gitmodules file, and on a project.yml that
 # includes another spec file (this gate reads project.yml alone).
+#
+# And the packages that are allowed stay pinned: each is asked for in
+# project.yml with the version key listed below and nothing looser, and the
+# lockfile has a pin for each, at the version project.yml names. A lockfile
+# that was forgotten would let a build take whatever a tag points at that day,
+# with no record of the revision.
+#
+# What it cannot see: Swift files copied in under a folder name of their own
+# choosing. That is for the reviewer.
 #
 # Usage: scripts/check-deps.sh [root]
 # `root` defaults to the repo this script lives in. Bash, git, find and
@@ -59,11 +72,23 @@ SwiftTerm url https://github.com/migueldeicaza/SwiftTerm.git
 Meshyy url https://github.com/AaronCx/meshyy.git
 PlusRemote url https://github.com/AaronCx/a-plus-vnc.git'
 
+# name, version key: how project.yml asks for each of them. exactVersion for
+# what must not move without a commit; Citadel takes patch updates, which the
+# lockfile then holds still.
+allowed_version_keys='Citadel minorVersion
+SwiftTerm exactVersion
+Meshyy exactVersion
+PlusRemote exactVersion'
+
 app_lockfile='aPlusTerminal.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
 
 fail=0
 failures=0
 bad() { echo "FAIL: $1"; fail=1; failures=$((failures + 1)); }
+# The same for a known package whose pin is missing or out of date: nothing
+# new arrived, so the advice at the end is not about that.
+unpinned=0
+bad_pin() { bad "$1"; unpinned=$((unpinned + 1)); }
 listed() { grep -qxF -- "$1" <<<"$2"; }
 
 # Files of interest: in a git checkout, tracked files plus new ones that are
@@ -86,6 +111,7 @@ files() {
 #    "pins" list: an older layout keeps its pins one level down, where they
 #    would otherwise go unread.
 lockfile_missing=0
+app_pins=''
 if [[ ! -f $app_lockfile ]]; then
     lockfile_missing=1
     bad "$app_lockfile is missing: the app has no lockfile. It is a tracked file (\`make clean\` deletes it with the generated project). Restore it with: git checkout -- $app_lockfile"
@@ -110,7 +136,9 @@ for pin in pins:
     location = str(pin.get("location", "")).lower().rstrip("/")
     if location.endswith(".git"):
         location = location[:-4]
-    print(str(pin.get("identity", "?")).lower(), location)' "$lockfile") || status=$?
+    state = pin.get("state")
+    version = state.get("version") if isinstance(state, dict) else None
+    print(str(pin.get("identity", "?")).lower(), location or "?", version or "-")' "$lockfile") || status=$?
     if [[ $status -eq 3 ]]; then
         bad "$lockfile: no top-level \"pins\" list. This gate reads lockfile versions 2 and 3; in any other layout the pins would go unread."
         continue
@@ -118,12 +146,14 @@ for pin in pins:
         bad "$lockfile: could not be read as a Package.resolved."
         continue
     fi
-    if [[ $lockfile == "$app_lockfile" && -z $pins ]]; then
-        bad "$lockfile: the pins list is empty. The app has remote packages, so its lockfile cannot be."
+    if [[ $lockfile == "$app_lockfile" ]]; then
+        app_pins=$pins
+        [[ -n $pins ]] || bad "$lockfile: the pins list is empty. The app has remote packages, so its lockfile cannot be."
     fi
-    while IFS= read -r pin; do
-        [[ -n $pin ]] || continue
-        listed "$pin" "$allowed_pins" || bad "$lockfile: pin \"$pin\" is not on the allowed list."
+    while read -r identity location _; do
+        [[ -n $identity ]] || continue
+        listed "$identity $location" "$allowed_pins" \
+            || bad "$lockfile: pin \"$identity $location\" is not on the allowed list."
     done <<<"$pins"
 done < <(files | grep -E '(^|/)Package\.resolved$' || true)
 
@@ -133,7 +163,7 @@ done < <(files | grep -E '(^|/)Package\.resolved$' || true)
 #    also reads `github: owner/repo`), and one written on a single line as
 #    "inline": both fail below. The block's own key may be quoted. Every
 #    block under that key is read, and a second one fails as "twice":
-#    XcodeGen keeps only one of them.
+#    XcodeGen keeps only one of them. A version key is printed as "asks".
 [[ -f project.yml ]] || bad "project.yml is missing."
 declared=$(awk '
     function flush() { if (name != "" && !placed) print name, "unplaced", "-"; name = "" }
@@ -150,6 +180,9 @@ declared=$(awk '
         next
     }
     /^    (url|path):/ { kind = $1; sub(/:$/, "", kind); print name, kind, $2; placed = 1 }
+    /^    (exactVersion|version|minorVersion|majorVersion|from|minVersion|maxVersion|branch|revision):/ {
+        key = $1; sub(/:$/, "", key); value = $2; gsub(/["\047]/, "", value); print name, "asks", key, value
+    }
     END { flush(); if (blocks > 1) print "packages:", "twice", "-" }
 ' project.yml 2>/dev/null || true)
 [[ -n $declared ]] || bad "project.yml: no packages were read from the packages: block (has its layout changed?)."
@@ -162,10 +195,30 @@ while IFS= read -r package; do
             bad "project.yml: package \"${package% inline -}\" is written on one line. Write it as a block with a url: or a path: line." ;;
         *' twice -')
             bad "project.yml has more than one packages: block. XcodeGen keeps only one of them: write every package in one block." ;;
+        *' asks '*) ;; # read below
         *)
             listed "$package" "$allowed_packages" || bad "project.yml: package \"$package\" is not on the allowed list." ;;
     esac
 done <<<"$declared"
+# Each known package, as project.yml has it now: its version key, and its pin.
+while read -r name _ url; do
+    listed "$name url $url" "$declared" || continue # missing, or reported above
+    key=$(sed -n "s/^$name //p" <<<"$allowed_version_keys")
+    asked=$(sed -n "s/^$name asks //p" <<<"$declared")
+    version=${asked#"$key "}
+    if [[ $asked != "$key "* || $version == *$'\n'* ]]; then
+        bad_pin "project.yml: package \"$name\" is asked for with \"$(tr '\n' ' ' <<<"$asked" | sed 's/ *$//')\". Ask for it with $key: and no other version key."
+        version=''
+    fi
+    [[ -n $app_pins ]] || continue # reported above
+    location=$(tr '[:upper:]' '[:lower:]' <<<"${url%.git}")
+    pinned=$(awk -v location="$location" '$2 == location { print $3 }' <<<"$app_pins")
+    if [[ -z $pinned ]]; then
+        bad_pin "$app_lockfile: no pin for package \"$name\" ($url). Resolve the packages (xcodebuild -resolvePackageDependencies) and commit the lockfile."
+    elif [[ $key == exactVersion && -n $version && $pinned != "$version" ]]; then
+        bad_pin "$app_lockfile: package \"$name\" is pinned at $pinned, project.yml asks for $version. Resolve the packages and commit the lockfile."
+    fi
+done <<<"$allowed_packages"
 if [[ -f project.yml ]]; then
     # The key anywhere on a line that is not a comment: first in a list item,
     # on a later line of one, or inside braces.
@@ -190,14 +243,28 @@ while IFS= read -r manifest; do
     bad "$manifest: a package manifest. Every package is remote and pinned; none lives in this repository."
 done < <(files | grep -E '(^|/)Package(@swift-[0-9.]+)?\.swift$' || true)
 
-# 4. No other way in: nothing vendored, no second copy of the remote desktop
-#    package under any folder, no submodules. In any letter case: this Mac's
-#    file system does not tell vendor/ from Vendor/.
+# 4. No other way in: nothing vendored under any folder, no second copy of
+#    the remote desktop package, no submodules. In any letter case: this
+#    Mac's file system does not tell vendor/ from Vendor/. A tree is printed
+#    up to the folder below the one with the name.
 [[ ! -e .gitmodules ]] || bad ".gitmodules exists: submodules are not allowed."
 while IFS= read -r tree; do
     [[ -n $tree ]] || continue
     bad "$tree/: third-party or package sources inside this repository. Nothing is vendored here."
-done < <(files | grep -iE '^(vendor|vendored|third[-_ ]?party|packages)/' | sed -E 's|^([^/]*(/[^/]*)?)/.*|\1|' | sort -u || true)
+done < <(files | awk -F/ '{
+    path = ""
+    for (i = 1; i < NF; i++) {
+        path = path (i > 1 ? "/" : "") $i
+        if (tolower($i) ~ /^(vendor(ed|s)?|third[-_ ]?party|packages?|extern(al|als)?|deps?|dependencies|lib(s|raries)?|pods|carthage|submodules|royalvnc.*)$/) {
+            print path (i + 1 < NF ? "/" $(i + 1) : "")
+            next
+        }
+    }
+}' | sort -u)
+while IFS= read -r file; do
+    [[ -n $file ]] || continue
+    bad "$file: a C, C++ or Objective-C file or a built library. This repository is Swift and has none of its own; what needs one comes as a pinned package."
+done < <(files | grep -iE '\.(c|cc|cpp|cxx|m|mm|h|hh|hpp|s|asm|a|o|dylib|tbd)$|\.(xc)?framework/' || true)
 while IFS= read -r tree; do
     [[ -n $tree ]] || continue
     bad "$tree/: a second copy of a module of PlusRemote. Change it at https://github.com/AaronCx/a-plus-vnc and pin the new version."
@@ -205,9 +272,9 @@ done < <(files | sed -nE 's#^((.*/)?(RemoteCore|PlusRFB|PlusARD))/.*#\1#p' | sor
 
 if [[ $fail -eq 0 ]]; then
     echo "OK: dependencies are the allowed list (lockfile pins, project.yml packages and target dependencies; nothing vendored)."
-elif [[ $lockfile_missing -eq 0 || $failures -gt 1 ]]; then
-    # Not printed when the lockfile is all that is missing: that is restored,
-    # not agreed.
+elif [[ $failures -gt $((lockfile_missing + unpinned)) ]]; then
+    # Not printed when a missing lockfile or pin is all there is: that is
+    # restored or resolved, not agreed.
     echo ""
     echo "A new dependency is a design decision. If this one was agreed, add it to"
     echo "the lists at the top of scripts/check-deps.sh in the same pull request."

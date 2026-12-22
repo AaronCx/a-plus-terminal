@@ -54,6 +54,13 @@ jobs:
           xcodegen generate
           xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminalAppStore -resolvePackageDependencies | tail -3
 
+      # As in ci.yml: this archive can be the one that ships, so it is built
+      # from the committed lockfile or not at all.
+      - name: Dependencies are the allowed list, and the committed lockfile's
+        run: |
+          scripts/check-deps.sh
+          git --no-pager diff --exit-code -- aPlusTerminal.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
       - name: Archive (no signing)
         run: |
           set -o pipefail

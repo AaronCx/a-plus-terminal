@@ -64,11 +64,12 @@ jobs:
           xcodebuild -project aPlusTerminal.xcodeproj -scheme aPlusTerminal -resolvePackageDependencies
 
       # Resolution can rewrite the lockfile in place. Check again what Xcode
-      # actually resolved, and show any difference from the committed file.
+      # actually resolved, and fail when it is not what was committed: the
+      # build would then use a revision that no commit records.
       - name: Dependencies are still the allowed list after resolution
         run: |
           scripts/check-deps.sh
-          git --no-pager diff --stat -- aPlusTerminal.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+          git --no-pager diff --exit-code -- aPlusTerminal.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
       - name: Build
         run: make build
