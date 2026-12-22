@@ -20,6 +20,9 @@ SHELLS = sys.argv[2:] or [s for s in ("/bin/sh", "/bin/dash", "/bin/bash", "/bin
 FOLDER = ".aplusterminal-usage"
 # Everything the lines call. No jq, and nothing else either.
 TOOLS = ("cat", "sed", "mkdir", "mv", "find", "rm")
+# Plays a full disk or a read-only system: no file can be written. macOS only.
+NO_FILES = ["/usr/bin/sandbox-exec", "-p",
+            '(version 1)(allow default)(deny file-write*)(allow file-write* (subpath "/dev"))']
 
 USUAL = {
     "session_id": "00000000-0000-4000-8000-000000000001", "transcript_path": "/x/SECRET", "cwd": "/x/SECRET",
@@ -71,9 +74,9 @@ class Home:
         for tool in TOOLS:
             os.symlink(shutil.which(tool), os.path.join(self.tools, tool))
 
-    def run(self, value, claude=4242, **changes):
+    def run(self, value, claude=4242, under=(), **changes):
         env = {"HOME": self.path, "PATH": self.tools, "CLAUDE_PID": str(claude), **changes}
-        return subprocess.run([self.shell, self.script], input=encode(value), capture_output=True,
+        return subprocess.run([*under, self.shell, self.script], input=encode(value), capture_output=True,
                               env={k: v for k, v in env.items() if v is not None}, cwd=self.path)
 
     def names(self):
@@ -104,6 +107,21 @@ for shell in SHELLS:
     check(f"{shell}: only the named fields are written", home.read() == WRITTEN, home.read())
     check(f"{shell}: private folder and file, nothing left over",
           home.mode() == 0o700 and home.mode("4242") == 0o600 and home.names() == ["4242"], home.names())
+
+    # The app may read at any moment, so a new text takes the place of the old
+    # one whole. An open file still holds the old one.
+    with open(os.path.join(home.path, FOLDER, "4242"), encoding="utf-8") as reader:
+        home.run(copy(cost={"total_cost_usd": 2}))
+        old = reader.read()
+    check(f"{shell}: a file is replaced, never half written",
+          old == WRITTEN and home.read() == WRITTEN.replace("0.0041", "2"), (old, home.read()))
+
+    if os.path.exists(NO_FILES[0]):
+        for before in ("", "set -eu\n"):
+            home = Home(shell, before=before)
+            result = home.run(USUAL, under=NO_FILES)
+            check(f"{shell}: no file can be written{', strict script' if before else ''}",
+                  unnoticed(result, USUAL) and home.names() == [], result)
 
     # Text a project, a folder or a model name can bring in.
     hostile = copy(

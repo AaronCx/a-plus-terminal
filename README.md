@@ -57,10 +57,15 @@ Context, model and cost appear only when the app can tell which Claude Code is i
 
 #### Set it up on your host
 
-Add these lines to your status line script, directly under the first line, the one that starts with `#!`. The script must be a shell script (sh, bash, zsh or ksh). It keeps getting its input as before, and `jq` is not needed. The app's set-up page has the same text with a Copy button.
+Add these lines to your status line script, directly under the first line, the one that starts with `#!`. The script must be a shell script (sh, bash, zsh or ksh). It keeps getting its input as before, and `jq` is not needed. Where the shell cannot store a temporary file, as on a full disk, the lines do nothing. The app's set-up page has the same text with a Copy button.
 
 ```sh
 # a+Terminal usage chip. Writes only the fields named below to ~/.aplusterminal-usage.
+# Does nothing when the shell cannot store a text for your script, as on a full disk.
+if (: <<APLUS_END
+x
+APLUS_END
+) 2>/dev/null; then
 aplus_in=$(cat)
 (
   umask 077; d=$HOME/.aplusterminal-usage; p=${CLAUDE_PID:-$PPID}; t=$d/.$p.$$
@@ -80,6 +85,7 @@ aplus_in=$(cat)
 exec <<APLUS_END
 $aplus_in
 APLUS_END
+fi
 ```
 
 If you have no status line script, save the text as `~/.claude/statusline.sh` with `#!/bin/sh` as its first line, make it executable, and add this to `~/.claude/settings.json`:

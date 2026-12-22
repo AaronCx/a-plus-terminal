@@ -1,4 +1,9 @@
 # a+Terminal usage chip. Writes only the fields named below to ~/.aplusterminal-usage.
+# Does nothing when the shell cannot store a text for your script, as on a full disk.
+if (: <<APLUS_END
+x
+APLUS_END
+) 2>/dev/null; then
 aplus_in=$(cat)
 (
   umask 077; d=$HOME/.aplusterminal-usage; p=${CLAUDE_PID:-$PPID}; t=$d/.$p.$$
@@ -18,3 +23,4 @@ aplus_in=$(cat)
 exec <<APLUS_END
 $aplus_in
 APLUS_END
+fi
