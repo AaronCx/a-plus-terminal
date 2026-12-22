@@ -17,8 +17,8 @@ encodes.
   sees both. The gate reads this repository; our own VNC clients live in
   [a-plus-vnc](https://github.com/AaronCx/a-plus-vnc).
 - **Dependency policy is closed.** SwiftTerm, Citadel, swift-crypto, meshyy,
-  a-plus-vnc, XcodeGen (build-time), and the vendored RoyalVNCKit. Proposing
-  a new dependency is a design discussion, not a commit, and
+  a-plus-vnc and XcodeGen (build-time). Nothing is vendored. Proposing a new
+  dependency is a design discussion, not a commit, and
   `scripts/check-deps.sh` fails the build on one.
   [a-plus-vnc](https://github.com/AaronCx/a-plus-vnc) (the package
   `PlusRemote`) is the project's own code with no dependencies, pinned to an
@@ -35,12 +35,15 @@ encodes.
   Store candidate) does neither. CI builds both, runs the App Store Settings
   UI test, and fails if `scripts/check-no-meshyy.sh` finds meshyy or the
   scroll trace in the App Store binary.
-- **So is PlusRFB, our own VNC client, until it becomes the default.** The
-  beta target links it, and Settings, Diagnostics, Monitor VNC backend
-  chooses between it and RoyalVNC (RoyalVNC by default). Only
-  `aPlusTerminal/VNC/VNCBackendChoice.swift` imports it, inside `#if MESHYY`
-  from its first line to its last; `scripts/check-plusremote.sh` and
-  `scripts/check-no-meshyy.sh` hold the App Store target to none of it.
+- **The Monitor's clients have one importer each.** PlusRFB, our own VNC
+  client, runs every monitor in both app targets, and only
+  `aPlusTerminal/VNC/VNCBackendFactory.swift` imports it. PlusARD, our own
+  Apple Screen Sharing client, is beta-only like meshyy: Settings,
+  Diagnostics, Mac monitor backend chooses it for Macs, and only
+  `aPlusTerminal/VNC/VNCMacBackendChoice.swift` imports it, inside
+  `#if MESHYY` from its first line to its last.
+  `scripts/check-plusremote.sh` and `scripts/check-no-meshyy.sh` hold the App
+  Store target to none of it.
 
 ## Building
 

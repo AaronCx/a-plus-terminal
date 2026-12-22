@@ -1,13 +1,18 @@
 # Monitor performance (VNC)
 
 How fast the VNC Monitor receives, decodes and draws frames, before and after
-PR A of 1.0.5. Two kinds of numbers live here:
+PR A of 1.0.5, and how our own VNC client compares with the third-party one
+(RoyalVNC) it replaced on 2026-12-21. Three kinds of numbers live here, and
+the sections on RoyalVNC stay as they were measured:
 
 - **Simulator numbers** (sections 2 to 4, and 7) come from a local test
   server. They show what the client can decode and draw. Every one is
   labelled "simulator".
 - **Device numbers** (section 5) come from the iPhone and real servers. None
-  exist yet.
+  exist yet. They were once the condition for removing RoyalVNC; the owner
+  decided on the removal without them on 2026-12-21 (section 8).
+- **Windows numbers** (section 8) come from a real Windows VNC server and both
+  clients outside the app. No phone took part.
 
 ## 1. What this measures and how
 
@@ -20,9 +25,10 @@ PR A of 1.0.5. Two kinds of numbers live here:
 - When it is on, a small panel on the Monitor screen shows the numbers for
   the last second. They are measured on the phone and nothing leaves it.
 - Its last line shows the framebuffer size, the monitor's Quality preset and
-  the backend that is running: `royalvnc`, or `plusrfb`, our own client
-  (Settings → Diagnostics → **Monitor VNC backend**, beta builds only; it
-  applies at the next connect).
+  the backend that is running: `vnc`, or `screen-sharing` for a Mac monitor
+  when Settings → Diagnostics → **Mac monitor backend** is Encrypted (new)
+  (beta builds only; it applies at the next connect). Until build 80 it read
+  `royalvnc` or `plusrfb`, and the logs of section 7 do.
 
 ### The test server
 
@@ -62,8 +68,10 @@ grep 'VNCPERF: {' <the xcodebuild log>
 ```
 
 - `quality` is `sharp`, `balanced` or `fast`. Left out, it means Balanced.
-- `backend` is `royalvnc` or `plusrfb`. Left out, it means RoyalVNC. The test
-  fails unless every sample names the backend it asked for.
+- There is no `backend` field any more: a seed that has one is refused. The
+  test fails unless every sample names the backend `vnc`.
+- A server with a VNC password needs `"auth":"vncPassword"`: left out, the
+  monitor signs in with an account, whose password is never sent for one.
 - `"frameMarker":true` turns on the probe that reads this server's frame
   marker (below). Only against this test server: nothing else draws it.
 - Use one monitor name per server port. The seed reuses a saved monitor of
@@ -75,7 +83,7 @@ grep 'VNCPERF: {' <the xcodebuild log>
 |---|---|---|
 | updates/s | `updatesPerSec` | Framebuffer updates received. On TigerVNC this is not a frame rate: the server also sends small refresh updates that carry no new frame (see the README). |
 | presented fps | `presentedPerSec` | New frames put on screen. |
-| server frames/s | `serverFramesPerSec` | Distinct frames of the test server's animation put on screen, read from its frame marker at the end of each update (`"frameMarker":true` only; `tornMarkers` counts markers that were not whole). The same code for both backends. |
+| server frames/s | `serverFramesPerSec` | Distinct frames of the test server's animation put on screen, read from its frame marker at the end of each update (`"frameMarker":true` only; `tornMarkers` counts markers that were not whole). The same code for every backend. |
 | decode | `decodeMeanMs` | Time per update spent decoding rectangles. It is the update's total time less socket wait and callback. |
 | socket wait | `readWaitMeanMs` | Time per update spent waiting on the socket for the update's bytes. It grows on a slow link. |
 | callback | `callbackMeanMs` | Time per update in the app's own code, called while the update is read. With the old renderer this is the full-frame redraw. |
@@ -269,9 +277,15 @@ The server picks from that list.
 | A.3 Sharp | 24-bit (32 bpp) | CopyRect, Tight, Zlib, ZRLE, Hextile, RRE, Raw | 8 | 2 |
 | A.3 Balanced | 24-bit (32 bpp) | as Sharp | 6 | 6 |
 | A.3 Fast | 24-bit (32 bpp) | as Sharp | 4 | 9 |
+| Our own client, Sharp (since 2026-12-21) | 24-bit (32 bpp) | CopyRect, ZRLE, Hextile, Raw | none | 2 |
+| Our own client, Balanced | 24-bit (32 bpp) | as Sharp | none | 6 |
+| Our own client, Fast | 16-bit | as Sharp | none | 9 |
 
-- Every build also lists LastRect, ContinuousUpdates, ExtendedDesktopSize,
-  DesktopSize, DesktopName, Cursor and PointerPos. None lists Fence.
+- Our own client also lists Cursor, DesktopSize and LastRect. It does not read
+  Tight, and so no JPEG, yet: the known gap (section 8).
+- The rest of this list is about the builds before it. Every one of them also
+  lists LastRect, ContinuousUpdates, ExtendedDesktopSize, DesktopSize,
+  DesktopName, Cursor and PointerPos. None lists Fence.
 - JPEG quality and compression are RFB levels, 0 to 9. They are sent as
   pseudo-encodings at the end of the list.
 - A.3 leaves CoRRE out. The kit decodes it with its RRE decoder, which reads
@@ -279,7 +293,7 @@ The server picks from that list.
 - Fast was planned at 16-bit colour. At 16-bit the kit drops Tight, so there
   is no JPEG, and the test server fell back to Hextile. While A.3 was built,
   that drew 0 to 2 frames in 40 seconds (simulator, both links). Fast is
-  24-bit for that reason; the measurement is in a comment next to the preset.
+  24-bit for that reason.
 - The table was measured here (simulator) with a loopback relay between the
   app and the test server that logs these two messages.
 
@@ -354,8 +368,9 @@ set the monitor's host to the Mac's Tailscale address
 
 ## 6. Windows server setup (a human step)
 
-The Windows PC has no VNC server yet. TightVNC Server is the choice: it sends
-Tight with JPEG, the encoding PR A tunes, and the app's VNC kit decodes it.
+The Windows PC has no VNC server of its own. TightVNC Server is the choice: our
+client was measured against it (section 8), and it can send Tight with JPEG
+once our client reads that.
 
 1. On the Windows PC, download TightVNC from tightvnc.com (the 64-bit
    installer for Windows).
@@ -373,8 +388,8 @@ Tight with JPEG, the encoding PR A tunes, and the app's VNC kit decodes it.
 6. Note the PC's LAN address: in Command Prompt run `ipconfig` and read the
    IPv4 Address of the active adapter (`<windows-pc-address-on-lan>`).
 7. In a+Terminal, tap **+** → **Add Monitor (VNC)**. Host
-   `<windows-pc-address-on-lan>`, port `5900`, authentication **VNC
-   Password** with the password from step 3, Quality **Balanced**. Save.
+   `<windows-pc-address-on-lan>`, port `5900`, **Other computer (VNC)**,
+   **VNC Password** with the password from step 3, Quality **Balanced**. Save.
 8. Run the scenario from section 5 and fill in the Windows row. Note the
    overlay's encoding line for section 4.
 
@@ -396,8 +411,11 @@ time and the link more bytes than JPEG does. Both builds are Debug builds
 in the simulator, where our own decoding loops run unoptimised and the
 system's zlib and image decoders do not. These rows show that PlusRFB works
 in the app and what it costs today; the like-for-like table comes with
-Tight, and the gate for replacing RoyalVNC is Aaron's device numbers
-(section 5).
+Tight.
+
+*Note, 2026-12-21:* this paragraph used to end with Aaron's device numbers
+(section 5) as the condition for replacing RoyalVNC. On that day he decided on
+the removal without them. A measurement from the same day is in section 8.
 
 ### Setup
 
@@ -559,3 +577,35 @@ Logs: every run's `VNCPERF` lines (`perf/<size>-<link>-<quality>-<backend>-r<rou
 xcodebuild log with the load at its start and end, the server logs and the two
 recordings were kept outside the repo, in the PR 4c work folder under
 `switch/`.
+
+## 8. Against a Windows VNC server, and the decision (2026-12-21)
+
+RoyalVNC was removed on 2026-12-21, by the owner's decision. Until then the
+device numbers of section 5 were the condition for it; they still do not
+exist. This measurement is from the same day.
+
+- **What:** both clients, one at a time, against TightVNC 2.8.91 on a Windows
+  PC, through an SSH tunnel. 1920x1080, with a card of 960x640 moving over
+  the desktop. Six seconds a run.
+- **Not the app and not a phone:** the clients ran in a test program on a Mac.
+- "Pictures a second" are the distinct pictures of the card that arrived,
+  counted by a number drawn into it. Balanced was run three times, the others
+  once.
+
+| Quality | Our client: pictures a second | RoyalVNC: pictures a second | Our client: MB in 6 s | RoyalVNC: MB in 6 s |
+|---|---|---|---|---|
+| Sharp | 21.0 | 16.5 | 26.8 | 10.5 |
+| Balanced | 5.4, 16.2, 19.4 | 10.8, 10.3, 15.5 | 11 to 31 | 4.5 to 6.6 |
+| Fast | 25.0 | 21.5 | 19.0 | 4.0 |
+
+- **Our client showed more pictures a second at Sharp and Fast,** and in two of
+  the three Balanced runs. The first Balanced run, 5.4, was half of
+  RoyalVNC's. Why was not looked into.
+- **It needs 2.5 to 5 times the data.** Compression is the known gap: it asks
+  for ZRLE, which is lossless, where RoyalVNC got Tight with JPEG. On a slow
+  link that will show; Tight with JPEG in our own client closes it.
+- **Signing in** with a VNC password works. The colours are exact at Sharp
+  and Balanced (Fast is 16-bit by choice); RoyalVNC's were off by up to 3 of
+  255, from JPEG.
+- **Not covered:** the keyboard and the mouse on Windows, a phone, a Mac, and
+  a slow link.

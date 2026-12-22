@@ -227,10 +227,15 @@ one after the other, and how fast the pointer feels.
 ## What the key harness showed
 
 Simulator, with our own X host in our own container
-(`scripts/vnc-perf/serve.sh start --role keys`): a real session and the real
-RoyalVNC adapter against a TigerVNC server whose screen is a program that
+(`scripts/vnc-perf/serve.sh start --role keys`): a real session and a real
+VNC client against a TigerVNC server whose screen is a program that
 writes down every key, button and pointer event it receives. It says nothing
 about a Mac, about Windows or about a device. CI never runs it.
+
+The rows below were written with the third-party client the app had until
+2026-12-21 (RoyalVNC). The same tests (`RemoteKeysLiveTests`,
+`RemoteKeysLiveUITests`) now run with the app's own client; no run of them
+with it is recorded here yet.
 
 | # | What was sent | What the host wrote down |
 |---|---|---|

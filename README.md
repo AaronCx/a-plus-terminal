@@ -127,7 +127,7 @@ make build-appstore test-appstore check-appstore
 
 Edit [`project.yml`](project.yml) and rerun `make generate` to update the Xcode project. The Makefile chooses the first available iPhone simulator unless you set `SIM_NAME`. `make test` runs the source checks plus the app's unit and UI tests. The last command builds the App Store target, runs its UI tests and checks the binary for beta-only code.
 
-The `aPlusTerminal` beta scheme includes meshyy and the optional PlusRFB and PlusARD backends. `aPlusTerminalAppStore` excludes all three. Agent notifications have a separate build setting. Real fold detection requires iOS 27.1 or later, a matching or newer SDK and `DUO_SDK_CONDITION=DUO_SDK` on the Xcode build. See [Duo testing](docs/qa/duo-laptop-mode.md) and [Contributing](CONTRIBUTING.md).
+The `aPlusTerminal` beta scheme includes meshyy and PlusARD, an optional Screen Sharing client for Macs. `aPlusTerminalAppStore` excludes both. PlusRFB, the VNC client behind every monitor, is in both. Agent notifications have a separate build setting. Real fold detection requires iOS 27.1 or later, a matching or newer SDK and `DUO_SDK_CONDITION=DUO_SDK` on the Xcode build. See [Duo testing](docs/qa/duo-laptop-mode.md) and [Contributing](CONTRIBUTING.md).
 
 The Monitor's own clients come from [a-plus-vnc](https://github.com/AaronCx/a-plus-vnc), a separate package pinned to an exact version. Its tests run in that repository.
 
