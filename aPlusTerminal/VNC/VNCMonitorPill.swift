@@ -237,8 +237,14 @@ struct VNCPillMenu: Equatable {
 extension VNCPillMenu {
     /// Quality with the mode the backend reported: its name, encrypted or
     /// not, and the notice of what was given up under it.
+    ///
+    /// Plain VNC that gave nothing up reads as it does with no report at all:
+    /// "VNC". Our VNC client names its session only after it had to try a
+    /// host again, and that session is no other than the one before.
     static func quality(current: VNCQuality, framebufferSize size: CGSize, mode: RemoteSessionMode?) -> VNCPillMenu {
-        guard let mode else { return quality(current: current, framebufferSize: size) }
+        guard let mode, mode.isEncrypted || mode.notice != nil else {
+            return quality(current: current, framebufferSize: size, session: mode?.name ?? "VNC")
+        }
         var menu = quality(current: current, framebufferSize: size,
                            session: "\(mode.name), \(mode.isEncrypted ? "encrypted" : "not encrypted")")
         if let notice = mode.notice {
