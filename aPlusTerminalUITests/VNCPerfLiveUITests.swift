@@ -33,6 +33,7 @@ import XCTest
 /// Live QA only: skipped unless `APLUSTERMINAL_LIVE_QA=1` and a server seed are
 /// passed, so CI never runs it.
 ///   xcodebuild test -project aPlusTerminal.xcodeproj -scheme aPlusTerminal \
+///     -skipPackagePluginValidation \
 ///     -only-testing:aPlusTerminalUITests/VNCPerfLiveUITests \
 ///     -destination 'platform=iOS Simulator,id=<udid>' \
 ///     APLUSTERMINAL_LIVE_QA=1 APLUSTERMINAL_VNC_PERF_SECONDS=24 \

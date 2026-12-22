@@ -218,11 +218,11 @@ final class DuoLayoutUITests: XCTestCase {
     }
 
     /// One terminal cell's width, as SwiftTerm computes it: the advance of
-    /// "W" in the system monospaced font, rounded up to whole pixels.
+    /// "W" in the system monospaced font, rounded to whole pixels.
     private func cellWidth(fontSize: Double) -> CGFloat {
         let font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         let width = ("W" as NSString).size(withAttributes: [.font: font]).width
-        return ceil(width * displayScale) / displayScale
+        return (width * displayScale).rounded() / displayScale
     }
 
     private struct Grid: Equatable, CustomStringConvertible {

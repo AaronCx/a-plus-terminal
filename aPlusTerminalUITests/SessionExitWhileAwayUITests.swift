@@ -49,16 +49,9 @@ final class SessionExitWhileAwayUITests: XCTestCase {
         return "LiveQA"
     }
 
-    /// Same pasteboard route the other live suites use — XCUITest's focus
-    /// detection is unreliable against a custom `UIKeyInput` view.
+    /// Same pasteboard route the other live suites use.
     private func type(_ text: String, settle: UInt32 = 2) {
-        UIPasteboard.general.string = text
-        app.buttons["Paste"].tap()
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let allow = springboard.alerts.buttons["Allow Paste"]
-        if allow.waitForExistence(timeout: 3) {
-            allow.tap()
-        }
+        app.pasteIntoTerminal(text)
         sleep(settle)
     }
 

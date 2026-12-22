@@ -12,6 +12,7 @@ import XCTest
 ///
 /// Run on a 6.7"/6.9"-class simulator:
 ///   xcodebuild test -project aPlusTerminal.xcodeproj -scheme aPlusTerminal \
+///     -skipPackagePluginValidation \
 ///     -only-testing:aPlusTerminalUITests/VNCScreenshotUITests \
 ///     -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' \
 ///     APLUSTERMINAL_LIVE_QA=1 APLUSTERMINAL_SCREENSHOTS=1 \

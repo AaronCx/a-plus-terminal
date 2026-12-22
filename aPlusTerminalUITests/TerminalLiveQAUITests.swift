@@ -7,6 +7,7 @@ import XCTest
 ///
 /// Run:
 ///   xcodebuild test -project aPlusTerminal.xcodeproj -scheme aPlusTerminal \
+///     -skipPackagePluginValidation \
 ///     -only-testing:aPlusTerminalUITests \
 ///     -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
 ///     TEST_RUNNER_APLUSTERMINAL_LIVE_QA=1 \
@@ -43,15 +44,17 @@ final class TerminalLiveQAUITests: XCTestCase {
         return "LiveQA"
     }
 
-    /// The server row's subtitle ("username@host"), derived from the seed so the
-    /// test carries no hardcoded personal username.
+    /// The server row's subtitle ("username@host", with the port when it is not
+    /// 22), derived from the seed so the test carries no hardcoded personal
+    /// username.
     private var seededServerSubtitle: String {
         let env = ProcessInfo.processInfo.environment["APLUSTERMINAL_TEST_SERVER"] ?? ""
         if let data = env.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let user = obj["username"] as? String,
            let host = obj["host"] as? String {
-            return "\(user)@\(host)"
+            let port = obj["port"] as? Int ?? 22
+            return "\(user)@\(host)" + (port == 22 ? "" : ":\(port)")
         }
         return "user@127.0.0.1"
     }
@@ -71,20 +74,11 @@ final class TerminalLiveQAUITests: XCTestCase {
         shot("01-connected")
     }
 
-    /// Injects input via the sim-shared pasteboard and the accessory bar's
-    /// Paste button. XCUITest's keyboard-focus detection is unreliable for
-    /// custom UIKeyInput views (the keyboard is visibly up while the AX
-    /// snapshot claims nothing has focus), and this path exercises the same
-    /// bridge → outbox → SSH → render pipeline as typed bytes.
+    /// Injects input via the accessory bar's Paste button
+    /// (`pasteIntoTerminal`), which exercises the same bridge → outbox → SSH →
+    /// render pipeline as typed bytes.
     private func type(_ text: String, settle: UInt32 = 2) {
-        UIPasteboard.general.string = text
-        app.buttons["Paste"].tap()
-        // First paste per install triggers the system "Allow Paste" alert.
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let allow = springboard.alerts.buttons["Allow Paste"]
-        if allow.waitForExistence(timeout: 3) {
-            allow.tap()
-        }
+        app.pasteIntoTerminal(text)
         sleep(settle)
     }
 
@@ -197,7 +191,7 @@ final class TerminalLiveQAUITests: XCTestCase {
         type("echo FOCUS-TWO-FIRSTCHAR\n", settle: 2)
         app.buttons["Toggle Keyboard"].tap()
         sleep(2)
-        app.scrollViews.firstMatch.tap()
+        app.descendants(matching: .any)["terminalView"].firstMatch.tap()
         sleep(3)
         type("echo FOCUS-THREE-FIRSTCHAR\n", settle: 2)
         shot("12-refocus-typing")
@@ -301,9 +295,13 @@ final class TerminalLiveQAUITests: XCTestCase {
         shot("07-tmux-echo")
 
         // C-b prefix key: one tap + "c" must open a second tmux window.
-        app.buttons["tmux prefix Control-B"].tap()
+        // Paste, further along the key bar, may have scrolled it out of sight.
+        let prefix = app.buttons["tmux prefix Control-B"]
+        for _ in 0..<3 where prefix.frame.minX < 0 { app.buttons["Paste"].swipeRight() }
+        prefix.tap()
         sleep(1)
-        type("c", settle: 3)
+        app.typeKey("c", modifierFlags: [])  // pasted, tmux would not take it as a command
+        sleep(3)
         shot("07b-tmux-new-window")
 
         // Keyboard dismiss/show cycle — the resize path that broke rendering.

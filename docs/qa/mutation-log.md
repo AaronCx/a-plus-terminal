@@ -141,3 +141,19 @@ In short:
 This app suite cannot observe that mutant as wired. The app links meshyy by
 version, so seeing it from here would need a local-path package, a second
 mutant daemon and a socket seam. See `harness-design.md` §6.1.
+
+---
+
+## 2026-12-21 — modeEscapes 1006 ordering again: no defect any more with SwiftTerm 1.21.0
+
+A correction to what the entry of 2026-10-12 lets one expect today. It holds
+for SwiftTerm 1.13.0, where `?1006l` turned the mouse off. 1.21.0 resets only
+the encoding: fed `?1000h` and then `?1006l`, the app's own terminal view
+stays in mode `vt200` (run as a Mac Catalyst process, no simulator). So the
+mutant that puts the `?1006` escape last leaves the mouse armed, and no test
+can go red on it, neither the unit test nor the X10 step of the oracle.
+
+`ModeSynthesisTests` feeds the escapes to the real emulator since this change,
+in place of a model of 1.13.0. It would catch a SwiftTerm that goes back to the
+old reading together with a wrong order. The order in `modeEscapes` stays: it is
+right for both versions. The oracle was not run for this entry.

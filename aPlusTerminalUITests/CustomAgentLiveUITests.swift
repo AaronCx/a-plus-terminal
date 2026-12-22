@@ -97,15 +97,6 @@ final class CustomAgentLiveUITests: XCTestCase {
         return obj?["name"] as? String ?? "LiveQA"
     }
 
-    /// Same input path as TerminalLiveQAUITests: the shared pasteboard and
-    /// the accessory bar's Paste button.
-    private func paste(_ text: String) {
-        UIPasteboard.general.string = text
-        app.buttons["Paste"].tap()
-        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow Paste"]
-        if allow.waitForExistence(timeout: 3) { allow.tap() }
-    }
-
     func testCustomAgentIconOnSessionRowAndLiveActivity() throws {
         let row = app.staticTexts[seededServerName]
         XCTAssertTrue(row.waitForExistence(timeout: 10), "seeded server row \(seededServerName)")
@@ -117,7 +108,7 @@ final class CustomAgentLiveUITests: XCTestCase {
 
         // The echo reads "printf 'Fake%sAgent v1 ready…" — no marker. Only
         // the command's OUTPUT says "FakeAgent v1 ready".
-        paste("printf 'Fake%sAgent v1 ready\\n' '' ; sleep 600\n")
+        app.pasteIntoTerminal("printf 'Fake%sAgent v1 ready\\n' '' ; sleep 600\n")
         sleep(3)
         shot("01-marker-printed")
 
