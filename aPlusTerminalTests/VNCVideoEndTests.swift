@@ -171,8 +171,10 @@ final class VNCVideoEndTests: XCTestCase {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene, "the test host's scene")
         let window = UIWindow(windowScene: scene)
         window.isHidden = false
-        window.addSubview(canvas)
         try await playPictures(6)
+        // In the window only while this test does not wait: there the canvas's
+        // own link ticks, by the real clock, and takes pictures and drawables.
+        window.addSubview(canvas)
         weak let layer: CAMetalLayer? = canvas.videoView.metalLayer
         canvas.removeFromSuperview()
         XCTAssertNil(canvas.videoShownAt)
