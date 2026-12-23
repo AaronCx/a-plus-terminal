@@ -17,8 +17,10 @@ In the first build after 81, App Store and TestFlight alike:
   a Mac for what Apple calls High Performance: the ordinary picture comes
   first, and a moment later the encrypted video takes over. Where it cannot,
   over a tunnel or with a Mac that does not offer it, the ordinary picture
-  stays. Quality "Fast" shows no video. The request says nothing about your
-  phone: no model, no iOS version, no name. Sound is not played yet.
+  stays. After a short gap in the network, or when the Mac's display slept, the
+  video goes on by itself. Quality "Fast" shows no video. The request says
+  nothing about your phone: no model, no iOS version, no name. Sound is not
+  played yet.
 - **Monitor: stronger colours from a Mac** (TestFlight builds, with "Encrypted
   (new)"). A Mac sends its colours for a wide-colour screen; the app now shows
   them that way instead of a little dull.
