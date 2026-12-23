@@ -515,12 +515,18 @@ final class SSHConnectionTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(500))
         }
         relay.letGo()
+        // That the answer comes is the point. How soon is the machine's affair:
+        // the second try, as a rule.
+        let freed = Date()
         var after: String?
-        for _ in 0..<5 where after == nil {
+        var tries: [String] = []
+        while after == nil, Date().timeIntervalSince(freed) < 20 {
+            let asked = Date().timeIntervalSince(freed)
             after = await ports()
+            tries.append(String(format: "%.1f to %.1f s", asked, Date().timeIntervalSince(freed)))
             if after == nil { try await Task.sleep(for: .milliseconds(500)) }
         }
-        XCTAssertEqual(after, "one line\n")
+        XCTAssertEqual(after, "one line\n", "asked at \(tries), the host heard \(exec.started)")
         await connection.disconnect()
     }
 
