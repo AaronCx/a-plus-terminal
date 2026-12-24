@@ -386,7 +386,8 @@ final class VNCFramebufferRenderer: RemoteFrameSink, @unchecked Sendable {
             } else {
                 // No refresh comes for the pictures that wait for one, up to
                 // 100 MB of them, and with a pop-out more keep coming.
-                telemetry?.recordVideo(VNCFrameTelemetry.VideoCounts(dropped: video.screenWentAway()))
+                let dropped = video.screenWentAway()
+                telemetry?.recordVideo(VNCFrameTelemetry.VideoCounts(dropped: dropped))
             }
             #endif
         }
