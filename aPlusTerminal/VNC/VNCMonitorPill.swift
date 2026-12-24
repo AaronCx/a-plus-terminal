@@ -56,6 +56,8 @@ enum VNCPillItem: String, CaseIterable, Sendable {
     /// The host's displays, one or all: with a backend that can choose
     /// (PlusARD, beta builds) and a host with two or more.
     case displays
+    /// The host's sound, on or off: with a backend that can bring it.
+    case sound
     #endif
     case popOut
 }
@@ -65,9 +67,11 @@ enum VNCPillItems {
     /// is not shown. Close always is: with no navigation bar, the pill is
     /// the only way out of the Monitor. No keyboard item in the laptop pose:
     /// the system keyboard never comes up there. `displayChoice` is the
-    /// session's `canChooseDisplay`, which only a beta build has.
+    /// session's `canChooseDisplay` and `sound` its `hasSound`, which only a
+    /// beta build has.
     static func visible(state: VNCMonitorSessionState, controlEnabled: Bool, pipAvailable: Bool,
-                        laptopPose: Bool = false, displayChoice: Bool = false) -> [VNCPillItem] {
+                        laptopPose: Bool = false, displayChoice: Bool = false,
+                        sound: Bool = false) -> [VNCPillItem] {
         let connected = state == .connected
         var items: [VNCPillItem] = [.close]
         if controlEnabled, !laptopPose, connected || state == .reconnecting {
@@ -80,12 +84,43 @@ enum VNCPillItems {
             if displayChoice {
                 items.append(.displays)
             }
+            if sound {
+                items.append(.sound)
+            }
             #endif
             if pipAvailable {
                 items.append(.popOut)
             }
         }
         return items
+    }
+}
+
+/// How wide the pill's items are: 44 points, as wide as they are high, and
+/// less only where that many do not fit. With every item the pill takes 355
+/// points. That fits the 366 and more that an iPhone 390 points wide or
+/// wider leaves between the margins. It is 4 too many for one of 375 points
+/// (iPhone SE), and 59 for one of 320 (Display Zoom): there the pill would
+/// lie over the edge, and what it lost would be the grip and Close.
+enum VNCPillWidth {
+    static let widestItem: CGFloat = 44
+    /// Narrower than this the symbols would touch.
+    static let narrowestItem: CGFloat = 32
+    static let grip: CGFloat = 32
+    /// The divider after Close, with the room around it.
+    static let divider: CGFloat = 9
+    /// After the last item.
+    static let end: CGFloat = 6
+
+    /// The width of each of `count` items in an area `width` wide.
+    static func item(count: Int, in width: CGFloat) -> CGFloat {
+        let room = width - 2 * VNCPillCorner.margin - pill(count: count, item: 0)
+        return min(widestItem, max(narrowestItem, (room / CGFloat(count)).rounded(.down)))
+    }
+
+    /// The whole pill.
+    static func pill(count: Int, item: CGFloat) -> CGFloat {
+        grip + CGFloat(count) * item + (count > 1 ? divider : 0) + end
     }
 }
 
@@ -271,7 +306,8 @@ extension VNCPillMenu {
 #endif
 
 /// The Monitor's floating toolbar: the way out, the keyboard, the Control
-/// switch, Quality and the pop-out, in a capsule that rests after three
+/// switch, Quality and the pop-out (in beta builds also the displays and the
+/// sound of a Mac that has them), in a capsule that rests after three
 /// seconds and can be dragged to any corner.
 struct VNCMonitorPill: View {
     let session: VNCMonitorSession
@@ -315,8 +351,6 @@ struct VNCMonitorPill: View {
     @State private var openMenus: Set<VNCPillItem> = []
 
     static let height: CGFloat = 44
-    static let gripWidth: CGFloat = 32
-    private static let itemSide: CGFloat = 44
 
     /// What wakes the pill when it changes.
     private struct Wake: Equatable {
@@ -329,7 +363,8 @@ struct VNCMonitorPill: View {
     var body: some View {
         let items = VNCPillItems.visible(state: session.state, controlEnabled: session.controlEnabled,
                                          pipAvailable: pip.isAvailable, laptopPose: laptopPose,
-                                         displayChoice: displayChoice)
+                                         displayChoice: displayChoice, sound: hasSound)
+        let itemWidth = VNCPillWidth.item(count: items.count, in: area.width)
         let rest = VNCPillRest(connected: session.state == .connected,
                                assistiveTechnology: voiceOver || switchControl,
                                // Of an item that is still there.
@@ -347,19 +382,19 @@ struct VNCMonitorPill: View {
                 .gesture(drag(from: home))
             ForEach(items, id: \.self) { item in
                 itemView(item, home: home)
+                    .frame(width: itemWidth, height: Self.height)
                 if item == .close, items.count > 1 {
                     // Keeps the way out apart from the rest.
                     Color(.separator).opacity(look.symbols)
                         .frame(width: 1, height: 20)
-                        .padding(.horizontal, 4)
-                        .frame(height: Self.height)
+                        .frame(width: VNCPillWidth.divider, height: Self.height)
                         .contentShape(Rectangle())
                         .gesture(drag(from: home))
                         .accessibilityHidden(true)
                 }
             }
         }
-        .padding(.trailing, 6)
+        .padding(.trailing, VNCPillWidth.end)
         .frame(height: Self.height)
         .foregroundStyle(.primary.opacity(look.symbols))
         .background(.regularMaterial.opacity(look.material), in: Capsule())
@@ -418,7 +453,7 @@ struct VNCMonitorPill: View {
         Capsule()
             .fill(.foreground)
             .frame(width: 4, height: 18)
-            .frame(width: Self.gripWidth, height: Self.height)
+            .frame(width: VNCPillWidth.grip, height: Self.height)
             .contentShape(Rectangle())
             .accessibilityHidden(true)
     }
@@ -464,6 +499,14 @@ struct VNCMonitorPill: View {
     private var displayChoice: Bool {
         #if MESHYY
         session.canChooseDisplay
+        #else
+        false
+        #endif
+    }
+
+    private var hasSound: Bool {
+        #if MESHYY
+        session.hasSound
         #else
         false
         #endif
@@ -523,6 +566,13 @@ struct VNCMonitorPill: View {
             menuItem(.displays, menu: .displays(session.displays, current: session.currentDisplay),
                      symbol: "display.2", label: "Displays",
                      value: session.currentDisplay == nil ? "All Displays" : "One Display")
+        case .sound:
+            buttonItem(.sound, symbol: session.soundOn ? "speaker.wave.2" : "speaker.slash",
+                       label: "Sound from the Mac") {
+                session.setSoundOn(!session.soundOn)
+            }
+            .accessibilityValue(session.soundOn ? "On" : "Off")
+            .highPriorityGesture(drag(from: home))
         #endif
         case .popOut:
             buttonItem(.popOut, symbol: "pip.enter", label: "Pop Out Monitor") {
@@ -532,10 +582,11 @@ struct VNCMonitorPill: View {
         }
     }
 
+    /// Fills its item, so that all of it takes the tap.
     private func symbol(_ name: String) -> some View {
         Image(systemName: name)
             .font(.system(size: 17, weight: .medium))
-            .frame(width: Self.itemSide, height: Self.itemSide)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
     }
 
@@ -567,7 +618,6 @@ struct VNCMonitorPill: View {
                               }
                               onMenu(open)
                           })
-            .frame(width: Self.itemSide, height: Self.itemSide)
             .overlay {
                 symbol(name)
                     .allowsHitTesting(false)

@@ -6,9 +6,10 @@ import UIKit.UIGestureRecognizerSubclass
 
 /// Full-screen monitor of a remote screen: a pinch-zoom/pan canvas that runs
 /// edge to edge, state overlays and a floating pill (the way out, the
-/// keyboard, the Control switch with the pointer mode, Quality, the pop-out)
-/// — plus opt-in Control mode with a client-rendered cursor: a live keyboard
-/// with a key bar, and the canvas as a trackpad (Trackpad mode: the pointer
+/// keyboard, the Control switch with the pointer mode, Quality, the pop-out,
+/// and with a Mac in beta builds its displays and its sound) — plus opt-in
+/// Control mode with a client-rendered cursor: a live keyboard with a key
+/// bar, and the canvas as a trackpad (Trackpad mode: the pointer
 /// moves relatively, a tap clicks where it is) or as the remote screen itself
 /// (Touch mode: tap = click, drag = drag, long-press = right-click), with a
 /// two-finger tap to right-click and two fingers to scroll in both.

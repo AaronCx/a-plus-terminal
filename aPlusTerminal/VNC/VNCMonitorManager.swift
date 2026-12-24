@@ -35,6 +35,12 @@ final class VNCMonitorManager {
     /// Mirrors `SessionManager.pipKeepsProcessAlive` — wired at app init.
     @ObservationIgnored var pipKeepsProcessAlive: () -> Bool = { false }
 
+    #if MESHYY
+    /// Plays the sound of one of the sessions, the one whose switch is on.
+    /// Replaced by tests, before the first session.
+    @ObservationIgnored var soundPlayer = VNCSoundPlayer()
+    #endif
+
     init(
         passwords: PasswordStore,
         keyStore: KeyStore? = nil,
@@ -109,6 +115,9 @@ final class VNCMonitorManager {
             inputClock: inputClock
         )
         session.onHostRecordLearnt = saveHostRecord
+        #if MESHYY
+        session.soundPlayer = soundPlayer
+        #endif
         // Cursor bridge: an explicitly linked OR host-matched saved SSH
         // server streams the real pointer position (macOS reports none). The
         // session starts/stops it with its state.
@@ -262,6 +271,11 @@ final class VNCMonitorManager {
         // up for the grace window, or for as long as the pop-out lives, so
         // the releases have time to leave.
         appWillResignActive()
+        #if MESHYY
+        // Before them too: without a pop-out the sound ends now, and not
+        // with the grace window.
+        soundPlayer.appDidEnterBackground()
+        #endif
         guard sessions.contains(where: { $0.state.isActiveConnection }) else { return }
         guard !pipKeepsProcessAlive() else { return }
         // A grace cycle is already in flight (re-entry via the PiP-stopped
@@ -289,6 +303,9 @@ final class VNCMonitorManager {
         graceTask?.cancel()
         graceTask = nil
         endBackgroundTask()
+        #if MESHYY
+        soundPlayer.appWillEnterForeground()
+        #endif
         // Deliberately no auto-reconnect (same contract as SSH sessions).
     }
 

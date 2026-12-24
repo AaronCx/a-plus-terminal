@@ -1,11 +1,13 @@
 import CoreGraphics
 import RemoteCore
+import SwiftUI
 import UIKit
 import XCTest
 @testable import aPlusTerminal
 
 /// The Monitor's floating pill as values: where it is parked, which items it
-/// shows, and when it rests. The view itself is driven by the UI tests.
+/// shows and how wide, and when it rests. The view itself is driven by the UI
+/// tests; `VNCMonitorPillLayoutTests` lays it out.
 final class VNCMonitorPillTests: XCTestCase {
     private let pill = CGSize(width: 167, height: 44)
     /// An iPhone's safe area in portrait: below the Dynamic Island, above the
@@ -126,8 +128,45 @@ final class VNCMonitorPillTests: XCTestCase {
         XCTAssertEqual(VNCPillItems.visible(state: .connected, controlEnabled: true, pipAvailable: true),
                        [.close, .keyboard, .pointer, .quality, .popOut])
         XCTAssertEqual(VNCPillItems.visible(state: .connected, controlEnabled: true, pipAvailable: true,
-                                            displayChoice: true),
+                                            displayChoice: true, sound: true),
                        VNCPillItem.allCases, "every item, in the order the pill lays them out")
+    }
+
+    func testTheSpeakerIsBetweenTheDisplaysAndThePopOutAndNeedsAConnection() {
+        XCTAssertEqual(VNCPillItems.visible(state: .connected, controlEnabled: false, pipAvailable: true, sound: true),
+                       [.close, .pointer, .quality, .sound, .popOut])
+        XCTAssertEqual(VNCPillItems.visible(state: .connected, controlEnabled: false, pipAvailable: true,
+                                            displayChoice: true, sound: true),
+                       [.close, .pointer, .quality, .displays, .sound, .popOut])
+        for state in [VNCMonitorSessionState.connecting, .reconnecting, .suspended, .closed] {
+            XCTAssertEqual(VNCPillItems.visible(state: state, controlEnabled: false, pipAvailable: true, sound: true),
+                           [.close], "\(state)")
+        }
+    }
+
+    // MARK: - Width
+
+    /// The widths iPhones have, upright, with Display Zoom (320) and without.
+    func testEveryItemFitsBetweenTheMarginsOfEveryIPhone() {
+        let all = VNCPillItem.allCases.count
+        XCTAssertEqual(VNCPillWidth.pill(count: all, item: VNCPillWidth.widestItem), 355)
+        for width: CGFloat in [320, 375, 390, 393, 402, 420, 430, 440] {
+            for count in 1...all {
+                let item = VNCPillWidth.item(count: count, in: width)
+                XCTAssertLessThanOrEqual(VNCPillWidth.pill(count: count, item: item),
+                                         width - 2 * VNCPillCorner.margin, "\(count) items in \(width)")
+                XCTAssertGreaterThanOrEqual(item, 35, "\(count) items in \(width)")
+            }
+        }
+        // Narrower only where they do not fit: every item from 390 on, and
+        // as many as a pill had before the speaker everywhere but at 320.
+        XCTAssertEqual(VNCPillWidth.item(count: all, in: 390), 44)
+        XCTAssertEqual(VNCPillWidth.item(count: all, in: 375), 43)
+        XCTAssertEqual(VNCPillWidth.item(count: all - 1, in: 375), 44)
+        XCTAssertEqual(VNCPillWidth.item(count: all, in: 320), 35)
+        XCTAssertEqual(VNCPillWidth.item(count: 5, in: 320), 44)
+        // Before the first layout there is no area.
+        XCTAssertEqual(VNCPillWidth.item(count: all, in: 0), 32)
     }
 
     func testReconnectingKeepsTheKeyboardAndDropsWhatNeedsAConnection() {
@@ -462,5 +501,85 @@ final class DebugRecordingBackendTests: XCTestCase {
         session.sendTap(at: CGPoint(x: 640, y: 400))
         XCTAssertEqual(log.words, ["P640,400,0", "P640,400,1", "P640,400,0"])
         session.close()
+    }
+}
+
+@MainActor
+final class VNCMonitorPillLayoutTests: XCTestCase {
+    /// The pill itself, laid out: where the buttons behind its menus really
+    /// are says where the grip begins and the last item ends.
+    func testTheLaidOutPillLiesBetweenTheMargins() async throws {
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: "VNCMonitorPillTests.layout")))
+        let pip = PiPCoordinator(settings: settings)
+        let passwords = PasswordStore(secrets: InMemorySecretStore())
+        let backend = EverythingBackend()
+        let manager = VNCMonitorManager(passwords: passwords, makeConnection: { _ in backend })
+        let session = manager.open(server: Server(name: "mini", host: "mini.local", port: 5900, username: "me",
+                                                  kind: .vncMonitor, vncAuthMethod: .ard))
+        backend.comeUp()
+        session.setControlEnabled(true)
+        let items = VNCPillItems.visible(state: session.state, controlEnabled: true, pipAvailable: pip.isAvailable,
+                                         displayChoice: session.canChooseDisplay, sound: session.hasSound)
+        XCTAssertEqual(items, VNCPillItem.allCases.filter { $0 != .popOut || pip.isAvailable })
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for width: CGFloat in [320, 375, 402] {
+            let area = CGRect(x: 0, y: 0, width: width, height: 600)
+            let host = UIHostingController(rootView: VNCMonitorPill(
+                session: session, area: area, keyboardUp: false, resting: .constant(false),
+                onKeyboard: {}, onLeave: {})
+                .frame(width: width, height: area.height)
+                .environment(manager)
+                .environment(ServerStore(fileURL: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)))
+                .environment(pip)
+                .environment(settings))
+            host.safeAreaRegions = []
+            let window = UIWindow(windowScene: scene)
+            window.frame = area
+            window.rootViewController = host
+            window.isHidden = false
+            defer { window.isHidden = true }
+            host.view.frame = area
+            func frame(of item: VNCPillItem) -> CGRect? {
+                host.view.layoutIfNeeded()
+                return Self.button("monitor.pill.\(item.rawValue)", in: host.view).map { $0.convert($0.bounds, to: host.view) }
+            }
+            let side = VNCPillWidth.item(count: items.count, in: width)
+            // The pill measures itself first and then goes to its corner.
+            await settle { (frame(of: .close)?.minX ?? 0) >= VNCPillCorner.margin + VNCPillWidth.grip }
+            let close = try XCTUnwrap(frame(of: .close), "\(width)")
+            let displays = try XCTUnwrap(frame(of: .displays), "\(width)")
+            XCTAssertEqual(close.size, CGSize(width: side, height: VNCMonitorPill.height), "\(width)")
+            XCTAssertEqual(displays.size, close.size, "\(width)")
+            XCTAssertGreaterThanOrEqual(close.minX - VNCPillWidth.grip, VNCPillCorner.margin - 0.5, "the grip, \(width)")
+            let after = CGFloat(items.count - 1 - (try XCTUnwrap(items.firstIndex(of: .displays))))
+            XCTAssertEqual(displays.maxX + after * side + VNCPillWidth.end, width - VNCPillCorner.margin,
+                           accuracy: 0.5, "the last item, \(width)")
+        }
+    }
+
+    private static func button(_ identifier: String, in view: UIView) -> UIView? {
+        if view.accessibilityIdentifier == identifier { return view }
+        return view.subviews.lazy.compactMap { button(identifier, in: $0) }.first
+    }
+
+    /// A Mac with two displays and sound.
+    private final class EverythingBackend: RemoteDesktopBackend {
+        weak var delegate: (any RemoteDesktopBackendDelegate)?
+        let capabilities: RemoteBackendCapabilities = [.displayChoice, .sound]
+        var frameSink: (any RemoteFrameSink)?
+        var statsSink: (any RemoteStatsSink)?
+        func connect() {}
+        func disconnect() {}
+        func key(_ keysym: RemoteKeysym, down: Bool) {}
+        func pointer(x: Int, y: Int, buttons: RemotePointerButtons) {}
+        func scroll(x: Int, y: Int, dx: Int, dy: Int) {}
+
+        func comeUp() {
+            delegate?.backend(self, didUpdateDisplays: [1, 2].map { id in
+                RemoteDisplay(id: id, isMain: id == 1, pixelSize: RemotePixelSize(width: 1920, height: 1080))
+            }, current: nil)
+            delegate?.backend(self, didChangeState: .connected)
+        }
     }
 }

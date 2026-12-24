@@ -265,6 +265,19 @@ final class VNCMonitorSession: Identifiable, Hashable {
     /// that is not encrypted (`RemoteBackendError.offersUnencryptedRetry`):
     /// the card then offers it, for one connection.
     private(set) var failureOffersUnencryptedRetry = false
+    /// The host's sound arrives, or would with the switch on: the backend
+    /// can bring it in the kind of session it runs now. The pill then offers
+    /// the switch.
+    private(set) var hasSound = false
+    /// The switch: the person wants to hear this host. Off at first and
+    /// never saved. It stays on over a new connection and over a kind of
+    /// session without sound, so that the sound is back when it can be, and
+    /// ends with the monitor.
+    private(set) var soundOn = false
+    /// Plays one monitor at a time, so all of them share it (the manager's).
+    @ObservationIgnored var soundPlayer: VNCSoundPlayer?
+    /// What the backend writes and the player reads, while the switch is on.
+    @ObservationIgnored private var soundBuffer: RemoteSoundBuffer?
     #endif
 
     /// Remote cursor shape from the server (nil until one arrives).
@@ -843,6 +856,9 @@ final class VNCMonitorSession: Identifiable, Hashable {
     func close() {
         // Best effort, as in `reconnect(applying:)`.
         releaseAllInput()
+        #if MESHYY
+        setSoundOn(false)
+        #endif
         state = .closed
         cursorBridge?.stop()
         cursorBridge = nil
@@ -882,6 +898,36 @@ final class VNCMonitorSession: Identifiable, Hashable {
         guard state == .connected, canChooseDisplay else { return }
         _ = connection?.chooseDisplay(id)
     }
+
+    /// The pill's speaker. Nothing is sent to the host: its sound arrives
+    /// either way, and with the switch off the backend does not decode it.
+    func setSoundOn(_ on: Bool) {
+        guard on != soundOn, hasSound || !on else { return }
+        soundOn = on
+        // A new one each time: the old one still holds the end of what was
+        // heard before.
+        soundBuffer = on ? RemoteSoundBuffer() : nil
+        connection?.sound = soundBuffer
+        // Last: a player that cannot play turns the switch off again.
+        if let soundBuffer {
+            soundPlayer?.turnOn(self, buffer: soundBuffer)
+        } else {
+            soundPlayer?.turnOff(self)
+        }
+    }
+
+    /// Whether the host's sound arrives, from the backend's capabilities
+    /// now: they change with the kind of session, so this is read again with
+    /// every report of it and at `.connected`.
+    private func updateSound() {
+        hasSound = connection?.capabilities.contains(.sound) == true
+        soundPlayer?.setArrives(hasSound, for: self)
+    }
+
+    private func forgetSound() {
+        hasSound = false
+        soundPlayer?.setArrives(false, for: self)
+    }
     #endif
 
     private var isFailed: Bool {
@@ -897,6 +943,11 @@ final class VNCMonitorSession: Identifiable, Hashable {
         let retired = connection
         connection = nil
         retired?.delegate = nil
+        #if MESHYY
+        // A buffer has one writer, and the next connection may get this one.
+        retired?.sound = nil
+        forgetSound()
+        #endif
         retired?.disconnect()
         forgetInput()
     }
@@ -928,6 +979,10 @@ final class VNCMonitorSession: Identifiable, Hashable {
         VNCMacBackendChoice.observeHostRecord(of: fresh) { [weak self] record in
             self?.hostRecordLearnt(record, builtFor: builtFor)
         }
+        // The switch is still on: the same buffer, without what the last
+        // connection left in it.
+        soundBuffer?.clear()
+        fresh.sound = soundBuffer
         #endif
         connection = fresh
         // A new connection starts with nothing down on the host (the old
@@ -1002,6 +1057,7 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
                 bridgeIsPointerSource = false
                 #if MESHYY
                 forgetDisplays()
+                forgetSound()
                 #endif
             }
             if state != .authenticating && state != .reconnecting {
@@ -1012,6 +1068,7 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
             state = .connected
             #if MESHYY
             updateDisplayChoice()
+            updateSound()
             #endif
         case .disconnecting:
             break
@@ -1067,6 +1124,7 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
         #if MESHYY
         self.mode = mode
         frameTelemetry.recordMode(mode.name + (mode.isEncrypted ? ", encrypted" : ", not encrypted"))
+        updateSound()
         #endif
     }
 
@@ -1082,6 +1140,9 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
     private func handleDisconnect(_ error: RemoteBackendError?) {
         // The connection is gone: there is nobody to send a release to.
         forgetInput()
+        #if MESHYY
+        forgetSound()
+        #endif
         if state == .closed { return }
         #if MESHYY
         // Before the state moves: the card reads both at once. Never for an
@@ -1117,3 +1178,11 @@ extension VNCMonitorSession: RemoteDesktopBackendDelegate {
         return true
     }
 }
+
+#if MESHYY
+extension VNCMonitorSession: VNCSoundSource {
+    func playerLetGoOfSound() {
+        setSoundOn(false)
+    }
+}
+#endif
