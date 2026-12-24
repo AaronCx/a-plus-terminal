@@ -11,7 +11,8 @@ struct VNCVideoPace: Equatable {
     /// How late they come, but for what counts as chance. The delay is to cover
     /// this, and where its bound does not let it, pictures are lost.
     var lateness = 0.0
-    /// How late the latest of the last five seconds came.
+    /// How late the latest of the last five seconds came, or of up to ten where
+    /// little moves.
     var latest = 0.0
 }
 
@@ -25,7 +26,8 @@ struct VNCVideoPace: Equatable {
 /// glass are the host's, however the pictures came. When it may move:
 ///
 /// 1. Lateness is arrival minus host time. For each quarter of a second of the
-///    last five, the least and the greatest are kept.
+///    last five, the least and the greatest are kept. Where little moves these
+///    slices are longer, a second at most, and none counts after ten seconds.
 /// 2. The offset is to cover the third greatest: two bad moments in five
 ///    seconds are chance, three are the way. In the first second one is
 ///    enough, in the next two.
@@ -77,9 +79,12 @@ struct VNCVideoPacer<Picture> {
 
     // How late pictures come.
     private static var sliceLasts: TimeInterval { 0.25 }
-    /// So many pictures make a slice at least: a blinking caret must not push
-    /// out what is known of the network.
+    /// A slice with fewer pictures goes on: a few letters must not push out
+    /// what is known of the network.
     private static var sliceNeeds: Int { 4 }
+    /// But no longer than this. Pictures that come rarely would be one slice
+    /// for seconds, and the one that was late among them would not be chance.
+    private static var sliceLastsAtMost: TimeInterval { 1 }
     /// Pictures closer than this came at once, and stay in one slice, unless
     /// it is twice as long.
     private static var burst: TimeInterval { 0.008 }
@@ -87,14 +92,13 @@ struct VNCVideoPacer<Picture> {
     /// The slices the quickest way is taken from: how soon one that got longer
     /// for good is believed.
     private static var quickestCount: Int { 8 }
-    /// By then two clocks that are 200 millionths apart are off by 12 ms.
-    private static var longestMemory: TimeInterval { 60 }
+    /// How soon the delay is gone after the network got good and hardly
+    /// anything moves. With a minute it took up to 36 seconds. That saved one
+    /// picture in a hundred where work and stillness take turns on a bad one.
+    private static var longestMemory: TimeInterval { 10 }
     /// The first picture of a stream is large and late, and brings along what
     /// was behind it. Only what comes after that counts.
     private static var startLasts: TimeInterval { 0.05 }
-    /// Slices until the greatest may be chance, and twice as many until the
-    /// second may.
-    private static var slicesPerChance: Int { 4 }
     /// An arrival is no better than this as the time of a picture whose host
     /// tells none.
     private static var unsure: TimeInterval { 0.004 }
@@ -204,15 +208,16 @@ struct VNCVideoPacer<Picture> {
                 third = max(third, slice.greatest)
             }
         }
-        // So many of the greatest may be chance.
-        let chance = (slices.count - 1) / Self.slicesPerChance
+        // So many of the greatest may be chance: one more with each second, and
+        // never all there are.
+        let chance = min(slices.count - 1, Int(now - slices[0].begin))
         up = chance == 0 ? latest : chance == 1 ? second : third
         keep = chance == 0 ? latest : second
     }
 
     private func belongs(to slice: Slice, at now: TimeInterval) -> Bool {
         let age = now - slice.begin
-        if age < Self.sliceLasts || slice.count < Self.sliceNeeds { return true }
+        if age < Self.sliceLasts || slice.count < Self.sliceNeeds && age < Self.sliceLastsAtMost { return true }
         guard let newest else { return false }
         return age < 2 * Self.sliceLasts && now - newest.arrivedAt < Self.burst
     }

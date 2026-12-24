@@ -490,6 +490,74 @@ final class VNCVideoPacerTests: XCTestCase {
         }
     }
 
+    /// The network gets good after ten bad seconds, and from then on hardly
+    /// anything moves. The delay is gone within ten seconds all the same: what
+    /// is known of the network goes by the clock, and not by how many pictures
+    /// came since.
+    func testTheDelayGoesBackWhenLittleMoves() {
+        let little: [(name: String, moves: (_ refresh: Int) -> Bool)] = [
+            ("six letters a second", { $0 % 10 == 0 }),
+            ("four letters a second", { $0 % 15 == 0 }),
+            ("three letters a second, two pictures each", { [0, 2].contains($0 % 20) }),
+            ("a click a second, two pictures each", { [0, 2].contains($0 % 60) }),
+            ("a click every two seconds that opens a menu", { $0 % 120 < 5 }),
+            ("a drag of 0.3 s every two seconds", { $0 % 120 < 18 }),
+        ]
+        for (name, moves) in little {
+            for seed in 1...4 as ClosedRange<UInt64> {
+                var random = Random(state: seed)
+                let held = pauses(10, &random)
+                let work = scene(name, host(30).filter { $0 < 10 || moves(Int(($0 * 60).rounded())) }) {
+                    ($0 < 10 ? held($0) : 0) + jitter(0.003, &random)
+                }
+                let quickest = work.pictures.map { $0.at - $0.host }.min() ?? 0
+                let behind = play(work, phase: Double(seed) / 5).shown.map { ($0.host, $0.at - $0.host - quickest) }
+                // A single picture does not wait for all of it.
+                XCTAssertGreaterThan(behind.filter { 10..<12 ~= $0.0 }.map(\.1).max() ?? 0, 0.045, "\(name): it was there")
+                XCTAssertLessThan(behind.filter { $0.0 >= 20 }.map(\.1).max() ?? 1, 0.036, "\(name), seed \(seed)")
+            }
+        }
+    }
+
+    /// Connected, and at first only a caret blinks, or something else that
+    /// brings a picture now and then. After the first second a late one is
+    /// chance then too, though only a few came.
+    func testOneLatePictureOfACaretBuysNoDelay() {
+        for (every, bad, drag) in [(0.5, 1.5, 2.0), (0.5, 2.5, 3), (0.5, 4, 6), (2, 4, 4.5)] {
+            for late in [0.06, 0.1, 0.3] {
+                var random = Random(state: 19)
+                let start = scene("a caret, then a drag", host(12).filter {
+                    $0 >= drag || Int(($0 * 60).rounded()) % Int(every * 60) == 0
+                }) { ($0 == bad ? late : 0) + jitter(0.003, &random) }
+                let seen = play(start), label = "every \(every) s, \(late) s late at \(bad) s"
+                let behind = behind(seen, start)
+                XCTAssertLessThan(behind[Int(drag * 2)...].max() ?? 1, 0.036, "\(label): \(behind)")
+                XCTAssertLessThanOrEqual(seen.dropped, 1, label)
+            }
+        }
+    }
+
+    /// One picture, and the next one seconds later: the delay is a size from
+    /// the first on, though there are no three moments yet to choose from.
+    func testTheDelayIsASizeWhenHardlyAPictureCame() throws {
+        for gap in [0.3, 0.7, 1.1, 2.5, 9, 11, 70] {
+            for late in [0, 0.06, 0.25] {
+                var pacer = VNCVideoPacer<Int>()
+                for index in 0..<5 {
+                    let host = Double(index) * gap, at = 1 + host + 0.005 + (index == 0 ? late : 0)
+                    XCTAssertEqual(pacer.add(index, host: host, at: at), 0)
+                    // It is on its own, so 50 ms later it is out in any case.
+                    let shown = (1...5).compactMap { pacer.choose(at: at + Double($0) * Self.refresh).next?.picture }
+                    XCTAssertEqual(shown, [index], "gap \(gap), late \(late)")
+                    let pace = try XCTUnwrap(pacer.pace), label = "gap \(gap), late \(late), picture \(index): \(pace)"
+                    XCTAssertTrue(0...0.13 ~= pace.delay, label)
+                    XCTAssertTrue(0...pace.latest ~= pace.lateness, label)
+                    XCTAssertLessThan(pace.latest, 0.26, label)
+                }
+            }
+        }
+    }
+
     /// One pause in five seconds is chance. It is seen, and no delay is bought
     /// for it, though it was 300 ms long.
     func testARarePauseBuysNoDelay() {
@@ -594,9 +662,26 @@ final class VNCVideoPacerTests: XCTestCase {
                           "the delay is 90 ms and more")
     }
 
-    /// Between two pieces of work only a caret blinks, for 18 seconds. What
-    /// was known of the network then still holds: hardly a picture is lost when
-    /// the work goes on.
+    /// Between two pieces of work a few letters are typed, for seven seconds.
+    /// What was known of the network then still holds: hardly a picture is lost
+    /// when the work goes on.
+    func testLettersDoNotPushOutWhatIsKnown() {
+        var random = Random(state: 21)
+        let held = pauses(160, &random)
+        let work = scene("work and letters", host(160).filter {
+            $0.truncatingRemainder(dividingBy: 8) < 1 || Int(($0 * 60).rounded()) % 15 == 0
+        }) { held($0) + jitter(0.003, &random) }
+        let seen = play(work)
+        XCTAssertLessThan(seen.dropped, 12, "\(seen.share)")
+    }
+
+    /// Between two pieces of work only a caret blinks, for 18 seconds. It is the
+    /// time that pushes out what was known, and the delay has to be found again.
+    /// That costs two pictures of each piece or a few more: 19 of 1,560 here,
+    /// 19 to 52 with 40 other seeds. With a memory of a minute it was 1 here
+    /// and 9 at most. But then the delay stayed for up to 36 seconds after the
+    /// network got good (testTheDelayGoesBackWhenLittleMoves), and that is worse
+    /// for whoever controls a Mac than the last two hundredths of the pictures.
     func testABlinkingCaretDoesNotPushOutWhatIsKnown() {
         var random = Random(state: 18)
         let held = pauses(200, &random)
@@ -605,7 +690,7 @@ final class VNCVideoPacerTests: XCTestCase {
             return second < 2 || Int((second * 60).rounded()) % 30 == 0
         }) { held($0) + jitter(0.003, &random) }
         let seen = play(work)
-        XCTAssertLessThan(seen.dropped, 12, "\(seen.share)")
+        XCTAssertLessThan(seen.dropped, 25, "\(seen.share)")
     }
 
     /// The host's time jumps, and a new stream begins to count anywhere: no
