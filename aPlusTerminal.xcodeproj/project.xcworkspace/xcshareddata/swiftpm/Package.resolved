@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/AaronCx/a-plus-vnc.git",
       "state" : {
-        "revision" : "2001869c613f5a52f7e698eaf441046d3b4a7957",
-        "version" : "0.2.0"
+        "revision" : "cca59b5542c46dcac4919c43fd25659a0b52718e",
+        "version" : "0.3.0"
       }
     },
     {
