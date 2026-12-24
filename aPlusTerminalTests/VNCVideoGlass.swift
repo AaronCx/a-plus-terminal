@@ -151,10 +151,11 @@ final class TestDrawable: NSObject, CAMetalDrawable, @unchecked Sendable {
     func present(afterMinimumDuration duration: CFTimeInterval) { present(when: nil) }
 
     private func present(when: CFTimeInterval?) {
+        // First: `handedOver` looks at `asked`.
+        glass?.queue(number, at: when ?? 0)
         lock.lock()
         asked.append(when)
         lock.unlock()
-        glass?.queue(number, at: when ?? 0)
     }
 
     func addPresentedHandler(_ block: @escaping MTLDrawablePresentedHandler) {
