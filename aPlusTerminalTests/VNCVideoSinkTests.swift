@@ -71,6 +71,27 @@ final class VNCVideoSinkTests: XCTestCase {
         XCTAssertEqual(outcome, wanted, label, line: line)
     }
 
+    /// One picture is shown, and then the network holds up `count` more, which
+    /// come at once a tenth of a second later. The host took them from `step`
+    /// refreshes after the first on, `step` refreshes apart: each has its turn.
+    /// (Of what comes at once at the very beginning only the newest has.)
+    private func showOneAndHoldUp(_ count: Int, step: Int = 1, _ renderer: VNCFramebufferRenderer, _ view: VNCVideoLayerView,
+                                  from source: AnyObject, keeping: (RemoteVideoPicture) -> Void = { _ in }) async throws {
+        renderer.videoPictureDidArrive(try makeVideoPicture(40, 20, y: 1, timeStamp: 1_000, host: 0), source: source)
+        try await expect(.drawn(place), renderer, view)
+        for _ in 0..<6 { try await expect(.nothingNew, renderer, view) }
+        clock.now += 0.003
+        for index in 0..<count {
+            try autoreleasepool {
+                let picture = try makeVideoPicture(40, 20, y: UInt8(20 + index), timeStamp: UInt32(index),
+                                                   host: Double((index + 1) * step) / 60)
+                keeping(picture)
+                renderer.videoPictureDidArrive(picture, source: source)
+            }
+        }
+        clock.now -= 0.003
+    }
+
     private func waitUntil(_ message: String, _ condition: () -> Bool) async throws {
         for _ in 0..<200 where !condition() { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertTrue(condition(), message)
@@ -167,8 +188,10 @@ final class VNCVideoSinkTests: XCTestCase {
             let source = NSObject()
             renderer.attach(source: source)
             let pictures = moment == .beforeAnything ? 0 : moment == .oneWaits ? 1 : 2
-            for index in 0..<pictures {
-                renderer.videoPictureDidArrive(try makeVideoPicture(40, 20, y: 90, timeStamp: UInt32(index)), source: source)
+            if pictures == 1 {
+                renderer.videoPictureDidArrive(try makeVideoPicture(40, 20, y: 90, timeStamp: 0), source: source)
+            } else if pictures > 1 {
+                try await showOneAndHoldUp(pictures, renderer, view, from: source)
             }
             switch moment {
             case .beforeAnything, .oneWaits, .twoWait: break
@@ -191,8 +214,14 @@ final class VNCVideoSinkTests: XCTestCase {
             if nextSendsVideo {
                 let next = NSObject()
                 renderer.attach(source: next)
+                // A connection takes a while.
+                clock.now += 1
                 renderer.videoPictureDidArrive(try makeVideoPicture(40, 20, y: 90, timeStamp: 5), source: next)
-                try await expect(.drawn(place), renderer, view, label)
+                // The delay that the video before it needed is still there. On
+                // its own a picture waits 50 ms for it, and no longer.
+                var outcome = VNCVideoPresenter.Outcome.nothingNew
+                for _ in 0..<4 where outcome == .nothingNew { outcome = try await refresh(renderer, view) }
+                XCTAssertEqual(outcome, .drawn(place), label)
             } else {
                 let feed = try PlainSurfaceFeed(renderer: renderer, width: 40, height: 20)
                 XCTAssertEqual(renderer.showsVideo, pictures > 0, label)
@@ -212,12 +241,8 @@ final class VNCVideoSinkTests: XCTestCase {
         renderer.attach(source: source)
         weak var first: CVPixelBuffer?
         weak var second: CVPixelBuffer?
-        try autoreleasepool {
-            let one = try makeVideoPicture(40, 20, y: 10), two = try makeVideoPicture(40, 20, y: 20)
-            first = one.strips[0].pixels
-            second = two.strips[0].pixels
-            renderer.videoPictureDidArrive(one, source: source)
-            renderer.videoPictureDidArrive(two, source: source)
+        try await showOneAndHoldUp(2, renderer, view, from: source) { picture in
+            if picture.timeStamp == 0 { first = picture.strips[0].pixels } else { second = picture.strips[0].pixels }
         }
         try await expect(.drawn(place), renderer, view)
         XCTAssertNotNil(first, "it is on the screen: a pinch draws it again")
@@ -243,7 +268,8 @@ final class VNCVideoSinkTests: XCTestCase {
         XCTAssertTrue(renderer.consumerWillIdle())
         XCTAssertEqual(woken.value, 0)
         for index in 0..<2 {
-            renderer.videoPictureDidArrive(try makeVideoPicture(40, 20, y: 2, timeStamp: UInt32(index)), source: source)
+            renderer.videoPictureDidArrive(
+                try makeVideoPicture(40, 20, y: 2, timeStamp: UInt32(index), host: Double(index) / 60), source: source)
         }
         XCTAssertEqual(woken.value, 1, "once for a wake, not for a picture")
         try await expect(.drawn(place), renderer, view)
@@ -251,10 +277,34 @@ final class VNCVideoSinkTests: XCTestCase {
         try await expect(.drawn(place), renderer, view, "both are shown")
     }
 
+    /// Three pictures of a host that takes 30 a second come at once. Each goes
+    /// out at its refresh. In between the link has to run on, though there is
+    /// nothing to draw, and no drawable is taken for nothing.
+    func testAPictureThatWaitsForItsTimeKeepsTheLinkAndTakesNoDrawable() async throws {
+        let renderer = try makeRenderer()
+        let view = try makeView()
+        let source = NSObject()
+        renderer.attach(source: source)
+        try await showOneAndHoldUp(3, step: 2, renderer, view, from: source)
+        for index in 0..<3 {
+            XCTAssertFalse(renderer.consumerWillIdle(), "picture \(index) waits")
+            try await expect(.drawn(place), renderer, view, "picture \(index)")
+            XCTAssertEqual(glass.drawables.count, index + 2)
+            guard index < 2 else { break }
+            XCTAssertFalse(renderer.consumerWillIdle(), "after picture \(index)")
+            try await expect(.nothingNew, renderer, view, "the refresh after picture \(index)")
+            XCTAssertEqual(glass.drawables.count, index + 2)
+        }
+        XCTAssertTrue(renderer.consumerWillIdle())
+        try await refresh(renderer, view)
+        XCTAssertEqual(telemetry.totals().video, .init(decoded: 4, shown: 4, dropped: 0, doubled: 6 + 2))
+    }
+
     /// Pictures from the backend's thread while the main thread draws: every
     /// one is accounted for.
     func testArrivingOnAnotherThreadWhileDrawing() async throws {
-        // The real clock: the one moved by hand is the main thread's.
+        // The real clock, for the refreshes too: a picture's place is known by
+        // its arrival.
         guard let metal = VNCMetalContext.shared else { throw XCTSkip("no Metal device here") }
         let renderer = VNCFramebufferRenderer(metal: metal)
         renderer.frameTelemetry = telemetry
@@ -271,11 +321,13 @@ final class VNCVideoSinkTests: XCTestCase {
         }
         var drawn = 0
         for _ in 0..<150 {
+            clock.now = ProcessInfo.processInfo.systemUptime - 1.0 / 60
             if try await refresh(renderer, view) == .drawn(place) { drawn += 1 }
             try await Task.sleep(nanoseconds: 1_000_000)
         }
         await feeding.value
         for _ in 0..<20 {
+            clock.now = ProcessInfo.processInfo.systemUptime - 1.0 / 60
             if try await refresh(renderer, view) == .drawn(place) { drawn += 1 }
             try await Task.sleep(nanoseconds: 2_000_000)
         }
@@ -287,23 +339,25 @@ final class VNCVideoSinkTests: XCTestCase {
     }
 
     /// The app went to the background with a picture on the screen: nothing
-    /// goes to the GPU there, and the newest is drawn on the way back.
+    /// goes to the GPU there, and the newest is drawn on the way back. It is
+    /// the only one that is held: no refresh comes for those that wait.
     func testNoGPUInTheBackgroundAndTheNewestAfterwards() async throws {
         let renderer = try makeRenderer()
         let view = try makeView()
         let source = NSObject()
         renderer.attach(source: source)
-        renderer.videoPictureDidArrive(try makeVideoPicture(40, 20, y: 1), source: source)
+        try await showOneAndHoldUp(5, renderer, view, from: source)
         try await expect(.drawn(place), renderer, view)
         renderer.setGPUAllowed(false)
+        XCTAssertEqual(telemetry.totals().video.dropped, 3, "the fifth stays, and the first is on its way to the glass")
         let work = renderer.debugState.gpuWork
         for index in 1...10 {
             renderer.videoPictureDidArrive(try makeVideoPicture(40, 20, y: 2, timeStamp: UInt32(index)), source: source)
             try await expect(.busy, renderer, view)
         }
         XCTAssertEqual(renderer.debugState.gpuWork, work)
+        XCTAssertEqual(telemetry.totals().video.dropped, 13, "and the tenth")
         renderer.setGPUAllowed(true)
-        try await expect(.drawn(place), renderer, view)
         try await expect(.drawn(place), renderer, view)
         XCTAssertEqual(renderer.video.newest?.picture.timeStamp, 10)
         try await expect(.nothingNew, renderer, view)

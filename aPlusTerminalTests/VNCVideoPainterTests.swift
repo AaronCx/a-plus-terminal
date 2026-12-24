@@ -21,6 +21,7 @@ func makeVideoPicture(
     width: Int, strips: [Int], padding: (columns: Int, rows: Int) = (0, 0),
     outside: VideoTexel = VideoTexel(y: 255, cb: 0, cr: 255), matrix: RemoteVideoPicture.Matrix = .itu709,
     fullRange: Bool = true, timeStamp: UInt32 = 0, arrivalTime: TimeInterval = 0,
+    hostTime: RemoteVideoPicture.HostTime? = nil,
     texel: (_ x: Int, _ y: Int) -> VideoTexel
 ) throws -> RemoteVideoPicture {
     let format = fullRange ? kCVPixelFormatType_444YpCbCr8BiPlanarFullRange
@@ -49,13 +50,14 @@ func makeVideoPicture(
         return RemoteVideoPicture.Strip(pixels: pixels, firstRow: firstRow, rowCount: rows)
     }
     return try XCTUnwrap(RemoteVideoPicture(pixelWidth: width, pixelHeight: strips.reduce(0, +), strips: made,
-                                            matrix: matrix, timeStamp: timeStamp, arrivalTime: arrivalTime))
+                                            matrix: matrix, timeStamp: timeStamp, arrivalTime: arrivalTime, hostTime: hostTime))
 }
 
-/// One colour all over.
+/// One colour all over. `host`: when the host took it, by its own clock.
 func makeVideoPicture(_ width: Int, _ height: Int, y: UInt8, timeStamp: UInt32 = 0,
-                      arrivalTime: TimeInterval = 0) throws -> RemoteVideoPicture {
-    try makeVideoPicture(width: width, strips: [height], timeStamp: timeStamp, arrivalTime: arrivalTime) { _, _ in
+                      arrivalTime: TimeInterval = 0, host: TimeInterval? = nil) throws -> RemoteVideoPicture {
+    try makeVideoPicture(width: width, strips: [height], timeStamp: timeStamp, arrivalTime: arrivalTime,
+                         hostTime: host.map { .init(stream: 1, seconds: $0) }) { _, _ in
         VideoTexel(y: y)
     }
 }

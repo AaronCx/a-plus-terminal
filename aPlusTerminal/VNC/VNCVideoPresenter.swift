@@ -176,11 +176,12 @@ protocol VNCVideoToldDrawable: AnyObject {
 /// draws them. `VNCFramebufferRenderer` owns it: it decides whose pictures
 /// count, and whether the screen shows video or a surface.
 ///
-/// A picture is held while it waits (`VNCVideoPacer`: two at most), while it
-/// is the one on the screen, because a pinch draws it again at another size,
-/// and until the GPU is done with it. Nothing ever waits for a picture here,
-/// so unlike the surface path no lock is held while something is drawn. While
-/// nobody looks, only the newest is held.
+/// A picture is held while it waits for its refresh (`VNCVideoPacer`: nine at
+/// most, and no more than its `room`), while it is the one on the screen,
+/// because a pinch draws it again at another size, and until the GPU is done
+/// with it. Nothing ever waits for a picture here, so unlike the surface path
+/// no lock is held while something is drawn. While nobody looks, only the
+/// newest is held.
 ///
 /// Threads: pictures come on any thread, drawing is the main thread's, Metal
 /// reports on its own. The renderer calls this under its own lock, so nothing
@@ -267,10 +268,14 @@ final class VNCVideoPresenter: @unchecked Sendable {
         withLock {
             // A source that never had a surface: the picture's own shape.
             let size = CGSize(width: picture.pixelWidth, height: picture.pixelHeight)
-            let picture = Picture(picture: picture, screen: screen == .zero ? size : screen)
-            if isOnScreen { return pacer.add(picture, at: clock()) }
+            let waiting = Picture(picture: picture, screen: screen == .zero ? size : screen)
+            if isOnScreen {
+                // Three bytes for each pixel: one of brightness, two of colour.
+                return pacer.add(waiting, hostTime: picture.hostTime,
+                                 byteCount: picture.pixelWidth * picture.pixelHeight * 3, at: clock())
+            }
             needsDrawing = true
-            return replaceShown(with: picture)
+            return replaceShown(with: waiting)
         }
     }
 
@@ -279,7 +284,8 @@ final class VNCVideoPresenter: @unchecked Sendable {
         withLock { pacer.waiting.last?.picture ?? shown }
     }
 
-    /// Whether a refresh would draw something.
+    /// Whether a refresh would draw something, this one or a later one: a
+    /// picture that waits for its time needs the refreshes to go on.
     var hasWork: Bool {
         withLock { !pacer.waiting.isEmpty || (needsDrawing && shown != nil) }
     }
@@ -298,8 +304,9 @@ final class VNCVideoPresenter: @unchecked Sendable {
         }
     }
 
-    /// The canvas has left the screen. Returns how many pictures were let go
-    /// for the newest, which stays for the pop-out and for the way back.
+    /// The canvas has left the screen, or the app went to the background.
+    /// Returns how many pictures were let go for the newest, which stays for
+    /// the pop-out and for the way back.
     func screenWentAway() -> Int {
         withLock {
             isOnScreen = false
@@ -354,7 +361,9 @@ final class VNCVideoPresenter: @unchecked Sendable {
         let era = self.era
         let again = shown
         let mustDraw = needsDrawing
-        let hasNew = refresh != nil && !pacer.waiting.isEmpty
+        // Not every picture that waits is for this refresh. No drawable is
+        // asked for before one is.
+        let hasNew = refresh.map { pacer.isDue(at: $0.timestamp, refresh: $0.duration) } ?? false
         lock.unlock()
         if !hasNew {
             guard let again, mustDraw || placing(again.screen) != shownAt else { return .nothingNew }
@@ -363,7 +372,9 @@ final class VNCVideoPresenter: @unchecked Sendable {
               let number = view.drawables.take(at: clock(), for: refresh?.timestamp) else { return .busy }
 
         var choice = VNCVideoPacer<Picture>.Choice()
-        if hasNew, let refresh { choice = withLock { pacer.take(at: clock(), refresh: refresh.duration) } }
+        if hasNew, let refresh {
+            choice = withLock { pacer.take(at: refresh.timestamp, refresh: refresh.duration) }
+        }
         telemetry?.recordVideo(VNCFrameTelemetry.VideoCounts(dropped: choice.dropped, doubled: choice.doubled))
         let next = choice.next?.picture ?? again
         let place = next.map { placing($0.screen) }
