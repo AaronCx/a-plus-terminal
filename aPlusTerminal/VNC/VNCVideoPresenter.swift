@@ -37,6 +37,13 @@ struct VNCVideoPlace: Equatable {
 /// for its refresh. The glass is asked instead, each time (the drawable's
 /// presented handler). One it skipped is free at the next refresh.
 ///
+/// One exception, for the drawing of a refresh. An iPhone's glass takes two
+/// refreshes and a millisecond, so the one on it leaves just after the tick
+/// that needs it. It is then taken as free, and `nextDrawable()` waits for
+/// that moment: 0.7 ms. Drawn after it instead, a picture on a canvas that
+/// moves goes out with a second transaction in its refresh. The glass takes
+/// that a refresh later, and every third picture was lost.
+///
 /// Its own lock: the glass answers on a thread of Metal's.
 final class VNCVideoDrawables: @unchecked Sendable {
     static let count = 3
@@ -44,14 +51,28 @@ final class VNCVideoDrawables: @unchecked Sendable {
     /// nobody has heard of for so long is taken as free: video that stands
     /// still for good would be worse than one wait.
     private static let longestSilence: TimeInterval = 1
+    /// The one on the glass is taken as free when the next one is expected
+    /// there no further from now than this.
+    private static let shortWait: TimeInterval = 0.004
+    /// A drawing handed over later than this after its refresh began may come
+    /// on the glass a refresh later than the others. Up to here an iPhone
+    /// showed every one in time, 1,800 of them, also when the layer moved.
+    private static let onTime: TimeInterval = 0.008
     /// Until after this time a skipped drawable is not taken as free. Less
     /// than a refresh: it has to be over when the next one draws.
     private static let skipLasts: TimeInterval = 1.0 / 120
 
     private let lock = NSLock()
     private var last = 0
-    /// Taken, and on their way: when each was taken.
-    private var out: [Int: TimeInterval] = [:]
+    /// Taken, and on their way: when each was taken, and when the refresh
+    /// began that it was drawn for. Nil: nobody knows when that one comes.
+    private var out: [Int: (taken: TimeInterval, refresh: TimeInterval?)] = [:]
+    /// From the beginning of a refresh until what was drawn for it is on the
+    /// glass, the last time.
+    private var way: TimeInterval?
+    /// The layer had none for its whole second: not asked again before this,
+    /// unless the glass says something.
+    private var silentUntil: TimeInterval = 0
     /// Skipped, and free again at these times.
     private var skipped: [TimeInterval] = []
     private var hasOneOnGlass = false
@@ -67,20 +88,47 @@ final class VNCVideoDrawables: @unchecked Sendable {
         returned = handler
     }
 
-    /// A number for the next drawable, or nil when none is free.
-    func take(at now: TimeInterval) -> Int? {
+    /// A number for the next drawable, or nil when none is free. `refresh`:
+    /// when the one began that it is for. Nil: between two.
+    func take(at now: TimeInterval, for refresh: TimeInterval? = nil) -> Int? {
         lock.lock()
         defer { lock.unlock() }
-        out = out.filter { now - $0.value < Self.longestSilence }
+        out = out.filter { now - $0.value.taken < Self.longestSilence }
         skipped.removeAll { $0 <= now }
-        guard out.count + skipped.count + (hasOneOnGlass ? 1 : 0) < Self.count else {
+        let staysOnGlass = hasOneOnGlass && !(refresh != nil && nextIsDue(at: now))
+        guard now >= silentUntil, out.count + skipped.count + (staysOnGlass ? 1 : 0) < Self.count else {
             isWanted = true
             return nil
         }
         isWanted = false
         last += 1
-        out[last] = now
+        out[last] = (now, refresh)
         return last
+    }
+
+    /// The drawing is on its way. A late one says nothing about when it or
+    /// another comes on the glass.
+    func wasHandedOver(_ number: Int, at now: TimeInterval) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let refresh = out[number]?.refresh, now - refresh > Self.onTime { out[number]?.refresh = nil }
+    }
+
+    /// The layer had no drawable for this one after all. Its number stays
+    /// taken for a while. If the layer waited its whole second for one, the
+    /// glass has stopped.
+    func wasRefused(_ number: Int, askedAt: TimeInterval, at now: TimeInterval) {
+        lock.lock()
+        defer { lock.unlock() }
+        way = nil
+        if now - askedAt > Self.longestSilence / 2 { silentUntil = now + Self.longestSilence }
+    }
+
+    /// Under the lock: the next one comes on the glass about now. One that is
+    /// late may be late for long.
+    private func nextIsDue(at now: TimeInterval) -> Bool {
+        guard let way, let next = out.min(by: { $0.key < $1.key })?.value.refresh else { return false }
+        return abs(next + way - now) <= Self.shortWait
     }
 
     /// It will never come on the glass: it was not used, or its drawing
@@ -96,6 +144,8 @@ final class VNCVideoDrawables: @unchecked Sendable {
     /// the layers' transaction and without, and one may overtake the other.
     func wasPresented(_ number: Int, time: CFTimeInterval, at now: TimeInterval) -> Bool {
         lock.lock()
+        if time > 0, let refresh = out[number]?.refresh { way = time - refresh }
+        silentUntil = 0
         out[number] = nil
         hasOneOnGlass = true
         var coversNewer = false
@@ -286,8 +336,8 @@ final class VNCVideoPresenter: @unchecked Sendable {
         withLock { pacer.refreshBegins() }
     }
 
-    /// Draws into the next drawable of `view`, if one is free: this never
-    /// waits for one.
+    /// Draws into the next drawable of `view`, if one is free or, for a
+    /// refresh, about to be: that is the only one this waits for.
     ///
     /// `refresh`: the refresh whose turn it is, so the next picture may go
     /// out. Without it only the picture on the screen is drawn, again.
@@ -309,18 +359,19 @@ final class VNCVideoPresenter: @unchecked Sendable {
         if !hasNew {
             guard let again, mustDraw || placing(again.screen) != shownAt else { return .nothingNew }
         }
-        guard let painter = VNCVideoPainter.shared, let number = view.drawables.take(at: clock()) else { return .busy }
+        guard let painter = VNCVideoPainter.shared,
+              let number = view.drawables.take(at: clock(), for: refresh?.timestamp) else { return .busy }
 
         var choice = VNCVideoPacer<Picture>.Choice()
         if hasNew, let refresh { choice = withLock { pacer.take(at: clock(), refresh: refresh.duration) } }
         telemetry?.recordVideo(VNCFrameTelemetry.VideoCounts(dropped: choice.dropped, doubled: choice.doubled))
         let next = choice.next?.picture ?? again
         let place = next.map { placing($0.screen) }
+        let askedAt = clock()
         guard let next, let place,
               let drawable = view.nextDrawable(for: place.placement, withTransaction: place != shownAt),
               let commands = metal?.commandQueue.makeCommandBuffer() else {
-            // Its number stays taken for a while: if the layer had to wait
-            // after all, the next refresh must not wait again.
+            view.drawables.wasRefused(number, askedAt: askedAt, at: clock())
             if let next = choice.next {
                 let dropped = withLock { era == self.era ? pacer.putBack(next) : 0 }
                 telemetry?.recordVideo(VNCFrameTelemetry.VideoCounts(dropped: dropped))
@@ -366,6 +417,7 @@ final class VNCVideoPresenter: @unchecked Sendable {
             }
             commands.commit()
         }
+        drawables.wasHandedOver(number, at: clock())
         return .drawn(place)
     }
 
@@ -444,7 +496,7 @@ final class VNCVideoLayerView: UIView {
     }
 
     /// A drawable of the placement's size. Only after `drawables.take`, which
-    /// knows that one is free.
+    /// knows that one is free, or about to be.
     fileprivate func nextDrawable(for placement: VNCVideoPlacement, withTransaction: Bool) -> CAMetalDrawable? {
         guard !placement.isEmpty else { return nil }
         let layer = metalLayer

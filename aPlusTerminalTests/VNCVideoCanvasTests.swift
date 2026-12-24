@@ -258,6 +258,16 @@ final class VNCVideoCanvasTests: XCTestCase {
             for _ in 0..<100 where renderer.debugState.gpuWork == work { try await Task.sleep(nanoseconds: 10_000_000) }
             XCTAssertGreaterThan(renderer.debugState.gpuWork, work, "the picture that woke it is drawn, round \(round)")
         }
+        // The link stands still, so no tick will draw a move: it is drawn at
+        // once.
+        canvas.setZoomScale(1.5, animated: false)
+        canvas.layoutIfNeeded()
+        for _ in 0..<300 where canvas.isDisplayLinkRunning { try await Task.sleep(nanoseconds: 10_000_000) }
+        let still = renderer.debugState.gpuWork
+        canvas.contentOffset.x += 10
+        canvas.layoutIfNeeded()
+        XCTAssertEqual(renderer.debugState.gpuWork, still + 1, "at once")
+        XCTAssertTrue(canvas.isDisplayLinkRunning, "for the next move")
         // Over the still picture a pinch finds the GPU not to be had: the
         // link runs until it is.
         for _ in 0..<300 where canvas.isDisplayLinkRunning { try await Task.sleep(nanoseconds: 10_000_000) }

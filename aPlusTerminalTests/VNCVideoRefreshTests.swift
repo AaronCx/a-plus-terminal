@@ -50,21 +50,55 @@ final class VNCVideoRefreshTests: XCTestCase {
             try makeVideoPicture(96, 54, y: 80, timeStamp: pictures, arrivalTime: clock.now), source: feed.source)
     }
 
-    /// The glass of the plain picture, on which a drawable comes two
-    /// refreshes after it was handed over, as on an iPhone.
-    private func makePlainGlass() throws -> TestGlass {
-        let device = try XCTUnwrap(renderer.metal).device
-        let plain = TestGlass(device: device, takes: 2 * Self.refresh - 0.002, clock: clock)
-        plain.takeOver(canvas.metalView.metalLayer)
-        return plain
+    /// An iPhone's glass, as measured: it changes a little after the tick,
+    /// and what was drawn for a tick comes on it two refreshes later, unless
+    /// it was very late. A drawing that goes out with a transaction after the
+    /// tick's turn, the second in its refresh, takes a refresh more.
+    private func makePhoneGlass(for layer: CAMetalLayer) throws -> TestGlass {
+        let device = try XCTUnwrap(renderer.metal).device, start = clock.now
+        let glass = TestGlass(device: device, clock: clock) { now, inSecondTransaction in
+            let refreshes = (now - start) / Self.refresh, late = (refreshes - refreshes.rounded(.down)) * Self.refresh
+            let takes = late < 0.013 && !inSecondTransaction ? 2.0 : 3.0
+            // Half a moment early: sums of refreshes are not exact.
+            return start + (refreshes.rounded(.down) + takes) * Self.refresh + Self.glassAfterTick / 2
+        }
+        glass.takeOver(layer)
+        phoneTick = start
+        return glass
     }
 
-    /// The tick of a refresh that begins a moment later.
-    private func tick(_ glass: TestGlass) {
-        clock.now += Self.refresh
-        glass.refreshIsComing(at: clock.now)
-        canvas.presentFrame(at: clock.now, target: clock.now + Self.refresh)
+    private nonisolated static let glassAfterTick = 0.0009
+    /// When the last tick was due.
+    private var phoneTick = 0.0
+
+    /// One refresh of an iPhone. The main thread is `late`; `moves`: between
+    /// this tick and the next the canvas moves as well.
+    private func phoneRefresh(_ glass: TestGlass, late: TimeInterval = 0.0002, moves: Bool = false) async throws {
+        phoneTick += Self.refresh
+        clock.now = max(clock.now, phoneTick + min(late, Self.glassAfterTick / 2))
+        if late > Self.glassAfterTick {
+            glass.refresh(at: phoneTick + Self.glassAfterTick)
+            await Task.yield()
+            clock.now = phoneTick + late
+        } else {
+            glass.refreshIsComing(at: phoneTick + Self.glassAfterTick)
+        }
+        glass.ticksTurn(true)
+        canvas.presentFrame(at: phoneTick, target: phoneTick + Self.refresh)
         canvas.layoutIfNeeded()
+        glass.ticksTurn(false)
+        try await glass.handedOver()
+        glass.refresh(at: phoneTick + Self.glassAfterTick)
+        clock.now = max(clock.now, phoneTick + 0.0017)
+        // What the drawables that came back bring runs here.
+        for _ in 0..<3 { try await Task.sleep(nanoseconds: 500_000) }
+        try await glass.handedOver()
+        if moves {
+            clock.now = max(clock.now, phoneTick + Self.refresh / 2)
+            canvas.contentOffset.x += 2
+            canvas.layoutIfNeeded()
+            try await glass.handedOver()
+        }
     }
 
     /// One whole update of the plain picture.
@@ -80,11 +114,11 @@ final class VNCVideoRefreshTests: XCTestCase {
 
     /// One turn of the main thread at a refresh: the glass moves on, the link
     /// ticks, `during` happens, and the layout pass ends the turn.
-    private func turn(glassLate: Bool = false, _ during: () throws -> Void = {}) async throws {
+    private func turn(glassLate: Bool = false, slowLink: Bool = false, _ during: () throws -> Void = {}) async throws {
         try await handedOver()
         clock.now += Self.refresh
         if !glassLate { glass.refresh(at: clock.now) }
-        canvas.presentFrame(at: clock.now, target: clock.now + Self.refresh)
+        canvas.presentFrame(at: clock.now, target: clock.now + (slowLink ? 2 : 1) * Self.refresh)
         try during()
         canvas.layoutIfNeeded()
     }
@@ -143,6 +177,7 @@ final class VNCVideoRefreshTests: XCTestCase {
             try sendPicture()
             try await turn { point(at: CGPoint(x: 700 + index * 8, y: 540)) }
             XCTAssertEqual(glass.drawables.count, before + index + 1, "refresh \(index)")
+            XCTAssertEqual(bareEdge, 0, accuracy: 0.5, "refresh \(index)")
             try checkPlace("refresh \(index)")
         }
         try await turn()
@@ -164,7 +199,7 @@ final class VNCVideoRefreshTests: XCTestCase {
         func move() { canvas.contentOffset.x += 8 }
         for index in 0..<30 {
             try sendPicture()
-            try await turn { move() }
+            try await turn(slowLink: true) { move() }
             XCTAssertEqual(bareEdge, 0, accuracy: 0.5, "with a tick, \(index)")
             try await handedOver()
             clock.now += Self.refresh
@@ -183,10 +218,11 @@ final class VNCVideoRefreshTests: XCTestCase {
     }
 
     /// The canvas moves again and again after the drawing of this refresh went
-    /// out, each time in a later turn of the main thread. That is drawn while
-    /// a drawable is free. Then the layer stays on its picture, and the last
-    /// place is drawn at the next refresh, also when no new picture comes.
-    func testMovesAfterTheDrawingAreDrawnWhileADrawableIsFree() async throws {
+    /// out, each time in a later turn of the main thread. The layer stays on
+    /// its picture, and the last place is drawn at the next refresh, also when
+    /// no new picture comes. A canvas of another size, as after a turn of the
+    /// phone, is drawn at once: its sides would be bare.
+    func testMovesAfterTheDrawingWaitForTheNextTick() async throws {
         try sendPicture()
         try await turn()
         canvas.setZoomScale(3, animated: false)
@@ -198,16 +234,19 @@ final class VNCVideoRefreshTests: XCTestCase {
         for step in 1...3 {
             canvas.contentOffset.x += 20
             canvas.layoutIfNeeded()
-            // Then one is on the glass and two are on their way.
-            XCTAssertEqual(glass.drawables.count, drawn + 1, "move \(step)")
+            XCTAssertEqual(glass.drawables.count, drawn, "move \(step)")
             try checkPlace("on its picture, move \(step)")
         }
         try await turn()
-        XCTAssertEqual(glass.drawables.count, drawn + 2)
+        XCTAssertEqual(glass.drawables.count, drawn + 1)
         try await turn()
         try checkGlass("the last place")
-        XCTAssertEqual(glass.drawables.count, drawn + 2, "and once")
+        XCTAssertEqual(glass.drawables.count, drawn + 1, "and once")
         XCTAssertEqual(counts, .init(decoded: 2, shown: 2, dropped: 0, doubled: 1), "one refresh had no new picture")
+        canvas.frame.size = CGSize(width: 900, height: 400)
+        canvas.layoutIfNeeded()
+        XCTAssertEqual(glass.drawables.count, drawn + 2, "another size")
+        XCTAssertEqual(bareEdge, 0, accuracy: 0.5)
         XCTAssertEqual(glass.waits, 0)
     }
 
@@ -265,8 +304,7 @@ final class VNCVideoRefreshTests: XCTestCase {
                         }
                     }
                 }
-                XCTAssertLessThanOrEqual(glass.drawables.count, before + (index + 1) * (zoom > 1 ? 3 : 1),
-                                         "zoom \(zoom), refresh \(index)")
+                XCTAssertLessThanOrEqual(glass.drawables.count, before + index + 1, "zoom \(zoom), refresh \(index)")
                 try checkPlace("zoom \(zoom), refresh \(index)")
             }
             try await turn()
@@ -338,16 +376,91 @@ final class VNCVideoRefreshTests: XCTestCase {
         XCTAssertEqual(counts, .init(decoded: 33, shown: 33, dropped: 0, doubled: 0))
     }
 
+    /// The same iPhone, and the canvas moves: such a drawing goes out with the
+    /// transaction that moves the layer. Made after the tick's turn, when a
+    /// drawable has come back, that is the second in its refresh, and comes on
+    /// the glass a refresh later. So the tick itself draws when the next
+    /// drawable is about to come on the glass, and nobody waits for longer
+    /// than that. Also not when the main thread is busy at some of the ticks.
+    func testAMovingCanvasIsDrawnByTheTickItself() async throws {
+        let phone = try makePhoneGlass(for: canvas.videoView.metalLayer)
+        for index in 1...70 {
+            try sendPicture()
+            if index == 5 { canvas.setZoomScale(3, animated: false) }
+            if index > 5 { canvas.contentOffset.x += 5 }
+            try await phoneRefresh(phone, late: index > 40 && index % 3 > 0 ? 0.005 : 0.0002, moves: index > 10)
+            XCTAssertEqual(phone.drawables.count, index, "one drawing, refresh \(index)")
+        }
+        XCTAssertEqual(phone.waits, 0, "never for longer than until the glass changes")
+        XCTAssertEqual(counts.dropped, 0)
+        XCTAssertEqual(counts.doubled, 0)
+    }
+
+    /// Whatever throws a moving canvas off its beat, a finger that starts to
+    /// move it between two ticks or a main thread that is late: nobody waits
+    /// for the glass, and a few refreshes later every tick draws again.
+    func testAMovingCanvasFindsBackToEveryRefresh() async throws {
+        let phone = try makePhoneGlass(for: canvas.videoView.metalLayer)
+        var index = 0
+        func refreshes(_ count: Int, pictureEvery step: Int = 1, late: TimeInterval = 0.0002, moves: Bool = true) async throws {
+            for _ in 0..<count {
+                index += 1
+                if index.isMultiple(of: step) { try sendPicture() }
+                if moves { canvas.contentOffset.x += 2 }
+                try await phoneRefresh(phone, late: late, moves: moves)
+            }
+        }
+        func checkEveryTickDraws(_ label: String, line: UInt = #line) async throws {
+            try await refreshes(8)
+            let before = phone.drawables.count
+            try await refreshes(20)
+            XCTAssertEqual(phone.drawables.count, before + 20, label, line: line)
+            XCTAssertEqual(phone.waits, 0, label, line: line)
+        }
+        try await refreshes(4, moves: false)
+        canvas.setZoomScale(3, animated: false)
+        try await refreshes(12, pictureEvery: 2, moves: false)
+        canvas.contentOffset.x += 5
+        canvas.layoutIfNeeded()
+        try await checkEveryTickDraws("a finger starts to move it over video at 30")
+        for late in [0.005, 0.0125, 0.015] {
+            try await refreshes(1, late: late)
+            try await checkEveryTickDraws("\(late) s late once")
+        }
+        // Its drawable came in time, and it was handed over too late.
+        phone.nextDrawingTakes(0.015)
+        try await checkEveryTickDraws("a slow drawing")
+    }
+
+    /// The glass stops while the ticks go on. The layer lets the main thread
+    /// wait for a second then, and that must not happen again at once.
+    func testAGlassThatStopsIsWaitedForNowAndThen() async throws {
+        let phone = try makePhoneGlass(for: canvas.videoView.metalLayer)
+        for _ in 0..<10 {
+            try sendPicture()
+            try await phoneRefresh(phone)
+        }
+        XCTAssertEqual(phone.waits, 0)
+        phone.stop()
+        let drawn = phone.drawables.count, stoppedAt = clock.now
+        while clock.now < stoppedAt + 8 {
+            try sendPicture()
+            phoneTick = max(phoneTick, clock.now - Self.refresh)
+            try await phoneRefresh(phone)
+        }
+        // Each takes a second, and is followed by one without.
+        XCTAssertLessThanOrEqual(phone.waits, 4)
+        XCTAssertLessThanOrEqual(phone.drawables.count, drawn + 1)
+    }
+
     /// The picture of every other monitor, on the same iPhone: an update at
     /// every refresh is drawn at every refresh. Two drawables were too few:
     /// one is on the glass and the other two refreshes away from it.
     func testAPlainPictureIsDrawnAtEveryRefreshToo() async throws {
-        let plain = try makePlainGlass()
+        let plain = try makePhoneGlass(for: canvas.metalView.metalLayer)
         for index in 1...30 {
             updateSurface(index)
-            tick(plain)
-            try await plain.handedOver()
-            plain.refresh(at: clock.now)
+            try await phoneRefresh(plain)
             XCTAssertEqual(plain.drawables.count, index, "refresh \(index)")
         }
         XCTAssertEqual(plain.waits, 0, "never for longer than until the refresh begins")
@@ -394,6 +507,63 @@ final class VNCVideoRefreshTests: XCTestCase {
         XCTAssertTrue(drawables.wasPresented(5, time: 0.051, at: 0.051), "the older one is on top")
         XCTAssertEqual([drawables.take(at: 0.06), drawables.take(at: 0.06), drawables.take(at: 0.9)], [7, 8, nil])
         XCTAssertEqual(drawables.take(at: 1.1), 9, "the glass has said nothing for a second")
+    }
+
+    /// The one on the glass counts as free when the next is about to take its
+    /// place, as far as the last ones tell: for a drawing of a refresh, and
+    /// not when the glass is late or says nothing.
+    func testTheOneOnTheGlassIsFreeWhenTheNextIsDue() {
+        let refresh = Self.refresh, way = 2 * refresh + 0.001
+        let drawables = VNCVideoDrawables()
+        XCTAssertEqual(drawables.take(at: 0, for: 0), 1)
+        XCTAssertEqual(drawables.take(at: refresh, for: refresh), 2)
+        XCTAssertFalse(drawables.wasPresented(1, time: way, at: way))
+        XCTAssertEqual(drawables.take(at: way + 0.001, for: 2 * refresh), 3, "one was left")
+        XCTAssertNil(drawables.take(at: 2.5 * refresh, for: 2 * refresh), "the next one is not due yet")
+        XCTAssertNil(drawables.take(at: 3 * refresh), "between two refreshes nobody waits")
+        XCTAssertEqual(drawables.take(at: 3 * refresh, for: 3 * refresh), 4, "the second is due")
+        XCTAssertNil(drawables.take(at: 3 * refresh, for: 3 * refresh), "three are on their way")
+        XCTAssertFalse(drawables.wasPresented(2, time: refresh + way, at: refresh + way))
+        XCTAssertNil(drawables.take(at: 4 * refresh + 0.008, for: 4 * refresh), "the third is late: who knows for how long")
+        // A glass that takes a refresh longer: the next is due by its time.
+        XCTAssertFalse(drawables.wasPresented(3, time: 5 * refresh, at: 5 * refresh))
+        XCTAssertEqual(drawables.take(at: 5 * refresh, for: 5 * refresh), 5, "one was left")
+        XCTAssertNil(drawables.take(at: 5 * refresh, for: 5 * refresh), "the fourth comes with the refresh after this one")
+        XCTAssertEqual(drawables.take(at: 6 * refresh, for: 6 * refresh), 6)
+    }
+
+    /// Nobody knows when a drawing that was made late comes on the glass, and
+    /// it says nothing about the others. After one wait for nothing the next
+    /// refresh does not wait either.
+    func testALateDrawingTellsNothing() {
+        let refresh = Self.refresh, way = 2 * refresh + 0.001
+        let drawables = VNCVideoDrawables()
+        func take(_ index: Double, late: Double = 0) -> Int? {
+            let number = drawables.take(at: index * refresh, for: index * refresh)
+            if let number { drawables.wasHandedOver(number, at: index * refresh + late) }
+            return number
+        }
+        XCTAssertEqual([take(0), take(1, late: 0.01)], [1, 2])
+        XCTAssertFalse(drawables.wasPresented(1, time: way, at: way))
+        XCTAssertEqual(take(2.1), 3, "one was left")
+        XCTAssertNil(take(3), "the second is due only if it was on time")
+        // It took a refresh longer. That is not how long the third takes.
+        XCTAssertFalse(drawables.wasPresented(2, time: 4 * refresh + 0.001, at: 4 * refresh + 0.001))
+        XCTAssertEqual(take(4.1), 4)
+        XCTAssertFalse(drawables.wasPresented(3, time: 4.1 * refresh + 0.001, at: 4.1 * refresh + 0.001))
+        XCTAssertEqual([take(5), take(6)], [5, 6], "one was left, and then the fourth is due")
+        for start in [6 * refresh, 6 * refresh + 2.1] {
+            let end = start + 1
+            drawables.wasRefused(6, askedAt: start, at: end)
+            XCTAssertNil(drawables.take(at: end, for: end), "not again at once")
+            XCTAssertNil(drawables.take(at: end + 0.9, for: end + 0.9), "nor for a second")
+            XCTAssertNotNil(drawables.take(at: end + 1.1, for: end + 1.1))
+        }
+        drawables.wasRefused(8, askedAt: 10, at: 11)
+        XCTAssertFalse(drawables.wasPresented(8, time: 11.1, at: 11.1))
+        XCTAssertNotNil(drawables.take(at: 11.1), "the glass is back")
+        drawables.wasRefused(9, askedAt: 20, at: 20.001)
+        XCTAssertNotNil(drawables.take(at: 20.002), "the layer had none, but nobody waited")
     }
 
     // MARK: What became of a picture

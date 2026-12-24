@@ -707,6 +707,9 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     private(set) var videoShownAt: VNCVideoPlace?
     /// The display's refresh now, until something has been drawn for it.
     private var videoRefresh: VNCVideoRefresh?
+    /// The last tick's, and whether the layout pass that ends its turn is
+    /// still to come.
+    private var videoTick: (refresh: VNCVideoRefresh, isOpen: Bool)?
     /// The tick at which the surface took over from video.
     private var videoEndedAt: CFTimeInterval?
     /// How long the hidden video layer stays: the transaction that puts the
@@ -1011,10 +1014,12 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
             // Not here: something may still move the canvas in this turn (a
             // finger, the pointer, a bounce, the keyboard). The layout pass
             // that ends the turn knows the last place and draws once, or, with
-            // no drawable free, the one when the first comes back
-            // (`drawableHandler`).
+            // no drawable free and the canvas at rest, the one when the first
+            // comes back (`drawableHandler`).
             renderer.videoRefreshBegins()
-            videoRefresh = VNCVideoRefresh(timestamp: timestamp, target: target)
+            let refresh = VNCVideoRefresh(timestamp: timestamp, target: target)
+            videoRefresh = refresh
+            videoTick = (refresh, true)
             setNeedsLayout()
             pauseIfIdle(at: timestamp)
             return
@@ -1093,13 +1098,19 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
     /// Draws what this refresh owes: a new picture, or the one on the screen
     /// for the place a pinch, a pan or a rotation gave it, or both in one.
     ///
-    /// A move after that drawing is drawn as well while a drawable is free,
-    /// and does not wait for the next tick. In Low Power Mode the link ticks
-    /// less often than the canvas moves, and zoomed in the layer is no larger
-    /// than what can be seen: moved on without a drawing, it leaves an edge
-    /// bare.
+    /// A move after the tick's turn waits for the next tick. Drawn at once it
+    /// would take the drawable that tick needs, and come on the glass a
+    /// refresh later than the tick's own: from then on every third picture
+    /// was lost. But it is drawn while a drawable is free when the next tick
+    /// is further away than that. In Low Power Mode the link ticks less
+    /// often than the canvas moves, and zoomed in the layer is no larger than
+    /// what can be seen: moved on without a drawing, it leaves an edge bare.
+    /// For the same reason a canvas of another size does not wait.
     private func layoutVideo() {
-        guard let renderer, renderer.showsVideo, framebufferSize != .zero, !bounds.isEmpty else {
+        let isTicksTurn = videoTick?.isOpen == true
+        videoTick?.isOpen = false
+        guard let renderer, renderer.showsVideo, framebufferSize != .zero, !bounds.isEmpty,
+              isTicksTurn || !ticksAtEveryRefresh || !hasMovedFromVideo else {
             return keepVideoOnItsPicture()
         }
         let refresh = videoRefresh
@@ -1107,8 +1118,8 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         case .nothingNew:
             videoRefresh = nil
         case .busy:
-            // Still owed: a drawable that comes back in time brings another
-            // layout pass, and the next tick one in any case.
+            // Still owed: a drawable that comes back brings another layout
+            // pass, and the next tick one in any case.
             keepVideoOnItsPicture()
             if let refresh { lastActiveTick = refresh.timestamp } else { resumeDisplayLink() }
         case .drawn(let place):
@@ -1124,6 +1135,21 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
                 imageView.layer.contents = nil
             }
         }
+    }
+
+    /// The next tick is no further away than a sixtieth of a second.
+    private var ticksAtEveryRefresh: Bool {
+        guard let videoTick, displayLink?.isPaused != true else { return false }
+        return videoTick.refresh.duration < 1.0 / 40
+    }
+
+    /// The picture on the screen was drawn for another place, but for as many
+    /// pixels.
+    private var hasMovedFromVideo: Bool {
+        guard let shown = videoShownAt else { return false }
+        let place = videoPlace(of: shown.screen)
+        return place != shown && place.placement.paneWidth == shown.placement.paneWidth
+            && place.placement.paneHeight == shown.placement.paneHeight
     }
 
     /// The canvas has moved and nothing can be drawn now. The layer moves with
@@ -1161,6 +1187,7 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         guard videoShownAt != nil else { return }
         videoShownAt = nil
         videoRefresh = nil
+        videoTick = nil
         videoView.isHidden = true
         videoEndedAt = timestamp
     }
@@ -1170,15 +1197,15 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         videoLayerView?.removeFromSuperview()
         videoLayerView = nil
         videoRefresh = nil
+        videoTick = nil
         videoEndedAt = nil
     }
 
     /// A drawable has come back for which this refresh's drawing waits: it
-    /// goes out now. On an iPhone that is how every picture of a steady video
-    /// goes out: a drawing takes two refreshes to the glass, which says so
-    /// just after the tick, so at the tick all drawables are in use. Left to
-    /// UIKit's next layout pass, which comes with the next refresh, every
-    /// third picture was lost.
+    /// goes out now, if the canvas is at rest (`layoutVideo`). Left to UIKit's
+    /// next layout pass, which comes with the next refresh, it was too late.
+    /// Most drawings need no second try: the tick itself knows of a drawable
+    /// that is about to be free (`VNCVideoDrawables.take`).
     /// Built nonisolated: the glass answers on a thread of Metal's.
     private nonisolated static func drawableHandler(for canvas: VNCCanvasScrollView) -> @Sendable () -> Void {
         { [weak canvas] in
