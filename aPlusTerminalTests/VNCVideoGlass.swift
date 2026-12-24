@@ -22,15 +22,22 @@ final class TestGlass: @unchecked Sendable {
     private var queued: [(number: Int, time: CFTimeInterval)] = []
     private var shown: Int?
     private var waitCount = 0
-    /// How long a drawable takes to the glass at the least, by this clock.
-    private let takes: CFTimeInterval
+    /// The refresh with which a drawable comes on the glass at the earliest,
+    /// by when it was presented and whether with a transaction of its own,
+    /// after the tick's turn.
+    typealias Way = (_ now: CFTimeInterval, _ inSecondTransaction: Bool) -> CFTimeInterval
+    private let way: Way?
     private let clock: RendererTestClock?
     private var coming: CFTimeInterval?
+    private var isStopped = false
+    private var isTicksTurn = false
+    /// What the next drawing takes from its drawable to its presentation.
+    private var drawingTakes: CFTimeInterval = 0
 
-    init(device: MTLDevice, maximum: Int = 3, takes: CFTimeInterval = 0, clock: RendererTestClock? = nil) {
+    init(device: MTLDevice, maximum: Int = 3, clock: RendererTestClock? = nil, way: Way? = nil) {
         self.device = device
         self.maximum = maximum
-        self.takes = takes
+        self.way = way
         self.clock = clock
     }
 
@@ -61,6 +68,10 @@ final class TestGlass: @unchecked Sendable {
     /// The refresh at `time` begins a moment after the tick: whoever finds no
     /// drawable free waits for it, and for no later one.
     func refreshIsComing(at time: CFTimeInterval) { withLock { coming = time } }
+    func ticksTurn(_ isIt: Bool) { withLock { isTicksTurn = isIt } }
+    func nextDrawingTakes(_ time: CFTimeInterval) { withLock { drawingTakes = time } }
+    /// No refresh comes any more, and nobody is told.
+    func stop() { withLock { isStopped = true } }
 
     /// How often a real layer would have kept the main thread waiting, and
     /// for longer than until a refresh that `refreshIsComing` announced.
@@ -77,23 +88,34 @@ final class TestGlass: @unchecked Sendable {
         let soon = withLock { () -> CFTimeInterval? in
             guard inUse.count >= maximum else { return nil }
             defer { coming = nil }
-            return coming
+            return isStopped ? nil : coming
         }
-        if let soon { refresh(at: soon) }
+        if let soon {
+            if let clock { clock.now = max(clock.now, soon) }
+            refresh(at: soon)
+        }
         return withLock {
             guard inUse.count < maximum else {
                 waitCount += 1
+                // So long a real layer waits before it gives up.
+                clock?.now += 1
                 return nil
             }
-            let drawable = TestDrawable(number: made.count, texture: texture, layer: layer, glass: self)
+            let drawable = TestDrawable(number: made.count, texture: texture, layer: layer, glass: self,
+                                        withTransaction: layer.presentsWithTransaction)
             made.append(drawable)
             inUse.insert(drawable.number)
             return drawable
         }
     }
 
-    fileprivate func queue(_ number: Int, at time: CFTimeInterval) {
-        let soonest = clock.map { $0.now + takes } ?? 0
+    fileprivate func queue(_ number: Int, at time: CFTimeInterval, withTransaction: Bool) {
+        let isSecond = withLock {
+            clock?.now += drawingTakes
+            drawingTakes = 0
+            return withTransaction && !isTicksTurn
+        }
+        let soonest = clock.flatMap { way?($0.now, isSecond) } ?? 0
         withLock { queued.append((number, max(time, soonest))) }
     }
 
@@ -104,6 +126,7 @@ final class TestGlass: @unchecked Sendable {
     /// that never says when.
     func refresh(at time: CFTimeInterval, reversed: Bool = false, tellsTime: Bool = true) {
         let told = withLock { () -> [(TestDrawable, CFTimeInterval)] in
+            guard !isStopped else { return [] }
             var due = queued.filter { $0.time <= time }.map(\.number)
             queued.removeAll { $0.time <= time }
             guard !due.isEmpty else { return [] }
@@ -139,16 +162,18 @@ final class TestDrawable: NSObject, CAMetalDrawable, @unchecked Sendable {
     private weak var home: CAMetalLayer?
     var layer: CAMetalLayer { home ?? CAMetalLayer() }
     private weak var glass: TestGlass?
+    private let withTransaction: Bool
     private let lock = NSLock()
     private var handlers: [MTLDrawablePresentedHandler] = []
     private var time: CFTimeInterval = 0
     private var asked: [CFTimeInterval?] = []
 
-    init(number: Int, texture: MTLTexture, layer: CAMetalLayer, glass: TestGlass) {
+    init(number: Int, texture: MTLTexture, layer: CAMetalLayer, glass: TestGlass, withTransaction: Bool) {
         self.number = number
         self.texture = texture
         self.home = layer
         self.glass = glass
+        self.withTransaction = withTransaction
     }
 
     /// Each time it was presented, with the time that was asked for.
@@ -171,7 +196,7 @@ final class TestDrawable: NSObject, CAMetalDrawable, @unchecked Sendable {
 
     private func present(when: CFTimeInterval?) {
         // First: `handedOver` looks at `asked`.
-        glass?.queue(number, at: when ?? 0)
+        glass?.queue(number, at: when ?? 0, withTransaction: withTransaction)
         lock.lock()
         asked.append(when)
         lock.unlock()
