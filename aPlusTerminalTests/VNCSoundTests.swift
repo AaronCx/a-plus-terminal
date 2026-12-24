@@ -170,6 +170,76 @@ final class VNCSoundPlayerTests: XCTestCase {
         XCTAssertEqual(rig.session.take(), SoundRig.ends)
     }
 
+    /// The system does not promise to report an end.
+    func testAnInterruptionWithoutAnEndTurnsTheSwitchOffSomeTimeAfterTheAppIsBack() async {
+        let (source, _) = playing()
+        player.appDidEnterBackground()
+        player.appWillEnterForeground()
+        await rig.deliver()
+        XCTAssertEqual(rig.clock.sleeping, [], "without an interruption there is no end to wait for")
+        _ = rig.session.take()
+        rig.interruptionBegan()
+        await rig.deliver()
+        // A banner that was declined: active again, and never away.
+        player.appWillEnterForeground()
+        await rig.deliver()
+        XCTAssertEqual(rig.clock.sleeping, [])
+        for _ in 0..<2 {
+            player.appDidEnterBackground()
+            await rig.deliver()
+            XCTAssertEqual(rig.clock.sleeping, [], "nothing is decided while the app is away")
+            player.appWillEnterForeground()
+            await settle { !self.rig.clock.sleeping.isEmpty }
+            XCTAssertEqual(rig.clock.sleeping, [VNCSoundPlayer.overdue])
+            XCTAssertTrue(source.isOn, "the end may still be on its way")
+        }
+        XCTAssertEqual(rig.session.take(), ["stop"])
+        rig.clock.releaseSleeps()
+        await settle { !source.isOn }
+        XCTAssertFalse(source.isOn)
+        XCTAssertEqual(rig.session.take(), [], "nothing plays by itself: a call may still be going on")
+    }
+
+    func testAnEndThatComesBehindTheAppIsInTime() async {
+        let (source, _) = playing()
+        rig.interruptionBegan()
+        await rig.deliver()
+        player.appDidEnterBackground()
+        player.appWillEnterForeground()
+        await settle { !self.rig.clock.sleeping.isEmpty }
+        rig.interruptionEnded(.shouldResume)
+        await rig.deliver()
+        XCTAssertEqual(rig.session.take(), ["stop"] + SoundRig.starts)
+        XCTAssertEqual(rig.clock.sleeping, [], "nobody waits for it any more")
+        XCTAssertTrue(source.isOn)
+    }
+
+    func testATapWhileTheEndIsOverdueCounts() async {
+        let (first, _) = playing()
+        rig.interruptionBegan()
+        await rig.deliver()
+        player.appDidEnterBackground()
+        player.appWillEnterForeground()
+        await settle { !self.rig.clock.sleeping.isEmpty }
+        _ = rig.session.take()
+        // Another monitor's switch, so that nothing was turned off before.
+        let second = FakeSoundSource()
+        player.turnOn(second, buffer: RemoteSoundBuffer())
+        XCTAssertFalse(first.isOn)
+        XCTAssertEqual(rig.session.take(), SoundRig.starts)
+        await rig.deliver()
+        XCTAssertEqual(rig.clock.sleeping, [])
+        // And the switch itself, off and on.
+        rig.interruptionBegan()
+        await rig.deliver()
+        player.appDidEnterBackground()
+        player.appWillEnterForeground()
+        await settle { !self.rig.clock.sleeping.isEmpty }
+        player.turnOff(second)
+        await rig.deliver()
+        XCTAssertEqual(rig.clock.sleeping, [])
+    }
+
     func testAnInterruptionThatDoesNotSayResumeTurnsTheSwitchOff() async {
         let (source, _) = playing()
         rig.interruptionBegan()
@@ -717,5 +787,28 @@ final class VNCSoundSessionTests: XCTestCase {
         XCTAssertEqual(rig.session.take(), SoundRig.starts)
         XCTAssertEqual(session.state, .connected)
         XCTAssertTrue(session.soundOn)
+    }
+
+    /// A call is answered, the app goes away, its monitors are let go, and
+    /// nobody ever says that the interruption is over.
+    func testAnInterruptionWithoutAnEndDoesNotLeaveTheSwitchOnInSilence() async {
+        let (session, _) = open()
+        session.setSoundOn(true)
+        rig.interruptionBegan()
+        await rig.deliver()
+        manager.appDidEnterBackground()
+        session.suspend()
+        manager.appWillEnterForeground()
+        session.retry()
+        built.last!.comeUp()
+        XCTAssertTrue(session.hasSound)
+        await rig.deliver()
+        rig.clock.releaseSleeps()
+        await rig.deliver()
+        XCTAssertEqual(session.soundOn, rig.player.isPlaying, "the speaker says On and nothing is heard")
+        XCTAssertFalse(session.soundOn)
+        XCTAssertNil(built.last!.sound)
+        session.setSoundOn(true)
+        XCTAssertTrue(rig.player.isPlaying, "one tap brings it back")
     }
 }

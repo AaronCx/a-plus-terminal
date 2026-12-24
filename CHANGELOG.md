@@ -13,8 +13,8 @@ In the first build after 83:
   the iPhone, along with whatever else is playing there, for one monitor at a
   time. It pauses during a call, while you dictate, and in the background
   unless a pop-out is up, and then comes back. When you unplug your headphones
-  it goes off. The sound is played and nothing else: it is never recorded,
-  stored or sent.
+  it goes off, and so it does when iOS never reports the end of a call. The
+  sound is played and nothing else: it is never recorded, stored or sent.
 
 In the first build after 81, App Store and TestFlight alike:
 
