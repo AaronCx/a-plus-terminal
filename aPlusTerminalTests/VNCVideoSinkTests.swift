@@ -216,12 +216,11 @@ final class VNCVideoSinkTests: XCTestCase {
                 renderer.attach(source: next)
                 // A connection takes a while.
                 clock.now += 1
-                renderer.videoPictureDidArrive(try makeVideoPicture(40, 20, y: 90, timeStamp: 5), source: next)
-                // The delay that the video before it needed is still there. On
-                // its own a picture waits 50 ms for it, and no longer.
-                var outcome = VNCVideoPresenter.Outcome.nothingNew
-                for _ in 0..<4 where outcome == .nothingNew { outcome = try await refresh(renderer, view) }
-                XCTAssertEqual(outcome, .drawn(place), label)
+                let first = try makeVideoPicture(width: 40, strips: [20], timeStamp: 5,
+                                                 hostTime: .init(stream: 2, seconds: 0)) { _, _ in VideoTexel(y: 90) }
+                renderer.videoPictureDidArrive(first, source: next)
+                // The delay that the video before it needed is not its own.
+                try await expect(.drawn(place), renderer, view, label)
             } else {
                 let feed = try PlainSurfaceFeed(renderer: renderer, width: 40, height: 20)
                 XCTAssertEqual(renderer.showsVideo, pictures > 0, label)
@@ -230,6 +229,44 @@ final class VNCVideoSinkTests: XCTestCase {
                 XCTAssertFalse(renderer.showsVideo, label)
             }
         } }
+    }
+
+    /// The next connection's first picture is late, as they are, and the network
+    /// is as good as before. What follows is on the glass as soon as it was.
+    func testALateFirstPictureOfTheNextConnectionDelaysNothing() async throws {
+        let renderer = try makeRenderer()
+        let view = try makeView()
+        var delays: [TimeInterval] = []
+        for stream in 1...2 {
+            let source = NSObject()
+            renderer.attach(source: source)
+            let begin = clock.now
+            // Each is 5 ms on its way. The second stream's first took 105, and
+            // what was behind it came with it.
+            let arrivals = (0..<90).map { begin + max(Double($0) / 60 + 0.005, stream == 2 ? 0.105 : 0) }
+            var next = 0
+            for tick in 1...90 {
+                try await glass.handedOver()
+                let now = begin + Double(tick) / 60
+                while next < arrivals.count, arrivals[next] <= now {
+                    clock.now = arrivals[next]
+                    let time = RemoteVideoPicture.HostTime(stream: stream, seconds: Double(next) / 60)
+                    renderer.videoPictureDidArrive(
+                        try makeVideoPicture(width: 40, strips: [20], hostTime: time) { _, _ in VideoTexel(y: 90) },
+                        source: source)
+                    next += 1
+                }
+                clock.now = now
+                glass.refresh(at: now)
+                renderer.videoRefreshBegins()
+                _ = renderer.presentVideo(in: view, for: VNCVideoRefresh(timestamp: now), shownAt: place, placing: { _ in place })
+            }
+            delays.append(try XCTUnwrap(telemetry.snapshot().videoPace).delay)
+            renderer.detach(source: source)
+            clock.now += 0.3
+        }
+        XCTAssertLessThan(delays[0], 0.025)
+        XCTAssertEqual(delays[1], delays[0], accuracy: 0.017, "a refresh at the most")
     }
 
     // MARK: Pictures are kept as long as needed and no longer

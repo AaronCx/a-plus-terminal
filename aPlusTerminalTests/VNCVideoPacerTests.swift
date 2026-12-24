@@ -371,7 +371,9 @@ final class VNCVideoPacerTests: XCTestCase {
     }
 
     /// `misses`: whether the main thread is too busy for this refresh.
-    private func play(_ scene: Scene, link: Double = 60, phase: Double = 0.3,
+    /// `restart`: from here on the host's pictures are a new stream, which
+    /// counts from 0.
+    private func play(_ scene: Scene, link: Double = 60, phase: Double = 0.3, restart: TimeInterval = .infinity,
                       misses: (Int) -> Bool = { _ in false }) -> Seen {
         var pacer = VNCVideoPacer<Int>()
         var seen = Seen()
@@ -381,8 +383,9 @@ final class VNCVideoPacerTests: XCTestCase {
             let now = first + (Double(tick) + phase) / link
             if misses(tick) { continue }
             while next < scene.pictures.count, scene.pictures[next].at <= now {
-                seen.dropped += pacer.add(next, host: scene.pictures[next].host, byteCount: scene.byteCount,
-                                          at: scene.pictures[next].at)
+                let (host, at) = scene.pictures[next], isNew = host >= restart
+                seen.dropped += pacer.add(next, host: isNew ? host - restart : host, stream: isNew ? 2 : 1,
+                                          byteCount: scene.byteCount, at: at)
                 next += 1
                 seen.mostWaiting = max(seen.mostWaiting, pacer.waiting.count)
                 seen.mostBytes = max(seen.mostBytes, pacer.waiting.reduce(0) { $0 + $1.byteCount })
@@ -583,6 +586,87 @@ final class VNCVideoPacerTests: XCTestCase {
             let behind = behind(play(start), start)
             XCTAssertLessThan(behind[2...].max() ?? 1, 0.045, "\(late) s late: \(behind)")
             XCTAssertLessThan(behind[6...].max() ?? 1, 0.036, "\(late) s late: \(behind)")
+        }
+    }
+
+    /// The same when a later stream begins, because another display is chosen
+    /// or the connection is a new one, however long nothing came before it.
+    func testALateFirstPictureOfALaterStreamBuysNoDelay() {
+        for gap in [0.3, 2, 30] {
+            for late in [0.05, 0.1, 0.3] {
+                var random = Random(state: 20)
+                let begin = 10 + gap
+                let two = scene("two streams", host(begin + 8).filter { $0 < 10 || $0 >= begin }) {
+                    ($0 >= begin ? max(0, begin + late - $0) : 0) + jitter(0.003, &random)
+                }
+                let label = "\(late) s late after \(gap) s"
+                let seen = play(two, restart: begin)
+                let behind = Array(behind(seen, two)[Int(begin * 2)...])
+                XCTAssertGreaterThan(behind.count, 10, label)
+                XCTAssertLessThan(behind[2...].max() ?? 1, 0.045, "\(label): \(behind)")
+                XCTAssertLessThan(behind[6...].max() ?? 1, 0.036, "\(label): \(behind)")
+            }
+        }
+    }
+
+    /// The price of that: on a bad network the delay has to be found again. It
+    /// is there within a second, and costs a few pictures.
+    func testALaterStreamFindsItsDelayAgain() {
+        for seed in 1...4 as ClosedRange<UInt64> {
+            var random = Random(state: seed)
+            let held = pauses(21, &random)
+            let two = scene("two streams", host(20.3).filter { $0 < 10 || $0 >= 10.3 }) { held($0) + jitter(0.003, &random) }
+            let seen = play(two, phase: Double(seed) / 5, restart: 10.3)
+            let behind = behind(seen, two)
+            XCTAssertGreaterThan(behind[23..<40].min() ?? 0, 0.075, "\(behind)")
+            let came = two.pictures.filter { $0.host > 10 }.count, shown = seen.shown.filter { $0.host > 10 }.count
+            XCTAssertLessThan(came - shown, 15, "of \(came)")
+        }
+    }
+
+    /// The host may begin to count anew in the middle of work. While pictures of
+    /// the old stream wait, the network is still the same one: nothing is
+    /// forgotten, and it costs about one picture.
+    func testANewStreamInTheMiddleOfWorkCostsAPicture() {
+        var lost = 0, count = 0
+        for seed in 1...4 as ClosedRange<UInt64> {
+            var random = Random(state: seed)
+            let held = pauses(30, &random)
+            let work = scene("work", host(30)) { held($0) + jitter(0.003, &random) }
+            let usual = play(work).shown.count
+            for restart in stride(from: 5, to: 25, by: 0.5) {
+                let less = usual - play(work, restart: restart).shown.count
+                XCTAssertLessThan(less, 10, "seed \(seed), at \(restart) s")
+                lost += less
+                count += 1
+            }
+        }
+        XCTAssertLessThan(Double(lost) / Double(count), 1.5)
+    }
+
+    /// A picture is taken, a new stream begins, and only then it turns out that
+    /// the picture cannot be drawn. It waits in front of the new ones, wherever
+    /// the two streams count, and none of those is lost for it.
+    func testAPictureThatIsPutBackBeforeANewStream() throws {
+        for (old, new) in [(0.0, 0.0), (5_000, 0), (0, 7_000)] {
+            var pacer = VNCVideoPacer<Int>()
+            var shown: [Int] = []
+            for index in 0..<120 {
+                let tick = Double(index) * Self.refresh
+                let host = index < 60 ? old + tick : new + tick - 1
+                // The first of the new stream came early, see below.
+                if index != 60 { XCTAssertEqual(pacer.add(index, host: host, stream: index < 60 ? 1 : 2, at: tick + 0.005), 0) }
+                let choice = pacer.choose(at: tick + 0.01)
+                if index == 59 {
+                    XCTAssertEqual(pacer.add(60, host: new, stream: 2, at: tick + 0.011), 0)
+                    XCTAssertEqual(pacer.putBack(try XCTUnwrap(choice.next)), 0)
+                } else if let next = choice.next {
+                    shown.append(next.picture)
+                }
+            }
+            XCTAssertEqual(shown, shown.sorted(), "from \(old) to \(new)")
+            XCTAssertGreaterThanOrEqual(shown.count, 119, "from \(old) to \(new)")
+            XCTAssertEqual(shown.suffix(60), ArraySlice(60..<120), "from \(old) to \(new)")
         }
     }
 
