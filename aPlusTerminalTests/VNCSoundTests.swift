@@ -448,6 +448,63 @@ final class VNCSoundPlayerTests: XCTestCase {
         XCTAssertEqual(buffer.waiting, waiting)
         list.unsafeMutablePointer.pointee.mNumberBuffers = 2
     }
+
+    /// Each pause ends in a new output on the same buffer, which still holds
+    /// the last frame from before. The device was silent meanwhile, so the
+    /// new output begins at silence, whatever waits and however few frames
+    /// the device asks for.
+    func testANewOutputBeginsAtSilenceOnAUsedBuffer() {
+        /// What becomes of the buffer meanwhile, and whether anything of
+        /// before is left to be heard.
+        let pauses: [(String, (RemoteSoundBuffer) -> Void, goesOn: Bool)] = [
+            ("a short one", { Self.write(4_800, to: $0) }, true),
+            ("one longer than may wait", { Self.write(12_000, to: $0) }, true),
+            ("one until there is no more room", { for _ in 0..<40 { Self.write(480, to: $0) } }, true),
+            ("a new connection", { $0.clear() }, false),
+        ]
+        for (name, pause, goesOn) in pauses {
+            let buffer = RemoteSoundBuffer()
+            Self.write(4_000, to: buffer)
+            let before = Self.render(VNCSoundRender.block(reading: buffer), calls: 30)
+            XCTAssertEqual(before.last, 0.5, name)
+            pause(buffer)
+            let after = Self.render(VNCSoundRender.block(reading: buffer), calls: 30)
+            XCTAssertEqual(after[0], 0, name)
+            let steps = zip([0] + after, after).map { abs($1 - $0) }
+            XCTAssertLessThan(steps.max()!, 0.01, "\(name): a jump clicks")
+            XCTAssertEqual(after.last, goesOn ? 0.5 : 0, name)
+            if !goesOn {
+                XCTAssertLessThan(after.max()!, 0.02, "\(name): nothing of the held frame is heard")
+            }
+        }
+    }
+
+    /// A tone without a wave: every jump in what comes out is the output's.
+    private static func write(_ frames: Int, to buffer: RemoteSoundBuffer) {
+        [Float](repeating: 0.5, count: frames * 2).withUnsafeBufferPointer { buffer.write($0) }
+    }
+
+    /// What `block` gives in so many calls of 64 frames each, into memory:
+    /// the left side, after a look that the right one is the same.
+    private static func render(_ block: AVAudioSourceNodeRenderBlock, calls: Int) -> [Float] {
+        let frames = 64
+        let left = UnsafeMutablePointer<Float>.allocate(capacity: frames)
+        let right = UnsafeMutablePointer<Float>.allocate(capacity: frames)
+        let list = AudioBufferList.allocate(maximumBuffers: 2)
+        defer { left.deallocate(); right.deallocate(); free(list.unsafeMutablePointer) }
+        for (index, side) in [left, right].enumerated() {
+            side.initialize(repeating: 9, count: frames)
+            list[index] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(frames * 4), mData: side)
+        }
+        var silent = ObjCBool(false), time = AudioTimeStamp(), given = [Float]()
+        for _ in 0..<calls {
+            XCTAssertEqual(block(&silent, &time, UInt32(frames), list.unsafeMutablePointer), noErr)
+            let sides = [left, right].map { Array(UnsafeBufferPointer(start: $0, count: frames)) }
+            XCTAssertEqual(sides[0], sides[1])
+            given += sides[0]
+        }
+        return given
+    }
 }
 
 /// The switch of a monitor's session, what it hands its backend, and what

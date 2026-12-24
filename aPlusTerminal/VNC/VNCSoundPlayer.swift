@@ -315,11 +315,12 @@ final class VNCSoundEngine: VNCSoundOutput {
 /// What runs on the audio thread. On its own, outside every class: a closure
 /// made in a main-actor type would belong to the main actor.
 enum VNCSoundRender {
-    /// Fills one buffer for each channel. It holds the sound buffer and
-    /// nothing else, and must stay without locks, allocations and arrays:
-    /// `RemoteSoundBuffer.read` is made for that.
+    /// Fills one buffer for each channel. It holds the sound buffer and its
+    /// own beginning and nothing else, and must stay without locks,
+    /// allocations and arrays: `RemoteSoundBuffer.read` is made for that.
     static func block(reading buffer: RemoteSoundBuffer) -> AVAudioSourceNodeRenderBlock {
-        { isSilence, _, frames, output in
+        let beginning = VNCSoundBeginning()
+        return { isSilence, _, frames, output in
             let channels = UnsafeMutableAudioBufferListPointer(output)
             // Left and right. The number itself, and not the package's name
             // for it: the first look at a global can take a lock.
@@ -329,7 +330,44 @@ enum VNCSoundRender {
                 return kAudioUnitErr_FormatNotSupported
             }
             isSilence.pointee = ObjCBool(!buffer.read(left: left, right: right, frames: Int(frames)))
+            beginning.fadeIn(left: left, right: right, frames: Int(frames))
             return noErr
+        }
+    }
+}
+
+/// The first 10 ms of one output, which fade in from silence. After a pause
+/// the output is new and the buffer is not: that one goes on from the last
+/// frame it gave before, while the device has been silent, and the jump would
+/// be a click. The buffer lets go of that frame within 2 ms, so next to
+/// nothing of it is left when no sound follows.
+private final class VNCSoundBeginning {
+    /// The frames given so far. Behind a pointer, because Swift checks each
+    /// access to a variable of a class while the program runs, and the audio
+    /// thread needs none of that.
+    private let given: UnsafeMutablePointer<Int>
+
+    init() {
+        given = .allocate(capacity: 1)
+        given.initialize(to: 0)
+    }
+
+    deinit {
+        given.deallocate()
+    }
+
+    /// The audio thread's, for each piece it is about to give.
+    func fadeIn(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) {
+        let length = 480
+        var frame = 0
+        while frame < frames, given.pointee < length {
+            let time = Float(given.pointee) / Float(length)
+            // Begins and ends level, like the buffer's own seams.
+            let share = time * time * (3 - 2 * time)
+            left[frame] *= share
+            right[frame] *= share
+            given.pointee += 1
+            frame += 1
         }
     }
 }
