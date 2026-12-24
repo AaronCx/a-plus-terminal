@@ -16,6 +16,14 @@ In the first build after 83:
   When you unplug your headphones it goes off, and so it does when iOS never
   reports the end of a call. The sound is played and nothing else: it is never
   recorded, stored or sent.
+- **Monitor: a Mac's video on an uneven network** (TestFlight builds, with
+  "Encrypted (new)"). On a weak Wi-Fi nothing arrives for about a tenth of a
+  second, again and again, and then everything at once. The app then skipped
+  about one picture in five and showed the others at an uneven pace. Now it
+  holds them back a little and shows them at the pace at which the Mac took
+  them. What you do shows up to about 0.12 seconds later for it, only for as
+  long as the network is that uneven. So far this was tried on recordings of two
+  sessions, and not on an iPhone.
 
 In the first build after 81, App Store and TestFlight alike:
 
