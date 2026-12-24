@@ -338,6 +338,93 @@ final class VNCVideoSinkTests: XCTestCase {
         XCTAssertNotNil(telemetry.snapshot().videoPace, "the delay is reported")
     }
 
+    /// What waits has a bound in bytes, and the pacer goes by what it is told:
+    /// of nine pictures that come at once all wait at 1920 by 1080, and four at
+    /// 3840 by 2160.
+    func testTheMemoryOfWhatWaitsHasABound() throws {
+        for (width, height, dropped) in [(1920, 1080, 0), (3840, 2160, 5)] {
+            telemetry.reset()
+            let renderer = try makeRenderer()
+            let source = NSObject()
+            renderer.attach(source: source)
+            // One buffer for all of them, which nobody draws.
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_444YpCbCr8BiPlanarFullRange, nil, &buffer)
+            let strip = RemoteVideoPicture.Strip(pixels: try XCTUnwrap(buffer), firstRow: 0, rowCount: height)
+            for index in 0..<9 {
+                let picture = try XCTUnwrap(RemoteVideoPicture(
+                    pixelWidth: width, pixelHeight: height, strips: [strip], matrix: .itu709, timeStamp: UInt32(index),
+                    arrivalTime: 0, hostTime: .init(stream: 1, seconds: Double(index) / 60)))
+                renderer.videoPictureDidArrive(picture, source: source)
+            }
+            XCTAssertEqual(telemetry.totals().video, .init(decoded: 9, dropped: dropped), "\(width) by \(height)")
+        }
+    }
+
+    /// The pacer has to know when a refresh began and how long it lasts, and
+    /// the telemetry what the pacer says. So one that is asked directly, with
+    /// the same arrivals, always gives the same answer: here every fifth
+    /// picture brings the four before it.
+    func testThePacerIsToldTheRefreshAndTheTelemetryItsPace() async throws {
+        for link in [30.0, 60, 120] {
+            telemetry.reset()
+            let renderer = try makeRenderer()
+            let view = try makeView()
+            let source = NSObject()
+            renderer.attach(source: source)
+            var pacer = VNCVideoPacer<Int>()
+            var next = 0, drawn = 0
+            let begin = clock.now
+            for tick in 1...Int(link) {
+                try await glass.handedOver()
+                let refresh = VNCVideoRefresh(timestamp: begin + Double(tick) / link, target: begin + Double(tick + 1) / link)
+                while begin + Double(next / 5 * 5 + 4) / 60 + 0.003 <= refresh.timestamp {
+                    clock.now = begin + Double(next / 5 * 5 + 4) / 60 + 0.003
+                    let picture = try makeVideoPicture(40, 20, y: 90, timeStamp: UInt32(next), host: Double(next) / 60)
+                    renderer.videoPictureDidArrive(picture, source: source)
+                    _ = pacer.add(next, hostTime: picture.hostTime, byteCount: 40 * 20 * 3, at: clock.now)
+                    next += 1
+                }
+                // The drawing begins a little later than the refresh.
+                clock.now = refresh.timestamp + 0.002
+                glass.refresh(at: clock.now)
+                renderer.videoRefreshBegins()
+                pacer.refreshBegins()
+                let choice = pacer.take(at: refresh.timestamp, refresh: refresh.duration)
+                let outcome = renderer.presentVideo(in: view, for: refresh, shownAt: place, placing: { _ in place })
+                XCTAssertEqual(outcome, choice.next == nil ? .nothingNew : .drawn(place), "\(link) a second, refresh \(tick)")
+                guard choice.next != nil else { continue }
+                drawn += 1
+                XCTAssertEqual(telemetry.snapshot().videoPace, pacer.pace, "\(link) a second, refresh \(tick)")
+            }
+            XCTAssertGreaterThan(drawn, link == 30 ? 24 : 48, "\(link) a second")
+        }
+    }
+
+    /// The layer has no drawable after all. The picture waits on and goes out
+    /// at the next refresh, or is let go there for one that is due by then.
+    func testAPictureThatGotNoDrawableIsNotLost() async throws {
+        for step in [1, 2] {
+            telemetry.reset()
+            let renderer = try makeRenderer()
+            let view = try makeView()
+            let source = NSObject()
+            renderer.attach(source: source)
+            try await showOneAndHoldUp(2, step: step, renderer, view, from: source)
+            TestGlass(device: try XCTUnwrap(renderer.metal).device, maximum: 0).takeOver(view.metalLayer)
+            try await expect(.busy, renderer, view)
+            XCTAssertEqual(telemetry.totals().video.dropped, 0)
+            XCTAssertFalse(renderer.consumerWillIdle(), "it waits on")
+            glass.takeOver(view.metalLayer)
+            try await expect(.drawn(place), renderer, view)
+            if step == 2 { try await expect(.drawn(place), renderer, view, "the second one, in its turn") }
+            try await expect(.nothingNew, renderer, view)
+            let counts = telemetry.totals().video
+            XCTAssertEqual(counts.shown, step == 2 ? 3 : 2)
+            XCTAssertEqual(counts.dropped, step == 2 ? 0 : 1)
+        }
+    }
+
     /// Pictures from the backend's thread while the main thread draws: every
     /// one is accounted for.
     func testArrivingOnAnotherThreadWhileDrawing() async throws {
