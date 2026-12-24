@@ -601,9 +601,10 @@ final class VNCSoundPlayerTests: XCTestCase {
         var silent = ObjCBool(false), time = AudioTimeStamp(), given = [Float]()
         for _ in 0..<calls {
             XCTAssertEqual(block(&silent, &time, UInt32(frames), list.unsafeMutablePointer), noErr)
-            let sides = [left, right].map { Array(UnsafeBufferPointer(start: $0, count: frames)) }
-            XCTAssertEqual(sides[0], sides[1])
-            given += sides[0]
+            let onTheLeft = [Float](UnsafeMutableBufferPointer(start: left, count: frames))
+            let onTheRight = [Float](UnsafeMutableBufferPointer(start: right, count: frames))
+            XCTAssertEqual(onTheLeft, onTheRight)
+            given += onTheLeft
         }
         return given
     }
