@@ -404,6 +404,23 @@ final class VNCVideoSinkTests: XCTestCase {
         try await expect(.drawn(place), renderer, view, "a still picture too is drawn again")
     }
 
+    /// The pictures that wait are let go in the background, whether or not
+    /// somebody counts them.
+    func testTheBackgroundHoldsOnePictureWithoutTelemetryToo() async throws {
+        struct Held { weak var pixels: CVPixelBuffer? }
+        let renderer = try makeRenderer()
+        renderer.frameTelemetry = nil
+        let view = try makeView()
+        let source = NSObject()
+        renderer.attach(source: source)
+        var held: [Held] = []
+        try await showOneAndHoldUp(5, renderer, view, from: source) { held.append(Held(pixels: $0.strips[0].pixels)) }
+        XCTAssertEqual(held.filter { $0.pixels != nil }.count, 5, "the control: they wait")
+        renderer.setGPUAllowed(false)
+        try await waitUntil("only the newest is held") { held.filter { $0.pixels != nil }.count == 1 }
+        XCTAssertNotNil(held.last?.pixels)
+    }
+
     // MARK: Stills
 
     /// The pop-out gets the video, five a second at most, off the backend's
