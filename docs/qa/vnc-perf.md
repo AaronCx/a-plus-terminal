@@ -94,7 +94,7 @@ grep 'VNCPERF: {' <the xcodebuild log>
 | video in, shown | `videoDecodedPerSec`, `videoShownPerSec` | Pictures of a video stream that came from the decoder, and those that were on the glass. The shown ones count as presented frames too. The overlay has the video lines only once the connection has sent video. |
 | video dropped, doubled | `videoDroppedPerSec`, `videoDoubledPerSec` | Pictures let go without being shown, and refreshes that showed a picture once more because the next one was late (not when the host sent none for more than a tenth of a second). |
 | video age | `videoAgeMeanMs`, `videoAgeMaxMs` | From the arrival of a picture's first byte to the refresh that showed it. The simulator does not tell when that was: there it is the end of the GPU's work. |
-| video delay, late | `videoDelayMs`, `videoLateMs`, `videoLateMaxMs` | How much longer than the quickest one every picture is made to take, so that uneven arrivals are shown evenly (`VNCVideoPacer`), and how late they come: the third latest of the last twenty quarters of a second, and the latest. Pictures are lost where "late" is more than "delay", which is never more than about 128 ms, and less for a picture larger than 2560 by 1440. |
+| video delay, late | `videoDelayMs`, `videoLateMs`, `videoLateMaxMs` | How much longer than the quickest one every picture is made to take, so that uneven arrivals are shown evenly (`VNCVideoPacer`), and how late they come: the third latest of the last twenty quarters of a second, and the latest. (Where little moves these are longer than a quarter, a second at most, and none counts after ten seconds.) Pictures are lost where "late" is more than "delay", which is never more than about 128 ms, and less for a picture larger than 2560 by 1440. |
 | video silence, jitter | `videoSilenceMs`, `videoSilenceMaxMs`, `videoJitterMs` | The longest time without a packet in the last second and since the connection began, and how unevenly the packets come, as RFC 3550 counts it. |
 | video packets lost | `totalVideoPacketsLost` | Since the connection's video began, the sound's included. |
 | key pictures | `videoKeyPicturesAskedPerSec`, `totalVideoKeyPicturesAsked`, `totalVideoKeyPicturesCame` | Whole new pictures asked for, by reason, and those that came. Each is large, and until it comes the video stands. The overlay shows the three most frequent reasons: "lost" (packets), "unfinished" (the rest of a picture did not come in time), "end lost" (the last packets before the screen stood still), "left out" (the Mac did not send a part), "decoder late", "decoder error", "unreadable" and "no beginning". |
@@ -635,12 +635,14 @@ skips. What a real screen does is left to these checks, with the overlay on:
   nothing either.
 - **An uneven network:** on a weak Wi-Fi, drag a window for a minute. It moves
   evenly. "delay" goes up to the size of "late" within two seconds, and is back
-  below 40 ms some eight seconds after the network got better. One screenshot of
-  the overlay says what holds the rest back: "video in" (the Mac or the network
-  sends no more), "dropped" (the app), "late" above "delay" (longer pauses than
-  can be evened out), or key pictures and their reason.
-- **The hand:** the same with a window that follows the finger. Is the delay in
-  the way? Compare with build 83, which held back one picture at most.
+  below 40 ms some eight seconds after the network got better, or ten if you
+  only type or click. One screenshot of the overlay says what holds the rest
+  back: "video in" (the Mac or the network sends no more), "dropped" (the app),
+  "late" above "delay" (longer pauses than can be evened out), or key pictures
+  and their reason.
+- **The hand:** the same with a window that follows the finger, and then with
+  typing: a letter waits less than 70 ms when nothing else moves. Is the delay
+  in the way? Compare with build 83, which held back one picture at most.
 - **The last place wins:** zoomed in, move the pointer to the edge and stop.
   The picture stands where the pointer and the taps say it is, and stays there.
 - **No wait:** the same while video moves: "shown" stays at 60, and the pointer

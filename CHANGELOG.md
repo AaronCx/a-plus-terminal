@@ -21,9 +21,9 @@ In the first build after 83:
   second, again and again, and then everything at once. The app then skipped
   about one picture in five and showed the others at an uneven pace. Now it
   holds them back a little and shows them at the pace at which the Mac took
-  them. What you do shows up to about 0.12 seconds later for it, only for as
-  long as the network is that uneven. So far this was tried on recordings of two
-  sessions, and not on an iPhone.
+  them. What you do shows up to about 0.12 seconds later for it, while the
+  network is that uneven and for up to ten seconds afterwards. So far this was
+  tried on recordings of two sessions, and not on an iPhone.
 - **Monitor telemetry overlay** (TestFlight builds, Settings, Diagnostics). For a
   Mac's video it now also says how long pictures are held back, how late they
   come, the longest silence of the network, how many packets were lost, and how
