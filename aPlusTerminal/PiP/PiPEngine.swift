@@ -36,7 +36,7 @@ enum PiPPixelBufferPool {
 ///
 /// Review guardrails baked in (brief §5): PiP starts only from `start()`
 /// (the toolbar tap) or the system's auto-inline flag; the audio session is
-/// touched exclusively between willStart and didStop.
+/// active for it only between willStart and didStop (`AudioSessionOwner`).
 @MainActor
 final class PiPEngine: NSObject {
     static var isSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
@@ -44,6 +44,7 @@ final class PiPEngine: NSObject {
     private let log = Logger(subsystem: "com.aaroncx.aplusterminal", category: "pip")
     private let displayLayer = AVSampleBufferDisplayLayer()
     private let coalescer: PiPFrameCoalescer
+    private let audioSession: AudioSessionOwner
     private var controller: AVPictureInPictureController?
     private var containerView: UIView?
     private var pool: CVPixelBufferPool?
@@ -61,8 +62,9 @@ final class PiPEngine: NSObject {
     /// transaction right after this returns.
     var onRestore: ((UUID) -> Void)?
 
-    init(minFrameInterval: TimeInterval = 0.1) {
+    init(minFrameInterval: TimeInterval = 0.1, audioSession: AudioSessionOwner? = nil) {
         self.coalescer = PiPFrameCoalescer(minInterval: minFrameInterval)
+        self.audioSession = audioSession ?? .shared
         super.init()
         coalescer.render = { [weak self] in self?.renderAndEnqueue() }
     }
@@ -79,7 +81,7 @@ final class PiPEngine: NSObject {
         // willStart), so the "session active only while PiP is live"
         // guardrail holds.
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
+            try audioSession.armPopOut()
         } catch {
             log.error("pip: setCategory at arm failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -141,6 +143,7 @@ final class PiPEngine: NSObject {
         coalescer.cancel()
         source?.detach()
         source = nil
+        audioSession.disarmPopOut()
         controller?.canStartPictureInPictureAutomaticallyFromInline = false
     }
 
@@ -160,6 +163,7 @@ final class PiPEngine: NSObject {
         containerView = nil
         pool = nil
         poolSize = nil
+        audioSession.disarmPopOut()
         if isActive {
             deactivateAudioSession()
             isActive = false
@@ -260,12 +264,11 @@ final class PiPEngine: NSObject {
     /// interrupted. ACTIVATION happens only here, between willStart and
     /// didStop (brief §3.2/§5) — the "engine never constructed when the
     /// toggle is off" guarantee plus this pairing keeps the audio session
-    /// untouched outside a live pop-out.
+    /// inactive outside a live pop-out, unless dictation needs it
+    /// (`AudioSessionOwner`).
     private func activateAudioSession() {
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, options: [.mixWithOthers])
-            try session.setActive(true)
+            try audioSession.activate(for: .popOut)
             log.info("pip: audio session activated (.playback, .mixWithOthers)")
         } catch {
             log.error("pip: audio session activation failed: \(error.localizedDescription, privacy: .public)")
@@ -274,7 +277,7 @@ final class PiPEngine: NSObject {
 
     private func deactivateAudioSession() {
         do {
-            try AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+            try audioSession.deactivate(for: .popOut)
             log.info("pip: audio session deactivated")
         } catch {
             log.error("pip: audio session deactivation failed: \(error.localizedDescription, privacy: .public)")

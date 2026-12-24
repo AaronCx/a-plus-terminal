@@ -29,11 +29,16 @@ final class DictationEngine {
     nonisolated var audioLevel: Float { levelLock.withLock { _audioLevel } }
 
     private let audioEngine = AVAudioEngine()
+    private let audioSession: AudioSessionOwner
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     /// Set when we deliberately end audio / stop, so the recognizer's expected
     /// post-stop cancellation error isn't surfaced as a failure.
     private var intentionallyStopped = false
+
+    init(audioSession: AudioSessionOwner? = nil) {
+        self.audioSession = audioSession ?? .shared
+    }
 
     func start() async {
         guard state != .listening else { return }
@@ -68,9 +73,7 @@ final class DictationEngine {
         self.request = request
 
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
+            try audioSession.activate(for: .dictation)
 
             let inputNode = audioEngine.inputNode
             let format = inputNode.outputFormat(forBus: 0)
@@ -156,7 +159,7 @@ final class DictationEngine {
         audioEngine.inputNode.removeTap(onBus: 0)
         request?.endAudio()
         levelLock.withLock { _audioLevel = 0 }
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        try? audioSession.deactivate(for: .dictation)
     }
 
     nonisolated private func storeLevel(_ value: Float) {
