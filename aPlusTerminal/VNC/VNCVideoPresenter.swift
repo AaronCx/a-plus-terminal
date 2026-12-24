@@ -373,7 +373,9 @@ final class VNCVideoPresenter: @unchecked Sendable {
 
         var choice = VNCVideoPacer<Picture>.Choice()
         if hasNew, let refresh {
-            choice = withLock { pacer.take(at: refresh.timestamp, refresh: refresh.duration) }
+            let pace: VNCVideoPace?
+            (choice, pace) = withLock { (pacer.take(at: refresh.timestamp, refresh: refresh.duration), pacer.pace) }
+            if let pace { telemetry?.recordVideoPace(pace) }
         }
         telemetry?.recordVideo(VNCFrameTelemetry.VideoCounts(dropped: choice.dropped, doubled: choice.doubled))
         let next = choice.next?.picture ?? again
