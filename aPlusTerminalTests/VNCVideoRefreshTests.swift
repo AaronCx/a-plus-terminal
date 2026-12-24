@@ -278,9 +278,10 @@ final class VNCVideoRefreshTests: XCTestCase {
 
     // MARK: Drawables that are really in use
 
-    /// The glass is late: at the tick all three drawables are in use, two on
-    /// their way and one on the glass. Nobody waits. The drawing goes out in
-    /// the same refresh, as soon as one comes back, and no picture is lost.
+    /// As on an iPhone, where a drawing takes two refreshes to the glass: at
+    /// the tick all three drawables are in use, two on their way and one on
+    /// the glass. Nobody waits. The drawing goes out in the same refresh, as
+    /// soon as one comes back, and no picture is lost.
     func testALateDrawableIsNotWaitedForAndCostsNoPicture() async throws {
         for _ in 0..<3 {
             try sendPicture()
@@ -295,9 +296,10 @@ final class VNCVideoRefreshTests: XCTestCase {
             if index > 0 {
                 XCTAssertEqual(glass.drawables.count, before, "none is free, refresh \(index)")
                 glass.refresh(at: clock.now - Self.refresh)
+                // No layout pass from here: UIKit's own would come with the
+                // next refresh, and a third of the pictures would be lost.
                 for _ in 0..<100 where glass.drawables.count == before {
                     try await Task.sleep(nanoseconds: 1_000_000)
-                    canvas.layoutIfNeeded()
                 }
             }
             XCTAssertEqual(glass.drawables.count, before + 1, "drawn in its own refresh, \(index)")

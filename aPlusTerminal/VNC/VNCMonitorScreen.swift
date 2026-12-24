@@ -1010,7 +1010,9 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         if showsVideo {
             // Not here: something may still move the canvas in this turn (a
             // finger, the pointer, a bounce, the keyboard). The layout pass
-            // that ends the turn knows the last place and draws once.
+            // that ends the turn knows the last place and draws once, or, with
+            // no drawable free, the one when the first comes back
+            // (`drawableHandler`).
             renderer.videoRefreshBegins()
             videoRefresh = VNCVideoRefresh(timestamp: timestamp, target: target)
             setNeedsLayout()
@@ -1171,12 +1173,19 @@ final class VNCCanvasScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRe
         videoEndedAt = nil
     }
 
-    /// A drawable has come back for which this refresh's drawing waits.
+    /// A drawable has come back for which this refresh's drawing waits: it
+    /// goes out now. On an iPhone that is how every picture of a steady video
+    /// goes out: a drawing takes two refreshes to the glass, which says so
+    /// just after the tick, so at the tick all drawables are in use. Left to
+    /// UIKit's next layout pass, which comes with the next refresh, every
+    /// third picture was lost.
     /// Built nonisolated: the glass answers on a thread of Metal's.
     private nonisolated static func drawableHandler(for canvas: VNCCanvasScrollView) -> @Sendable () -> Void {
         { [weak canvas] in
             Task { @MainActor in
-                if canvas?.videoRefresh != nil { canvas?.setNeedsLayout() }
+                guard let canvas, canvas.videoRefresh != nil else { return }
+                canvas.setNeedsLayout()
+                canvas.layoutIfNeeded()
             }
         }
     }
