@@ -26,9 +26,10 @@ protocol VNCSoundOutput: AnyObject {
 }
 
 /// Plays the sound of one monitor, and knows when it must not: during a call,
-/// while dictation has the microphone, and while the app is in the background
-/// with no pop-out. Then it pauses and comes back by itself. The sound is
-/// played and nothing else: it is never recorded, stored or sent.
+/// while dictation has the microphone, while the pop-out that shows the
+/// monitor is paused, and while the app is in the background with no pop-out.
+/// Then it pauses and comes back by itself. The sound is played and nothing
+/// else: it is never recorded, stored or sent.
 ///
 /// It turns the person's switch off only where coming back by itself would
 /// surprise them: when the headphones are gone, when the system does not say
@@ -66,6 +67,7 @@ final class VNCSoundPlayer {
         didSet { if !isInterrupted { waitForEnd?.cancel() } }
     }
     private var appIsAway = false
+    private var popOutIsPaused = false
     private(set) var isPlaying = false
     private var restart: Task<Void, Never>?
     private var waitForEnd: Task<Void, Never>?
@@ -91,8 +93,10 @@ final class VNCSoundPlayer {
         self.source = source
         self.buffer = buffer
         arrives = true
-        // They want it now, whatever the system last said.
+        // They want it now, whatever the system last said, and whatever they
+        // did to a pop-out before.
         isInterrupted = false
+        popOutIsPaused = false
         listen()
         if let before, before !== source {
             before.playerLetGoOfSound()
@@ -110,6 +114,14 @@ final class VNCSoundPlayer {
     func setArrives(_ arrives: Bool, for source: any VNCSoundSource) {
         guard self.source === source else { return }
         self.arrives = arrives
+        update()
+    }
+
+    /// The pause button of the pop-out that shows this one. In the background
+    /// it is the only control the person has.
+    func setPopOutPaused(_ paused: Bool, for source: any VNCSoundSource) {
+        guard self.source === source else { return }
+        popOutIsPaused = paused
         update()
     }
 
@@ -145,7 +157,7 @@ final class VNCSoundPlayer {
 
     /// Starts or pauses, from what is known now.
     private func update() {
-        let plays = buffer != nil && arrives && !isInterrupted
+        let plays = buffer != nil && arrives && !isInterrupted && !popOutIsPaused
             && !audioSession.isActive(for: .dictation)
             && (!appIsAway || audioSession.isActive(for: .popOut))
         guard plays != isPlaying else { return }

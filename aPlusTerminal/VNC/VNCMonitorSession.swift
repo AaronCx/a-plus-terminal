@@ -916,6 +916,11 @@ final class VNCMonitorSession: Identifiable, Hashable {
         }
     }
 
+    /// The pop-out that shows this monitor was paused, goes on, or is gone.
+    func popOutPaused(_ paused: Bool) {
+        soundPlayer?.setPopOutPaused(paused, for: self)
+    }
+
     /// Whether the host's sound arrives, from the backend's capabilities
     /// now: they change with the kind of session, so this is read again with
     /// every report of it and at `.connected`.

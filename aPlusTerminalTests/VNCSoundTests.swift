@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import CoreAudio
 import RemoteCore
 import XCTest
@@ -417,6 +418,37 @@ final class VNCSoundPlayerTests: XCTestCase {
         XCTAssertEqual(rig.session.take(), ["off+notify"])
     }
 
+    /// In front and in the background alike.
+    func testAPausedPopOutPausesItUntilItGoesOn() throws {
+        let (source, _) = playing()
+        player.setPopOutPaused(true, for: FakeSoundSource())
+        XCTAssertEqual(rig.session.take(), [], "a pop-out that shows another monitor")
+        player.setPopOutPaused(true, for: source)
+        XCTAssertEqual(rig.session.take(), SoundRig.ends)
+        XCTAssertTrue(source.isOn)
+        player.setArrives(false, for: source)
+        player.setArrives(true, for: source)
+        XCTAssertEqual(rig.session.take(), [], "a new connection does not end the pause")
+        player.setPopOutPaused(false, for: source)
+        XCTAssertEqual(rig.session.take(), SoundRig.starts)
+
+        try rig.owner.activate(for: .popOut)
+        player.appDidEnterBackground()
+        player.setPopOutPaused(true, for: source)
+        XCTAssertEqual(rig.session.take(), ["stop"], "the pop-out keeps its session")
+        player.setPopOutPaused(false, for: source)
+        XCTAssertEqual(rig.session.take(), SoundRig.starts)
+    }
+
+    func testASwitchTurnedOnOverAPausedPopOutPlays() {
+        let (source, _) = playing()
+        player.setPopOutPaused(true, for: source)
+        player.turnOff(source)
+        _ = rig.session.take()
+        player.turnOn(source, buffer: RemoteSoundBuffer())
+        XCTAssertEqual(rig.session.take(), SoundRig.starts, "what they did last counts")
+    }
+
     func testDictationPausesItFirstAndItComesBackWhenDictationEnds() throws {
         let (source, _) = playing()
         try rig.owner.activate(for: .dictation)
@@ -810,5 +842,55 @@ final class VNCSoundSessionTests: XCTestCase {
         XCTAssertNil(built.last!.sound)
         session.setSoundOn(true)
         XCTAssertTrue(rig.player.isPlaying, "one tap brings it back")
+    }
+
+    /// What the engine does to the source of a pop-out, without a pop-out.
+    func testAPopOutsPauseReachesTheMonitorItShows() {
+        let (shown, _) = open(mac("mini"))
+        let (other, _) = open(mac("studio"))
+        let popOut = VNCFrameSource(session: shown)
+        other.setSoundOn(true)
+        popOut.followSuspended = true
+        XCTAssertTrue(rig.player.isPlaying, "the sound of a monitor it does not show")
+        popOut.followSuspended = false
+        shown.setSoundOn(true)
+        popOut.followSuspended = true
+        XCTAssertFalse(rig.player.isPlaying)
+        XCTAssertTrue(shown.soundOn)
+        // The window shows something else from here on.
+        popOut.detach()
+        XCTAssertTrue(rig.player.isPlaying)
+    }
+
+    /// The pause button of the pop-out's window, from AVKit's call on: it is
+    /// the only control there is while the app is in the background.
+    func testThePopOutsPauseButtonPausesTheSoundWithThePicture() throws {
+        try XCTSkipUnless(PiPEngine.isSupported, "arming does nothing without Picture in Picture")
+        let (session, _) = open()
+        session.setSoundOn(true)
+        let engine = PiPEngine(audioSession: rig.owner)
+        let controller = AVPictureInPictureController(contentSource: .init(
+            sampleBufferDisplayLayer: AVSampleBufferDisplayLayer(), playbackDelegate: engine))
+        manager.pipKeepsProcessAlive = { engine.isActive }
+        engine.arm(source: VNCFrameSource(session: session), autoStartOnAppSwitch: false)
+        engine.pictureInPictureControllerWillStartPictureInPicture(controller)
+        engine.pictureInPictureControllerDidStartPictureInPicture(controller)
+        manager.appDidEnterBackground()
+        XCTAssertTrue(rig.player.isPlaying)
+
+        engine.pictureInPictureController(controller, setPlaying: false)
+        XCTAssertTrue(engine.pictureInPictureControllerIsPlaybackPaused(controller))
+        XCTAssertFalse(rig.player.isPlaying, "the picture stands still and the sound goes on")
+        XCTAssertTrue(session.soundOn)
+        engine.pictureInPictureController(controller, setPlaying: true)
+        XCTAssertTrue(rig.player.isPlaying)
+
+        // Closed while it is paused: in front the monitor is heard again.
+        engine.pictureInPictureController(controller, setPlaying: false)
+        engine.pictureInPictureControllerDidStopPictureInPicture(controller)
+        XCTAssertFalse(rig.player.isPlaying)
+        manager.appWillEnterForeground()
+        XCTAssertTrue(rig.player.isPlaying)
+        engine.invalidate()
     }
 }
