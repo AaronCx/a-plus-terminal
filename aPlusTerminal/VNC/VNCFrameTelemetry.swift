@@ -40,6 +40,19 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         }
     }
 
+    /// What the backend measured of the network that video comes over
+    /// (`RemoteStatsSink.backendDidMeasureVideo`).
+    struct VideoNetwork: Equatable {
+        /// Its last figures. The counts are since the connection's video began.
+        var stats: RemoteVideoStats
+        /// Key pictures asked for since the figures before, a second earlier.
+        var keyPicturesAskedLately = 0
+        /// The longest silence of all figures.
+        var longestSilenceMs = 0.0
+
+        var keyPicturesAsked: Int { stats.keyPicturesRequested.values.reduce(0, +) }
+    }
+
     /// Rates over the last `Core.window` seconds.
     struct Snapshot: Equatable {
         /// FramebufferUpdate messages per second.
@@ -77,6 +90,11 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         var video = VideoCounts()
         var videoAgeMeanMs = 0.0
         var videoAgeMaxMs = 0.0
+        /// The delay that evens video out, and how late its pictures come: as
+        /// it was when the last one went out. Nil before the first.
+        var videoPace: VNCVideoPace?
+        /// Nil until the backend tells.
+        var videoNetwork: VideoNetwork?
         /// Name of the encoding with the most rectangles in the window,
         /// "none" when there were none.
         var dominantEncoding = VNCFrameTelemetry.noEncodingName
@@ -136,6 +154,8 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         private var presentWaits: [PresentWait] = []
         private var serverFrames: [TimeInterval] = []
         private var videoEvents: [VideoEvent] = []
+        private var videoPace: VNCVideoPace?
+        private var videoNetwork: VideoNetwork?
         /// The frame index the marker showed at the last end of an update,
         /// and the last index a present counted.
         private var markerIndex: Int?
@@ -217,9 +237,22 @@ final class VNCFrameTelemetry: @unchecked Sendable {
             sums.video += counts
         }
 
+        mutating func recordVideoPace(_ pace: VNCVideoPace) {
+            videoPace = pace
+        }
+
+        mutating func recordVideoNetwork(_ stats: RemoteVideoStats) {
+            var network = VideoNetwork(stats: stats)
+            network.keyPicturesAskedLately = max(0, network.keyPicturesAsked - (videoNetwork?.keyPicturesAsked ?? 0))
+            network.longestSilenceMs = max(stats.longestSilenceMilliseconds, videoNetwork?.longestSilenceMs ?? 0)
+            videoNetwork = network
+        }
+
         mutating func snapshot(at now: TimeInterval) -> Snapshot {
             dropExpired(at: now)
             var result = Snapshot()
+            result.videoPace = videoPace
+            result.videoNetwork = videoNetwork
             var decodeSum = 0.0
             var decodeMax = 0.0
             var readWaitSum = 0.0
@@ -356,6 +389,13 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         let now = clock()
         core.recordVideo(counts, age: age, at: now)
         for _ in 0..<counts.shown { core.recordPresentedFrame(at: now) }
+    }
+
+    /// The delay video has now, at each picture that goes out.
+    func recordVideoPace(_ pace: VNCVideoPace) {
+        lock.lock()
+        defer { lock.unlock() }
+        core.recordVideoPace(pace)
     }
 
     /// How long one present waited for the framebuffer.
@@ -516,6 +556,7 @@ extension VNCFrameTelemetry.Report {
             lines.append("video \(snapshot.video.decoded) in  \(snapshot.video.shown) shown")
             lines.append("dropped \(snapshot.video.dropped)  doubled \(snapshot.video.doubled)")
             lines.append(String(format: "age %.1f ms (max %.1f)", snapshot.videoAgeMeanMs, snapshot.videoAgeMaxMs))
+            lines += videoWayLines
         }
         // Only while a perf run reads the test server's frame marker.
         if readsFrameMarker {
@@ -541,6 +582,41 @@ extension VNCFrameTelemetry.Report {
             lines.append(String(lastNote.prefix(80)))
         }
         return lines
+    }
+
+    /// What holds video back, or could: how unevenly it comes and what evening
+    /// it out costs, and what the network lost. For one screenshot.
+    private var videoWayLines: [String] {
+        var lines: [String] = []
+        if let pace = snapshot.videoPace {
+            lines.append(String(format: "delay %.0f ms  late %.0f ms (max %.0f)", pace.delay * 1000, pace.lateness * 1000,
+                                pace.latest * 1000))
+        }
+        guard let network = snapshot.videoNetwork else { return lines }
+        let stats = network.stats
+        lines.append(String(format: "silence %.0f ms (max %.0f)", stats.longestSilenceMilliseconds, network.longestSilenceMs))
+        lines.append(String(format: "packets lost \(stats.packetsLost)  jitter %.1f ms", stats.jitterMilliseconds))
+        lines.append("key pictures \(network.keyPicturesAsked) asked (\(network.keyPicturesAskedLately)/s)"
+            + "  \(stats.keyPicturesReceived) came")
+        // By reason, the most frequent first. Three fit the width.
+        let reasons = stats.keyPicturesRequested.sorted { ($1.value, $0.key.rawValue) < ($0.value, $1.key.rawValue) }
+        if !reasons.isEmpty {
+            lines.append(reasons.prefix(3).map { "\($0.value) \(Self.name(of: $0.key))" }.joined(separator: "  "))
+        }
+        return lines
+    }
+
+    private static func name(of reason: RemoteVideoStats.KeyPictureReason) -> String {
+        switch reason {
+        case .packetsMissing: return "lost"
+        case .pictureUnfinished: return "unfinished"
+        case .streamEndMissing: return "end lost"
+        case .partLeftOut: return "left out"
+        case .decoderFellBehind: return "decoder late"
+        case .decoderRefused: return "decoder error"
+        case .unreadable: return "unreadable"
+        case .noBeginning: return "no beginning"
+        }
     }
 
     /// What the FPS counter shows: new pictures put on screen in the last
@@ -609,6 +685,16 @@ extension VNCFrameTelemetry.Report {
         let totalVideoShown: Int
         let totalVideoDropped: Int
         let totalVideoDoubled: Int
+        let videoDelayMs: Double
+        let videoLateMs: Double
+        let videoLateMaxMs: Double
+        let videoSilenceMs: Double
+        let videoSilenceMaxMs: Double
+        let videoJitterMs: Double
+        let videoKeyPicturesAskedPerSec: Int
+        let totalVideoPacketsLost: Int
+        let totalVideoKeyPicturesAsked: [String: Int]
+        let totalVideoKeyPicturesCame: Int
 
         init(_ report: VNCFrameTelemetry.Report) {
             func rounded(_ value: Double, places: Double) -> Double {
@@ -658,6 +744,19 @@ extension VNCFrameTelemetry.Report {
             totalVideoShown = totals.video.shown
             totalVideoDropped = totals.video.dropped
             totalVideoDoubled = totals.video.doubled
+            let pace = snapshot.videoPace ?? VNCVideoPace()
+            videoDelayMs = rounded(pace.delay * 1000, places: 100)
+            videoLateMs = rounded(pace.lateness * 1000, places: 100)
+            videoLateMaxMs = rounded(pace.latest * 1000, places: 100)
+            let network = snapshot.videoNetwork
+            videoSilenceMs = rounded(network?.stats.longestSilenceMilliseconds ?? 0, places: 100)
+            videoSilenceMaxMs = rounded(network?.longestSilenceMs ?? 0, places: 100)
+            videoJitterMs = rounded(network?.stats.jitterMilliseconds ?? 0, places: 100)
+            videoKeyPicturesAskedPerSec = network?.keyPicturesAskedLately ?? 0
+            totalVideoPacketsLost = network?.stats.packetsLost ?? 0
+            totalVideoKeyPicturesAsked = Dictionary(uniqueKeysWithValues: (network?.stats.keyPicturesRequested ?? [:])
+                .map { ($0.key.rawValue, $0.value) })
+            totalVideoKeyPicturesCame = network?.stats.keyPicturesReceived ?? 0
         }
     }
 }
@@ -734,6 +833,12 @@ extension VNCFrameTelemetry: RemoteStatsSink {
 
     func backendDidNote(_ diagnostic: RemoteDiagnostic) {
         recordNote(diagnostic)
+    }
+
+    func backendDidMeasureVideo(_ stats: RemoteVideoStats) {
+        lock.lock()
+        defer { lock.unlock() }
+        core.recordVideoNetwork(stats)
     }
 }
 #endif

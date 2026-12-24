@@ -24,6 +24,10 @@ In the first build after 83:
   them. What you do shows up to about 0.12 seconds later for it, only for as
   long as the network is that uneven. So far this was tried on recordings of two
   sessions, and not on an iPhone.
+- **Monitor telemetry overlay** (TestFlight builds, Settings, Diagnostics). For a
+  Mac's video it now also says how long pictures are held back, how late they
+  come, the longest silence of the network, how many packets were lost, and how
+  often a whole new picture was asked for, and why.
 
 In the first build after 81, App Store and TestFlight alike:
 

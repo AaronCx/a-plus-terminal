@@ -298,6 +298,7 @@ final class VNCVideoSinkTests: XCTestCase {
         XCTAssertTrue(renderer.consumerWillIdle())
         try await refresh(renderer, view)
         XCTAssertEqual(telemetry.totals().video, .init(decoded: 4, shown: 4, dropped: 0, doubled: 6 + 2))
+        XCTAssertNotNil(telemetry.snapshot().videoPace, "the delay is reported")
     }
 
     /// Pictures from the backend's thread while the main thread draws: every
