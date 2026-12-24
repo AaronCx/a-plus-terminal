@@ -4,7 +4,8 @@ import UIKit
 /// PiP surface for a VNC monitor: the latest remote frame, aspect-fit into
 /// the buffer (CoreGraphics downscale), throttled to at most 5 fps while the
 /// pop-out is active (brief §4.3) via its own coalescer ahead of the
-/// engine's. System pause freezes the frame and badges it.
+/// engine's. System pause freezes the frame and badges it, and a beta build
+/// pauses the monitor's sound with it.
 @MainActor
 final class VNCFrameSource: PiPFrameSource {
     private weak var session: VNCMonitorSession?
@@ -31,6 +32,9 @@ final class VNCFrameSource: PiPFrameSource {
         didSet {
             guard followSuspended != oldValue else { return }
             frozenFrame = followSuspended ? session?.lastFrame : nil
+            #if MESHYY
+            session?.popOutPaused(followSuspended)
+            #endif
         }
     }
 
@@ -175,5 +179,8 @@ final class VNCFrameSource: PiPFrameSource {
         onInvalidate = nil
         onDetach?()
         onDetach = nil
+        // The window shows something else from now on, or is gone: nobody
+        // could end this pause any more.
+        followSuspended = false
     }
 }
