@@ -23,7 +23,9 @@ final class VNCVideoRefreshTests: XCTestCase {
     private var counts: VNCFrameTelemetry.VideoCounts { telemetry.totals().video }
 
     override func setUp() async throws {
-        guard let metal = VNCMetalContext.shared else { throw XCTSkip("no Metal device here") }
+        guard let device = VNCMetalContext.shared?.device else { throw XCTSkip("no Metal device here") }
+        let gpu = TestCommandQueue(try XCTUnwrap(device.makeCommandQueue()))
+        let metal = VNCMetalContext(device: device, commandQueue: gpu.queue)
         let renderer = VNCFramebufferRenderer(metal: metal, clock: { [clock] in clock.now }, scheduleAfter: { _, _ in })
         renderer.frameTelemetry = telemetry
         feed = try PlainSurfaceFeed(renderer: renderer, width: 1920, height: 1080)
@@ -46,6 +48,29 @@ final class VNCVideoRefreshTests: XCTestCase {
         pictures += 1
         renderer.videoPictureDidArrive(
             try makeVideoPicture(96, 54, y: 80, timeStamp: pictures, arrivalTime: clock.now), source: feed.source)
+    }
+
+    /// The glass of the plain picture, on which a drawable comes two
+    /// refreshes after it was handed over, as on an iPhone.
+    private func makePlainGlass() throws -> TestGlass {
+        let device = try XCTUnwrap(renderer.metal).device
+        let plain = TestGlass(device: device, takes: 2 * Self.refresh - 0.002, clock: clock)
+        plain.takeOver(canvas.metalView.metalLayer)
+        return plain
+    }
+
+    /// The tick of a refresh that begins a moment later.
+    private func tick(_ glass: TestGlass) {
+        clock.now += Self.refresh
+        glass.refreshIsComing(at: clock.now)
+        canvas.presentFrame(at: clock.now, target: clock.now + Self.refresh)
+        canvas.layoutIfNeeded()
+    }
+
+    /// One whole update of the plain picture.
+    private func updateSurface(_ number: Int) {
+        feed.write(VNCPixelRect(x: 0, y: 0, width: 8, height: 8), pattern: rendererTestPattern(seed: number))
+        feed.endUpdate()
     }
 
     private func handedOver() async throws {
@@ -311,6 +336,21 @@ final class VNCVideoRefreshTests: XCTestCase {
         try await turn()
         XCTAssertEqual(glass.waits, 0)
         XCTAssertEqual(counts, .init(decoded: 33, shown: 33, dropped: 0, doubled: 0))
+    }
+
+    /// The picture of every other monitor, on the same iPhone: an update at
+    /// every refresh is drawn at every refresh. Two drawables were too few:
+    /// one is on the glass and the other two refreshes away from it.
+    func testAPlainPictureIsDrawnAtEveryRefreshToo() async throws {
+        let plain = try makePlainGlass()
+        for index in 1...30 {
+            updateSurface(index)
+            tick(plain)
+            try await plain.handedOver()
+            plain.refresh(at: clock.now)
+            XCTAssertEqual(plain.drawables.count, index, "refresh \(index)")
+        }
+        XCTAssertEqual(plain.waits, 0, "never for longer than until the refresh begins")
     }
 
     /// The glass says nothing at all (it is off, or the app is on its way

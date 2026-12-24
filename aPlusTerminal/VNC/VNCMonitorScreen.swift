@@ -1531,7 +1531,10 @@ final class VNCMetalLayerView: UIView {
         layer.pixelFormat = .bgra8Unorm
         // The drawable is a blit destination, not only a render target.
         layer.framebufferOnly = false
-        layer.maximumDrawableCount = 2
+        // One is on the glass and two are on their way: an iPhone takes two
+        // refreshes for a drawing. With two in all it shows 30 a second, and
+        // `nextDrawable()` holds the main thread for a refresh each time.
+        layer.maximumDrawableCount = 3
         layer.presentsWithTransaction = false
         // Until a session's first picture says otherwise (the renderer sets
         // it with each picture).

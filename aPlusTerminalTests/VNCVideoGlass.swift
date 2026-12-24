@@ -22,10 +22,16 @@ final class TestGlass: @unchecked Sendable {
     private var queued: [(number: Int, time: CFTimeInterval)] = []
     private var shown: Int?
     private var waitCount = 0
+    /// How long a drawable takes to the glass at the least, by this clock.
+    private let takes: CFTimeInterval
+    private let clock: RendererTestClock?
+    private var coming: CFTimeInterval?
 
-    init(device: MTLDevice, maximum: Int = 3) {
+    init(device: MTLDevice, maximum: Int = 3, takes: CFTimeInterval = 0, clock: RendererTestClock? = nil) {
         self.device = device
         self.maximum = maximum
+        self.takes = takes
+        self.clock = clock
     }
 
     /// Makes `layer` hand out this glass's drawables from now on.
@@ -52,7 +58,12 @@ final class TestGlass: @unchecked Sendable {
         }
     }
 
-    /// How often a real layer would have kept the main thread waiting.
+    /// The refresh at `time` begins a moment after the tick: whoever finds no
+    /// drawable free waits for it, and for no later one.
+    func refreshIsComing(at time: CFTimeInterval) { withLock { coming = time } }
+
+    /// How often a real layer would have kept the main thread waiting, and
+    /// for longer than until a refresh that `refreshIsComing` announced.
     var waits: Int { withLock { waitCount } }
     var inUseCount: Int { withLock { inUse.count } }
 
@@ -62,6 +73,13 @@ final class TestGlass: @unchecked Sendable {
             pixelFormat: layer.pixelFormat, width: Int(size.width), height: Int(size.height), mipmapped: false)
         descriptor.usage = [.renderTarget, .shaderRead]
         guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+        let maximum = min(self.maximum, layer.maximumDrawableCount)
+        let soon = withLock { () -> CFTimeInterval? in
+            guard inUse.count >= maximum else { return nil }
+            defer { coming = nil }
+            return coming
+        }
+        if let soon { refresh(at: soon) }
         return withLock {
             guard inUse.count < maximum else {
                 waitCount += 1
@@ -75,7 +93,8 @@ final class TestGlass: @unchecked Sendable {
     }
 
     fileprivate func queue(_ number: Int, at time: CFTimeInterval) {
-        withLock { queued.append((number, time)) }
+        let soonest = clock.map { $0.now + takes } ?? 0
+        withLock { queued.append((number, max(time, soonest))) }
     }
 
     /// The display's refresh at `time`: the last drawable that is due goes on
@@ -278,6 +297,11 @@ final class TestCommandBuffer: NSObject, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         handlers.append(block)
+    }
+
+    /// The real one asks more of a drawable than a `TestDrawable` can do.
+    @objc(presentDrawable:) func present(_ drawable: MTLDrawable) {
+        real.addScheduledHandler { _ in drawable.present() }
     }
 
     @objc func commit() {
