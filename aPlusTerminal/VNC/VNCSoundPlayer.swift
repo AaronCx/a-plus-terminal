@@ -32,7 +32,8 @@ protocol VNCSoundOutput: AnyObject {
 ///
 /// It turns the person's switch off only where coming back by itself would
 /// surprise them: when the headphones are gone, when the system does not say
-/// after an interruption that the app may go on, and when it cannot play.
+/// after an interruption that the app may go on, or never says that it is
+/// over, and when it cannot play.
 @MainActor
 final class VNCSoundPlayer {
     /// How long it waits after the output has changed before it starts again.
@@ -42,6 +43,12 @@ final class VNCSoundPlayer {
     /// sound on the loudspeaker until the second turns it off. A choice, not
     /// a measurement.
     static let settling: TimeInterval = 0.25
+    /// How long it waits for the end of an interruption once the app is back
+    /// from the background. The system does not promise to report one, and
+    /// without it the switch would be on and nothing heard, for good. After a
+    /// call the report can come a moment behind the app, so not at once. A
+    /// choice, not a measurement.
+    static let overdue: TimeInterval = 3
 
     private let output: any VNCSoundOutput
     private let audioSession: AudioSessionOwner
@@ -54,10 +61,14 @@ final class VNCSoundPlayer {
     private var buffer: RemoteSoundBuffer?
     /// The host's sound reaches the buffer now.
     private var arrives = false
-    private var isInterrupted = false
+    /// The system has said that an interruption began, and not that it ended.
+    private var isInterrupted = false {
+        didSet { if !isInterrupted { waitForEnd?.cancel() } }
+    }
     private var appIsAway = false
     private(set) var isPlaying = false
     private var restart: Task<Void, Never>?
+    private var waitForEnd: Task<Void, Never>?
     private var observers: [any NSObjectProtocol] = []
 
     init(output: (any VNCSoundOutput)? = nil,
@@ -106,12 +117,28 @@ final class VNCSoundPlayer {
 
     func appDidEnterBackground() {
         appIsAway = true
+        waitForEnd?.cancel()
         update()
     }
 
+    /// Called each time the app is active again, also when only a banner or
+    /// Control Centre lay over it.
     func appWillEnterForeground() {
+        let wasAway = appIsAway
         appIsAway = false
         update()
+        if wasAway, isInterrupted { expectTheEnd() }
+    }
+
+    /// The end of an interruption may never be reported. Then the switch goes
+    /// off, and one tap brings the sound back. It does not play by itself: a
+    /// call may still be going on, and the system would let it play over one.
+    private func expectTheEnd() {
+        let sleep = sleep
+        waitForEnd = Task { @MainActor [weak self] in
+            guard (try? await sleep(Self.overdue)) != nil, !Task.isCancelled else { return }
+            self?.letGo()
+        }
     }
 
     // MARK: Playing
@@ -166,6 +193,8 @@ final class VNCSoundPlayer {
 
     private func forget() {
         pause()
+        // Nobody listens for its end from here on.
+        isInterrupted = false
         source = nil
         buffer = nil
         for observer in observers { center.removeObserver(observer) }
