@@ -44,7 +44,8 @@ struct VNCVideoPace: Equatable {
 /// 7. A picture on its own, such as a letter that was typed, does not wait for
 ///    its place longer than it takes to know that no other follows.
 /// 8. A jump of the host's time, or a new stream, is joined on where the old
-///    time would have been.
+///    time would have been. With a new stream the network is learned anew,
+///    unless pictures of the old one wait.
 ///
 /// A refresh is known by when it began (`now`). What is drawn for it comes on
 /// the glass some time later, which is the same for every refresh and so
@@ -169,6 +170,9 @@ struct VNCVideoPacer<Picture> {
                       at now: TimeInterval) -> Int {
         let host = hostTime?.seconds ?? now
         var time = host + shift
+        // The first picture of any stream is late. Joined on as if it were in
+        // time, it would make all the others look quick.
+        if hostTime?.stream != stream, waiting.isEmpty { slices = [] }
         if let newest, hostTime?.stream != stream || time < newest.time - Self.jump || now - time < least - Self.jump {
             shift += newest.time + max(now - newest.arrivedAt, 0.001) - time
             time = host + shift
