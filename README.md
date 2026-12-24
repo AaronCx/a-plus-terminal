@@ -40,7 +40,7 @@ You need an iPhone running iOS 26 or later and a computer you can reach over SSH
 
 ## On `develop`
 
-The 1.0.5 development line adds a live Monitor keyboard, trackpad and touch modes, and a floating controls menu. Builds with iPhone Duo laptop mode can put the keyboard below the fold. In TestFlight builds, a Mac's screen can also arrive as encrypted video, at up to 60 pictures a second on the same network.
+The 1.0.5 development line adds a live Monitor keyboard, trackpad and touch modes, and a floating controls menu. Builds with iPhone Duo laptop mode can put the keyboard below the fold. In TestFlight builds, a Mac's screen can also arrive as encrypted video, at up to 60 pictures a second on the same network. With the video comes the Mac's sound: it is off until you tap the speaker in the controls menu, and it is only played, never recorded, stored or sent.
 
 With agent notifications enabled, a terminal bell or a supported notification sequence can trigger a local alert while the app is running. Tap the alert to open the session. The 1.0.4 release shows agent status without posting these alerts.
 

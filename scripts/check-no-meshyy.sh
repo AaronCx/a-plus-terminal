@@ -28,8 +28,9 @@
 #      PlusARD, our own Apple Screen Sharing client, every symbol, type name
 #      and string of the module, its Mac monitor switch (its Settings label
 #      and its type, VNCMacBackendChoice) and what the Monitor shows only for
-#      it (the Displays menu, the card's offer of plain VNC), until 6f makes
-#      it the Mac's default. PlusRFB, our own VNC client, is in both builds and is not
+#      it (the Displays menu, the speaker for the Mac's sound and all that
+#      plays it, the card's offer of plain VNC), until 6f makes it the Mac's
+#      default. PlusRFB, our own VNC client, is in both builds and is not
 #      looked for. The switch between two VNC clients that build 80 had, and
 #      the third-party client behind it, are in no build any more;
 #   3. no Meshyy framework or file anywhere in the bundle;
@@ -110,6 +111,8 @@ copy_needles+=("Mac monitor backend" "Monitor VNC backend")
 # is looked for below. 6f deletes these with the PlusARD needles.
 copy_needles+=("Try VNC without encryption" "monitor.tryUnencrypted"
                "All Displays" "One Display" "Encrypted (new)")
+# The label of the pill's speaker, 18 bytes, so it also holds on an archive.
+copy_needles+=("Sound from the Mac")
 # Distinctive enough to match in any case — also catches prose such as a
 # privacy-policy paragraph about "the optional scroll trace". The rest are the
 # scroll trace's type/symbol names (ScrollTrace*, scrollTrace*, the tracer, the
@@ -132,6 +135,11 @@ icase_needles+=("vncfpscounter")
 # only PlusARD feeds. RemoteCore's own names for it (RemoteVideoPicture,
 # videoPictureDidArrive, canShowVideo) are in both builds.
 icase_needles+=("vncvideo")
+# What plays a Mac's sound (VNCSoundPlayer and the types beside it), which
+# only PlusARD brings. RemoteCore's buffer for it (RemoteSoundBuffer) is in
+# both builds, and so is the owner of the audio session, without its third
+# user. 6f deletes this one and the speaker's label too.
+icase_needles+=("vncsound")
 # PlusARD is linked into the beta target only until 6f makes it the Mac's
 # default: the module's name (in every one of its symbols and type names) and
 # the Mac monitor switch's type and key (VNCMacBackendChoice,

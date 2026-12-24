@@ -5,6 +5,17 @@ unreleased work accumulates at the top.
 
 ## Unreleased
 
+In the first build after 83:
+
+- **Monitor: hear the Mac** (TestFlight builds, with "Encrypted (new)"). While
+  a Mac's screen arrives as video, the controls menu has a speaker. It is off
+  in every monitor you open, until you tap it. The Mac's sound then plays on
+  the iPhone, along with whatever else is playing there, for one monitor at a
+  time. It pauses during a call, while you dictate, and in the background
+  unless a pop-out is up, and then comes back. When you unplug your headphones
+  it goes off. The sound is played and nothing else: it is never recorded,
+  stored or sent.
+
 In the first build after 81, App Store and TestFlight alike:
 
 - **Monitor: a Mac's picture no longer freezes.** In build 81 it could stand
@@ -19,8 +30,7 @@ In the first build after 81, App Store and TestFlight alike:
   over a tunnel or with a Mac that does not offer it, the ordinary picture
   stays. After a short gap in the network, or when the Mac's display slept, the
   video goes on by itself. Quality "Fast" shows no video. The request says
-  nothing about your phone: no model, no iOS version, no name. Sound is not
-  played yet.
+  nothing about your phone: no model, no iOS version, no name.
 - **Monitor: stronger colours from a Mac** (TestFlight builds, with "Encrypted
   (new)"). A Mac sends its colours for a wide-colour screen; the app now shows
   them that way instead of a little dull.
