@@ -81,7 +81,7 @@ packages:
   # two lines below. Never commit that (scripts/check-deps.sh refuses it).
   PlusRemote:
     url: https://github.com/AaronCx/a-plus-vnc.git
-    exactVersion: "0.3.0"
+    exactVersion: "0.3.1"
 # The app target's body lives in a template so the App Store candidate can be
 # the SAME app minus meshyy (brief 1.0.4 §1: App Review tests the uploaded
 # binary, and guideline 2.3.1 forbids dormant features, so a runtime "off"
