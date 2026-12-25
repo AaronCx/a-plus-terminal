@@ -5,6 +5,15 @@ unreleased work accumulates at the top.
 
 ## Unreleased
 
+In the first build after 84:
+
+- **Monitor: a Mac's video keeps moving when much changes at once** (TestFlight
+  builds, with "Encrypted (new)"). A Mac then leaves parts out of some pictures,
+  mostly in the lower half. The app took each of them for a loss: it stood still
+  until the Mac had sent a whole new picture. Now it goes on, and the part that
+  was left out shows what was there before until the Mac sends it, in tests with
+  a Mac within about half a second.
+
 In the first build after 83:
 
 - **Monitor: hear the Mac** (TestFlight builds, with "Encrypted (new)"). While
