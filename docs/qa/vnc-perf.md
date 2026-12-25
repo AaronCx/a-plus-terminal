@@ -25,7 +25,9 @@ the sections on RoyalVNC stay as they were measured:
 - When it is on, a small panel on the Monitor screen shows the numbers for
   the last second. They are measured on the phone and nothing leaves it.
 - **FPS counter**, the switch above it, shows only the panel's "presented fps",
-  as one number. With both on, the Monitor shows the panel.
+  as one number. With both on, the Monitor shows the panel. On a still screen a
+  Mac's video goes on with some 40 pictures a second, each like the one before,
+  so a number below 60 is no fault there.
 - The panel's last line shows the framebuffer size, the monitor's Quality preset and
   the backend that is running: `vnc`, or `screen-sharing` for a Mac monitor
   when Settings → Diagnostics → **Mac monitor backend** is Encrypted (new)
@@ -97,7 +99,8 @@ grep 'VNCPERF: {' <the xcodebuild log>
 | video delay, late | `videoDelayMs`, `videoLateMs`, `videoLateMaxMs` | How much longer than the quickest one every picture is made to take, so that uneven arrivals are shown evenly (`VNCVideoPacer`), and how late they come: the third latest of the last twenty quarters of a second, and the latest. (Where little moves these are longer than a quarter, a second at most, and none counts after ten seconds.) Pictures are lost where "late" is more than "delay", which is never more than about 128 ms, and less for a picture larger than 2560 by 1440. |
 | video silence, jitter | `videoSilenceMs`, `videoSilenceMaxMs`, `videoJitterMs` | The longest time without a packet in the last second and since the connection began, and how unevenly the packets come, as RFC 3550 counts it. |
 | video packets lost | `totalVideoPacketsLost` | Since the connection's video began, the sound's included. |
-| key pictures | `videoKeyPicturesAskedPerSec`, `totalVideoKeyPicturesAsked`, `totalVideoKeyPicturesCame` | Whole new pictures asked for, by reason, and those that came. Each is large, and until it comes the video stands. The overlay shows the three most frequent reasons: "lost" (packets), "unfinished" (the rest of a picture did not come in time), "end lost" (the last packets before the screen stood still), "left out" (the Mac did not send a part), "decoder late", "decoder error", "unreadable" and "no beginning". |
+| key pictures | `videoKeyPicturesAskedPerSec`, `totalVideoKeyPicturesAsked`, `totalVideoKeyPicturesCame` | Whole new pictures asked for, by reason, and those that came. Each is large, and until it comes the video stands, but not for "left out". The overlay shows the three most frequent reasons: "lost" (packets), "unfinished" (the rest of a picture did not come in time), "end lost" (the last packets before the screen stood still), "left out" (the Mac left the same part out for a second; until build 84 any part of any picture), "decoder late", "decoder error", "unreadable" and "no beginning". |
+| video pictures cut | `totalVideoPicturesCut` | Pictures that the Mac left a part out of, since the connection's video began; the overlay has the last second too. They are shown, with the old rows in the gap, and nothing is asked for. |
 | bytes/s | `bytesPerSec` | Update data received. |
 | encodings | `encodings` | Rectangles per encoding. The overlay shows the most common one. |
 | backend | `backend` | The backend of the connection, named from the object that was built. |
