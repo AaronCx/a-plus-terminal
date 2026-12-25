@@ -13,6 +13,8 @@ In the first build after 84:
   until the Mac had sent a whole new picture. Now it goes on, and the part that
   was left out shows what was there before until the Mac sends it, in tests with
   a Mac within about half a second.
+- **Monitor telemetry overlay** (TestFlight builds, Settings, Diagnostics). It
+  also counts the pictures that a Mac left a part out of.
 
 In the first build after 83:
 

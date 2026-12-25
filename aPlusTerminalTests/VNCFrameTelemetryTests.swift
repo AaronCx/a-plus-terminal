@@ -622,6 +622,9 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
         report.snapshot.videoNetwork?.stats.keyPicturesRequested = [:]
         XCTAssertEqual(report.lines[10], "key pictures 0 asked (3/s)  336 came")
         XCTAssertEqual(report.lines[11], "1.84 MB/s  tight", "no reasons")
+        report.snapshot.videoNetwork?.stats.picturesCut = 123
+        report.snapshot.videoNetwork?.picturesCutLately = 16
+        XCTAssertEqual(report.lines[11], "pictures cut 123 (16/s)")
 
         XCTAssertEqual(VNCFrameTelemetry.Report().lines, [
             "updates 0.0/s  rects 0/s",
@@ -655,6 +658,7 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
         report.totals.video.decoded = 3_600
         report.snapshot.videoPace = Self.pace
         report.snapshot.videoNetwork = Self.network
+        report.snapshot.videoNetwork?.stats.picturesCut = 123
         let json = report.json
         XCTAssertFalse(json.contains("\n"), "one line: it is an accessibility value and a log line")
         XCTAssertFalse(json.contains(" "), "compact")
@@ -681,6 +685,7 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
             "videoDelayMs": 112.04, "videoLateMs": 96.33, "videoLateMaxMs": 131.2,
             "videoSilenceMs": 94.01, "videoSilenceMaxMs": 412.3, "videoJitterMs": 12.44,
             "videoKeyPicturesAskedPerSec": 3, "totalVideoPacketsLost": 1_210, "totalVideoKeyPicturesCame": 336,
+            "totalVideoPicturesCut": 123,
         ]
         for (key, expected) in numbers {
             let value = try XCTUnwrap((object[key] as? NSNumber)?.doubleValue, "\(key) is missing or not a number")
@@ -702,7 +707,8 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
                        "every key is accounted for above")
         // Whole numbers of things are written as integers.
         for key in ["bytesPerSec", "fbWidth", "fbHeight", "totalUpdates", "totalRects", "totalFrames", "totalBytes",
-                    "totalServerFrames", "tornMarkers", "totalVideoPacketsLost", "totalVideoKeyPicturesCame"] {
+                    "totalServerFrames", "tornMarkers", "totalVideoPacketsLost", "totalVideoKeyPicturesCame",
+                    "totalVideoPicturesCut"] {
             XCTAssertNotNil(object[key] as? Int, key)
         }
         XCTAssertTrue(json.contains(#""bytesPerSec":1840000,"#), "an integer, not 1840000.0: \(json)")
@@ -731,11 +737,13 @@ final class VNCFrameTelemetryReportTests: XCTestCase {
         for (asked, silence, lately, longest) in [(2, 40, 2, 40), (2, 300, 0, 300), (5, 20, 4, 300)] as [(Int, Double, Int, Double)] {
             stats.keyPicturesRequested[.packetsMissing] = asked
             if asked == 5 { stats.keyPicturesRequested[.partLeftOut] = 1 }
+            stats.picturesCut = asked * 10
             stats.longestSilenceMilliseconds = silence
             telemetry.backendDidMeasureVideo(stats)
             let network = try XCTUnwrap(telemetry.snapshot().videoNetwork)
             XCTAssertEqual(network.stats, stats)
             XCTAssertEqual(network.keyPicturesAskedLately, lately)
+            XCTAssertEqual(network.picturesCutLately, [2: 20, 0: 0, 4: 30][lately])
             XCTAssertEqual(network.longestSilenceMs, longest)
         }
         telemetry.recordVideoPace(Self.pace)

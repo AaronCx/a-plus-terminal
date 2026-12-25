@@ -47,6 +47,8 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         var stats: RemoteVideoStats
         /// Key pictures asked for since the figures before, a second earlier.
         var keyPicturesAskedLately = 0
+        /// Pictures that the Mac left a part out of, since then.
+        var picturesCutLately = 0
         /// The longest silence of all figures.
         var longestSilenceMs = 0.0
 
@@ -244,6 +246,7 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         mutating func recordVideoNetwork(_ stats: RemoteVideoStats) {
             var network = VideoNetwork(stats: stats)
             network.keyPicturesAskedLately = max(0, network.keyPicturesAsked - (videoNetwork?.keyPicturesAsked ?? 0))
+            network.picturesCutLately = max(0, stats.picturesCut - (videoNetwork?.stats.picturesCut ?? 0))
             network.longestSilenceMs = max(stats.longestSilenceMilliseconds, videoNetwork?.longestSilenceMs ?? 0)
             videoNetwork = network
         }
@@ -598,6 +601,9 @@ extension VNCFrameTelemetry.Report {
         lines.append(String(format: "packets lost \(stats.packetsLost)  jitter %.1f ms", stats.jitterMilliseconds))
         lines.append("key pictures \(network.keyPicturesAsked) asked (\(network.keyPicturesAskedLately)/s)"
             + "  \(stats.keyPicturesReceived) came")
+        if stats.picturesCut > 0 {
+            lines.append("pictures cut \(stats.picturesCut) (\(network.picturesCutLately)/s)")
+        }
         // By reason, the most frequent first. Three fit the width.
         let reasons = stats.keyPicturesRequested.sorted { ($1.value, $0.key.rawValue) < ($0.value, $1.key.rawValue) }
         if !reasons.isEmpty {
@@ -620,7 +626,10 @@ extension VNCFrameTelemetry.Report {
     }
 
     /// What the FPS counter shows: new pictures put on screen in the last
-    /// second. A screen on which nothing changes shows 0.
+    /// second. A screen on which nothing changes shows 0, but for a Mac's video:
+    /// it goes on then with some 40 a second, each like the one before. Nothing
+    /// here can tell that from a Mac that sends fewer while things move, so the
+    /// counter does not say which it is.
     var fpsText: String {
         String(format: "%.0f fps", snapshot.presentedPerSecond)
     }
@@ -695,6 +704,7 @@ extension VNCFrameTelemetry.Report {
         let totalVideoPacketsLost: Int
         let totalVideoKeyPicturesAsked: [String: Int]
         let totalVideoKeyPicturesCame: Int
+        let totalVideoPicturesCut: Int
 
         init(_ report: VNCFrameTelemetry.Report) {
             func rounded(_ value: Double, places: Double) -> Double {
@@ -757,6 +767,7 @@ extension VNCFrameTelemetry.Report {
             totalVideoKeyPicturesAsked = Dictionary(uniqueKeysWithValues: (network?.stats.keyPicturesRequested ?? [:])
                 .map { ($0.key.rawValue, $0.value) })
             totalVideoKeyPicturesCame = network?.stats.keyPicturesReceived ?? 0
+            totalVideoPicturesCut = network?.stats.picturesCut ?? 0
         }
     }
 }
