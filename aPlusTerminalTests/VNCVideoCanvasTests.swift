@@ -244,16 +244,19 @@ final class VNCVideoCanvasTests: XCTestCase {
         window.isHidden = false
         let canvas = makeCanvas()
         window.addSubview(canvas)
+        // From when a picture was sent, not from when this test saw that it was
+        // drawn: on a busy machine that is long after.
+        var last = CACurrentMediaTime()
         try sendPicture()
         for _ in 0..<100 where canvas.videoShownAt == nil { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertNotNil(canvas.videoShownAt, "the link drew it")
         XCTAssertEqual(canvas.displayLinkRange, CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60))
         for round in 1...2 {
-            let last = CACurrentMediaTime()
             for _ in 0..<300 where canvas.isDisplayLinkRunning { try await Task.sleep(nanoseconds: 10_000_000) }
             XCTAssertFalse(canvas.isDisplayLinkRunning, "round \(round)")
             XCTAssertGreaterThan(CACurrentMediaTime() - last, 0.4)
             let work = renderer.debugState.gpuWork
+            last = CACurrentMediaTime()
             try sendPicture(timeStamp: UInt32(round))
             for _ in 0..<100 where renderer.debugState.gpuWork == work { try await Task.sleep(nanoseconds: 10_000_000) }
             XCTAssertGreaterThan(renderer.debugState.gpuWork, work, "the picture that woke it is drawn, round \(round)")
