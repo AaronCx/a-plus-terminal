@@ -124,12 +124,24 @@ final class DuoPostureTests: XCTestCase {
         XCTAssertNil(DuoLaptopSplit.split(band: horizontal, in: .zero))
     }
 
+    /// The room kept for the bar is what the bar takes: one row on the Duo's
+    /// inner display, two on a screen as wide as a phone's.
+    func testTheRoomForTheKeyBarIsTheBarsOwnHeight() throws {
+        let split = try XCTUnwrap(DuoLaptopSplit.split(band: horizontal, in: window))
+        XCTAssertEqual(split.keyBarHeight, 52)
+        let narrow = try XCTUnwrap(DuoLaptopSplit.split(
+            band: CGRect(x: 0, y: 417, width: 402, height: 40), in: CGRect(x: 0, y: 0, width: 402, height: 874)))
+        XCTAssertEqual(narrow.keyBarHeight, 94)
+        XCTAssertTrue(narrow.fitsInput(keyboardTop: 457 + 94))
+        XCTAssertFalse(narrow.fitsInput(keyboardTop: 457 + 93))
+    }
+
     func testTheInputSideMustHoldTheKeyBarAboveTheKeyboard() throws {
         let split = try XCTUnwrap(DuoLaptopSplit.split(band: horizontal, in: window))
         XCTAssertTrue(split.fitsInput(keyboardTop: nil), "no keyboard")
         XCTAssertTrue(split.fitsInput(keyboardTop: 951), "a keyboard frame off the bottom of the screen")
-        XCTAssertTrue(split.fitsInput(keyboardTop: 495 + DuoLaptopSplit.minimumInputHeight), "keyboard right under the bar")
-        XCTAssertFalse(split.fitsInput(keyboardTop: 495 + DuoLaptopSplit.minimumInputHeight - 1), "keyboard over the bar")
+        XCTAssertTrue(split.fitsInput(keyboardTop: 495 + split.keyBarHeight), "keyboard right under the bar")
+        XCTAssertFalse(split.fitsInput(keyboardTop: 495 + split.keyBarHeight - 1), "keyboard over the bar")
         XCTAssertFalse(split.fitsInput(keyboardTop: 300), "keyboard reaching above the fold")
         // The Duo's own keyboard in the laptop pose (iOS 27.2 simulator): its
         // frame starts at the band's top edge and fills the lower half.
@@ -145,7 +157,7 @@ final class DuoPostureTests: XCTestCase {
         let split = try XCTUnwrap(DuoLaptopSplit.split(band: horizontal, in: window))
         XCTAssertEqual(split.dock(keyboardTop: nil), .belowBand, "no software keyboard")
         XCTAssertEqual(split.dock(keyboardTop: 951), .belowBand, "a keyboard frame off the bottom of the screen")
-        XCTAssertEqual(split.dock(keyboardTop: 495 + DuoLaptopSplit.minimumInputHeight), .belowBand,
+        XCTAssertEqual(split.dock(keyboardTop: 495 + split.keyBarHeight), .belowBand,
                        "keyboard right under the bar")
     }
 
@@ -156,7 +168,7 @@ final class DuoPostureTests: XCTestCase {
         // the band or under it; nil is the normal layout, where the bar rides
         // on a keyboard that is above the band.
         let split = try XCTUnwrap(DuoLaptopSplit.split(band: horizontal, in: window))
-        let bar = DuoLaptopSplit.minimumInputHeight
+        let bar = split.keyBarHeight
         for keyboardTop in stride(from: CGFloat(300), through: 600, by: 0.5) {
             switch split.dock(keyboardTop: keyboardTop) {
             case .belowBand:

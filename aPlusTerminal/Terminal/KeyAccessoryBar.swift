@@ -30,25 +30,55 @@ enum TerminalKey {
     }
 }
 
-/// One configurable slot in the accessory bar (build 14). The set and order are
-/// user-customizable in Settings; `defaultItems` reproduces the original bar.
+/// The keys that the bar can have, by the names they are stored under. Eight
+/// of them are always there. The others are on the strip that pages: which
+/// ones, and in which order, the user says in Settings.
 enum KeyBarItem: String, CaseIterable, Identifiable {
     case esc, tab, ctrl, prefix, up, down, left, right, pipe, tilde, dash, paste, attach
     case slash, ctrlC, ctrlD, home, end, pageUp, pageDown
 
     var id: String { rawValue }
 
-    /// The original bar, used as the default and by "Reset to default".
+    /// In the bar whatever the user chose, in the order they have there.
+    static let alwaysThere: [KeyBarItem] = [.esc, .tab, .ctrl, .left, .down, .up, .right, .attach]
+
+    /// What the user can put on the strip.
+    static let forTheStrip = allCases.filter { !alwaysThere.contains($0) }
+
+    /// The strip, used as the default and by "Reset to default". The first ten
+    /// are one page of a phone held upright.
     static let defaultItems: [KeyBarItem] = [
+        .prefix, .ctrlC, .ctrlD, .pipe, .tilde, .dash, .slash, .paste, .home, .end, .pageUp, .pageDown
+    ]
+
+    /// The default up to build 85, when all of the bar could be changed.
+    private static let formerDefault: [KeyBarItem] = [
         .esc, .tab, .ctrl, .prefix, .up, .down, .left, .right, .pipe, .tilde, .dash, .paste, .attach
     ]
 
-    /// Human-readable name for the Settings list.
+    /// The strip for a stored bar. A bar the user changed keeps its keys and
+    /// their order, less those that are always there now, even when that
+    /// leaves none. The former default is no choice of theirs, and gets
+    /// today's. So does a list in which no key is known.
+    static func strip(ofStoredBar names: [String]) -> [KeyBarItem] {
+        let bar = names.compactMap(KeyBarItem.init(rawValue:))
+        guard !bar.isEmpty, bar != formerDefault else { return defaultItems }
+        return bar.filter { !alwaysThere.contains($0) }
+    }
+
+    /// What is stored for a strip: the whole bar. An earlier build, which
+    /// knows no other keys than those in this list, still has its esc and its
+    /// arrows then, and an empty strip is not mistaken for no list.
+    static func storedBar(ofStrip strip: [KeyBarItem]) -> [String] {
+        (alwaysThere + strip).map(\.rawValue)
+    }
+
+    /// The key's name: in Settings, and what VoiceOver says of it in the bar.
     var label: String {
         switch self {
         case .esc: return "Esc"
         case .tab: return "Tab"
-        case .ctrl: return "Ctrl (sticky)"
+        case .ctrl: return "Control"
         case .prefix: return "C-b (tmux prefix)"
         case .up: return "Arrow Up"
         case .down: return "Arrow Down"
@@ -58,7 +88,7 @@ enum KeyBarItem: String, CaseIterable, Identifiable {
         case .tilde: return "Tilde ~"
         case .dash: return "Dash -"
         case .paste: return "Paste"
-        case .attach: return "Attach (photo / file)"
+        case .attach: return "Attach image or file"
         case .slash: return "Slash /"
         case .ctrlC: return "Ctrl-C (^C)"
         case .ctrlD: return "Ctrl-D (^D)"
@@ -68,188 +98,126 @@ enum KeyBarItem: String, CaseIterable, Identifiable {
         case .pageDown: return "Page Down"
         }
     }
+}
 
-    /// Simple byte-sending keys map straight to a `TerminalKey`; the sticky
-    /// modifiers, paste, and attach are handled specially in the bar.
-    var terminalKey: TerminalKey? {
-        switch self {
-        case .esc: return .esc
-        case .tab: return .tab
-        case .up: return .up
-        case .down: return .down
-        case .left: return .left
-        case .right: return .right
-        case .pipe: return .pipe
-        case .tilde: return .tilde
-        case .dash: return .dash
-        case .slash: return .slash
-        case .ctrlC: return .ctrlC
-        case .ctrlD: return .ctrlD
-        case .home: return .home
-        case .end: return .end
-        case .pageUp: return .pageUp
-        case .pageDown: return .pageDown
-        case .ctrl, .prefix, .paste, .attach: return nil
+/// The terminal's key bar: the Monitor's (`PagedKeyBar`) with the terminal's
+/// keys. Ten are always there, and the strip pages through those the user
+/// chose (`AppSettings.keyBarItems`). Unlike the Monitor's it does not belong
+/// to the keyboard: it is the screen's bottom inset and stays when the
+/// keyboard goes, on the page the user left it on.
+struct KeyAccessoryBar: View {
+    let bridge: TerminalBridge
+    var onMic: () -> Void
+    var onAttach: (AttachSource) -> Void
+
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var repeating = KeyRepeat()
+    @State private var feedback = KeyFeedback()
+    @State private var place = 0
+
+    var body: some View {
+        let strip = settings.keyBarItems.map(\.barKey)
+        KeyBarSpace(hasStrip: !strip.isEmpty) {
+            GeometryReader { space in
+                PagedKeyBar(fixed: TerminalBarKey.fixed, groups: [strip],
+                            layout: KeyBarLayout(width: space.size.width, hasStrip: !strip.isEmpty),
+                            place: $place, pageIdentifier: "terminal.keybar.page", keyView: keyView)
+            }
+        }
+        .background(FeedbackView(feedback: feedback))
+        // The keys are drawn as on the Monitor's bar, in plain colours: on a
+        // material the menu key would come out darker than the others.
+        .environment(\.backgroundMaterial, nil)
+        .background(.bar)
+        // A keyboard's keys do not trade places in a language that is written
+        // from right to left: the arrow on the left goes left.
+        .environment(\.layoutDirection, .leftToRight)
+        .onChange(of: settings.keyBarItems) { place = 0 }
+        .onChange(of: scenePhase) { if scenePhase != .active { repeating.releaseAll() } }
+        .onDisappear { repeating.releaseAll() }
+    }
+
+    private var touch: TerminalBarTouch {
+        TerminalBarTouch(bridge: bridge, repeating: repeating, onDictate: onMic)
+    }
+
+    @ViewBuilder
+    private func keyView(_ key: TerminalBarKey) -> some View {
+        switch key.action {
+        case .hold(let sent):
+            HoldKeyButton(key: key) {
+                acted()
+                touch.press(key, sending: sent)
+            } onUp: {
+                touch.release(key)
+            }
+        case .attach:
+            Menu {
+                ForEach(AttachSource.allCases, id: \.self) { source in
+                    Button { onAttach(source) } label: { Label(source.label, systemImage: source.systemImage) }
+                }
+            } label: {
+                KeyFaceView(face: key.face)
+            }
+            .menuStyle(.button)
+            .buttonStyle(KeyCap())
+            .named(after: key)
+        case .ctrl:
+            stickyKey(key, isOn: bridge.ctrlActive)
+        case .prefix:
+            stickyKey(key, isOn: bridge.prefixActive)
+        case .send, .paste, .dictate, .toggleKeyboard:
+            KeyButton(key: key) { tapped(key) }
         }
     }
 
-    /// Short glyph shown on the bar button for text keys.
-    var barText: String {
-        switch self {
-        case .esc: return "esc"
-        case .tab: return "tab"
-        case .pipe: return "|"
-        case .tilde: return "~"
-        case .dash: return "-"
-        case .slash: return "/"
-        case .ctrlC: return "^C"
-        case .ctrlD: return "^D"
-        case .home: return "home"
-        case .end: return "end"
-        case .pageUp: return "pgup"
-        case .pageDown: return "pgdn"
-        default: return label
-        }
+    private func stickyKey(_ key: TerminalBarKey, isOn: Bool) -> some View {
+        KeyButton(key: key, highlighted: isOn) { tapped(key) }
+            .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
-    /// SF Symbol for arrow keys; nil = render `barText`.
-    var systemImage: String? {
-        switch self {
-        case .up: return "arrow.up"
-        case .down: return "arrow.down"
-        case .left: return "arrow.left"
-        case .right: return "arrow.right"
-        case .paste: return "doc.on.clipboard"
-        default: return nil
+    private func tapped(_ key: TerminalBarKey) {
+        acted()
+        touch.tap(key)
+    }
+
+    /// Without the keyboard's click, which plays only from the keyboard's own
+    /// input and accessory views.
+    private func acted() { feedback.keyActed(click: false) }
+}
+
+/// Gives the bar its height from the width it is offered, before anything in
+/// it is laid out: the terminal above gets its size once, not first that over
+/// a bar of another height.
+private struct KeyBarSpace: Layout {
+    var hasStrip: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions().width
+        return CGSize(width: width, height: KeyBarLayout(width: width, hasStrip: hasStrip).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews {
+            subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
         }
     }
 }
 
-/// Customizable key bar shown above the keyboard. Items/order come from
-/// `AppSettings.keyBarItems`; mic + keyboard toggle are fixed on the right.
-struct KeyAccessoryBar: View {
-    @Bindable var bridge: TerminalBridge
-    var onMic: () -> Void
-    var onAttachPhoto: () -> Void
-    var onAttachFile: () -> Void
+/// The view that the haptics of the bar's keys belong to.
+private struct FeedbackView: UIViewRepresentable {
+    let feedback: KeyFeedback
 
-    @Environment(AppSettings.self) private var settings
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(settings.keyBarItems) { item in
-                        itemView(item)
-                    }
-                }
-                .padding(.horizontal, 8)
-            }
-            Divider().frame(height: 24)
-            Button(action: onMic) {
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 15))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-            }
-            .accessibilityLabel("Dictate")
-            Button {
-                bridge.toggleKeyboard()
-            } label: {
-                Image(systemName: "keyboard")
-                    .font(.system(size: 15))
-                    .padding(.trailing, 10)
-                    .padding(.vertical, 7)
-            }
-            .accessibilityLabel("Toggle Keyboard")
-        }
-        .padding(.vertical, 4)
-        .background(.bar)
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        feedback.attach(to: view)
+        feedback.prepare()
+        return view
     }
 
-    @ViewBuilder
-    private func itemView(_ item: KeyBarItem) -> some View {
-        switch item {
-        case .ctrl:
-            stickyKey("ctrl", isOn: bridge.ctrlActive, a11y: "Control") {
-                bridge.ctrlActive.toggle()
-            }
-        case .prefix:
-            stickyKey("C-b", isOn: bridge.prefixActive, a11y: "tmux prefix Control-B") {
-                bridge.prefixActive.toggle()
-            }
-        case .paste:
-            key(systemImage: "doc.on.clipboard") { bridge.paste() }
-                .accessibilityLabel("Paste")
-        case .attach:
-            attachMenu
-        default:
-            if let symbol = item.systemImage {
-                key(systemImage: symbol) { send(item) }
-                    .accessibilityLabel(item.label)
-            } else {
-                key(item.barText) { send(item) }
-                    .accessibilityLabel(item.label)
-            }
-        }
-    }
-
-    private func send(_ item: KeyBarItem) {
-        if let key = item.terminalKey { bridge.sendKey(key) }
-    }
-
-    private var attachMenu: some View {
-        Menu {
-            Button { onAttachPhoto() } label: { Label("Photo Library", systemImage: "photo") }
-            Button { onAttachFile() } label: { Label("Files", systemImage: "folder") }
-        } label: {
-            Image(systemName: "paperclip")
-                .font(.system(size: 14, weight: .medium))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 7)
-                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 6))
-                .foregroundStyle(.primary)
-        }
-        .accessibilityLabel("Attach image or file")
-    }
-
-    private func stickyKey(_ label: String, isOn: Bool, a11y: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 14, weight: .medium, design: .monospaced))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(
-                    isOn ? Color.accentColor : Color(.tertiarySystemFill),
-                    in: RoundedRectangle(cornerRadius: 6)
-                )
-                .foregroundStyle(isOn ? .white : .primary)
-        }
-        .accessibilityLabel(a11y)
-        .accessibilityAddTraits(isOn ? .isSelected : [])
-    }
-
-    private func key(_ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 14, weight: .medium, design: .monospaced))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 6))
-                .foregroundStyle(.primary)
-        }
-    }
-
-    private func key(systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 14, weight: .medium))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 7)
-                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 6))
-                .foregroundStyle(.primary)
-        }
-    }
+    func updateUIView(_ view: UIView, context: Context) {}
 }
 
 /// iPhone Duo laptop mode with a hardware keyboard: no software keyboard
@@ -257,6 +225,7 @@ struct KeyAccessoryBar: View {
 /// buries, large enough to hit on a table: Esc, Tab, sticky Ctrl, the tmux
 /// prefix, the arrows and dictation. Same bridge as the bar (`sendKey`, the
 /// sticky Ctrl and prefix state) and the same dictation sheet (`onMic`).
+/// `Color.primary`, because `.primary` in a button is the accent colour.
 struct HardwareKeyPalette: View {
     @Bindable var bridge: TerminalBridge
     var onMic: () -> Void
@@ -282,7 +251,7 @@ struct HardwareKeyPalette: View {
                             .font(.system(size: 17, weight: .medium))
                             .frame(maxWidth: .infinity, minHeight: Self.keyHeight)
                             .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(Color.primary)
                     }
                     .accessibilityLabel("Dictate")
                     .accessibilityIdentifier("keyPalette.dictate")
@@ -320,7 +289,7 @@ struct HardwareKeyPalette: View {
                 .font(.system(size: 17, weight: .medium, design: .monospaced))
                 .frame(width: Self.keyWidth, height: Self.keyHeight)
                 .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color.primary)
         }
         .accessibilityLabel(a11y)
         .accessibilityIdentifier("keyPalette.\(id)")
@@ -350,7 +319,7 @@ struct HardwareKeyPalette: View {
                 .font(.system(size: 18, weight: .semibold))
                 .frame(width: Self.keyWidth, height: Self.keyHeight)
                 .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color.primary)
         }
         .accessibilityLabel(a11y)
         .accessibilityIdentifier("keyPalette.\(symbol)")

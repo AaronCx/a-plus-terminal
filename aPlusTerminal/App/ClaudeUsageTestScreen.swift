@@ -33,6 +33,9 @@ struct ClaudeUsageTestScreen: View {
     @State private var nextReading = 0
     private var longReading: Bool { Self.layout == "long" }
     private var narrow: Bool { Self.layout == "narrow" || Self.layout == "narrowApp" }
+    /// The deck stands in for the key bar and is lower than it, so that the
+    /// largest text has room above the fold on a small phone too.
+    private static let deckHeight: CGFloat = 44
     private var testWidth: CGFloat { narrow ? 320 : (longReading ? 375 : .infinity) }
 
     /// The form of a server that is in no list: Save has only the consent to
@@ -112,13 +115,13 @@ struct ClaudeUsageTestScreen: View {
                     }
                     Text("Synthetic key deck")
                         .frame(maxWidth: .infinity)
-                        .frame(height: DuoLaptopSplit.minimumInputHeight)
+                        .frame(height: Self.deckHeight)
                         .foregroundStyle(Color(uiColor: .label))
                         .background(Color(uiColor: .secondarySystemBackground))
                         .accessibilityIdentifier("usage.testDeck")
                     Color.clear.frame(height: dock == .aboveBand
                         ? split.band.height + split.input.height
-                        : split.input.height - DuoLaptopSplit.minimumInputHeight)
+                        : split.input.height - Self.deckHeight)
                 }
             }
         }

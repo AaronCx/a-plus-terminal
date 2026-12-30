@@ -141,7 +141,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text("Keyboard")
                 } footer: {
-                    Text("Add, remove, or reorder the keys shown in the bar above the keyboard (Esc, Ctrl, C-b, arrows…). The mic and keyboard buttons always stay.")
+                    Text("Add, remove, or reorder the keys on the pages of the bar above the keyboard (C-b, ^C, Paste, Home…). Esc, Tab, Ctrl, the arrows, Dictate, Attach and the keyboard key are always there.")
                 }
 
                 Section("SSH Keys") {
@@ -294,7 +294,7 @@ struct LabeledSlider: View {
     }
 }
 
-/// Build 14 — edit the accessory key bar: reorder, remove, add, reset.
+/// Edits the strip of the terminal's key bar: reorder, remove, add, reset.
 struct KeyBarSettingsView: View {
     @Environment(AppSettings.self) private var settings
 
@@ -308,12 +308,12 @@ struct KeyBarSettingsView: View {
                 .onMove { settings.keyBarItems.move(fromOffsets: $0, toOffset: $1) }
                 .onDelete { settings.keyBarItems.remove(atOffsets: $0) }
             } header: {
-                Text("In the bar")
+                Text("In the upper row")
             } footer: {
-                Text("Drag to reorder, swipe to remove.")
+                Text("Drag to reorder, swipe to remove. The bar shows as many of these keys as fit, ten on a phone held upright. Swipe the row for the next page. On a wide screen the row stands to the right of the other keys.\n\nTen keys below it are always there: Esc, Tab, Ctrl, the four arrows, Dictate, Attach and the keyboard key.")
             }
 
-            let available = KeyBarItem.allCases.filter { !settings.keyBarItems.contains($0) }
+            let available = KeyBarItem.forTheStrip.filter { !settings.keyBarItems.contains($0) }
             if !available.isEmpty {
                 Section("Add a key") {
                     ForEach(available) { item in
