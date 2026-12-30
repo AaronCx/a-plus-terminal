@@ -6,63 +6,11 @@ import UIKit
 // keyboard. Ten fixed keys (esc, tab, the four modifiers, the four arrows)
 // and a strip that pages sideways through shortcuts, the function keys, the
 // navigation keys and three keyboard controls. The keys are data; the bar's
-// content knows the session and nothing about where it is hosted.
-
-/// The bar on the system keyboard's ten-column grid: two rows while one row
-/// cannot hold the ten fixed keys and at least four more, one row otherwise.
-/// From the bar's own width and nothing else.
-struct RemoteBarLayout: Equatable {
-    static let fixedKeys = 10
-    /// One key and its gap, when the row is not limited by the width.
-    static let minimumPitch: CGFloat = 44
-    static let oneRowHeight: CGFloat = 52
-    static let twoRowHeight: CGFloat = 94
-
-    /// 1 or 2.
-    var rows: Int
-    /// Keys on one page of the paged strip.
-    var pageColumns: Int
-    var height: CGFloat
-
-    init(width: CGFloat) {
-        let oneRowFits = width >= CGFloat(Self.fixedKeys + 4) * Self.minimumPitch   // 616 points
-        rows = oneRowFits ? 1 : 2
-        pageColumns = oneRowFits
-            ? max(4, Int((width - CGFloat(Self.fixedKeys) * Self.minimumPitch) / Self.minimumPitch))
-            : Self.fixedKeys
-        height = oneRowFits ? Self.oneRowHeight : Self.twoRowHeight
-    }
-
-    /// Each group's keys cut into pages; every group starts a new page.
-    func pages<Key>(of groups: [[Key]]) -> [[Key]] {
-        groups.flatMap { group in
-            stride(from: 0, to: group.count, by: pageColumns).map { Array(group[$0..<min($0 + pageColumns, group.count)]) }
-        }
-    }
-
-    /// The page of this layout that holds the first key of page `page` of
-    /// `old`: where the strip goes when the bar changes its width, so that
-    /// the keys the user was looking at are still in view.
-    func page<Key>(showing page: Int, of old: RemoteBarLayout, in groups: [[Key]]) -> Int {
-        let before = old.pages(of: groups).prefix(max(0, page)).reduce(0) { $0 + $1.count }
-        var counted = 0
-        for (index, keys) in pages(of: groups).enumerated() {
-            counted += keys.count
-            if before < counted { return index }
-        }
-        return 0
-    }
-}
+// content knows the session and nothing about where it is hosted. Its grid,
+// its strip and the look of a key are those of the terminal's bar too: Keys/.
 
 /// One key of the bar.
-struct RemoteBarKey: Identifiable, Equatable {
-    /// What is drawn on the key.
-    enum Face: Equatable {
-        case text(String)
-        /// The name of a system symbol.
-        case symbol(String)
-    }
-
+struct RemoteBarKey: BarKey, Equatable {
     enum Action: Equatable {
         /// A sticky modifier: one tap arms it, two lock it, one more lets go.
         case modifier(RemoteModifier)
@@ -78,18 +26,16 @@ struct RemoteBarKey: Identifiable, Equatable {
         case hideKeyboard
     }
 
-    /// Also the key's accessibility identifier.
     var id: String
-    var face: Face
-    /// What VoiceOver says, and what the large content viewer shows.
+    var face: KeyFace
     var label: String
     var action: Action
 
-    static func key(_ name: String, _ face: Face, _ label: String, _ action: Action) -> RemoteBarKey {
+    static func key(_ name: String, _ face: KeyFace, _ label: String, _ action: Action) -> RemoteBarKey {
         RemoteBarKey(id: "monitor.key.\(name)", face: face, label: label, action: action)
     }
 
-    static func shortcut(_ name: String, _ face: Face, _ label: String, _ modifiers: [RemoteModifier],
+    static func shortcut(_ name: String, _ face: KeyFace, _ label: String, _ modifiers: [RemoteModifier],
                          _ key: RemoteKey?) -> RemoteBarKey {
         RemoteBarKey(id: "monitor.shortcut.\(name)", face: face, label: label,
                      action: .shortcut(RemoteShortcut(modifiers, key)))
@@ -184,48 +130,13 @@ enum RemoteBarKeys {
     }
 }
 
-/// What a key of the bar feels and sounds like. One light and one rigid
-/// impact generator, attached to the view the keys are in.
-@MainActor
-final class MonitorKeyFeedback {
-    private var light: UIImpactFeedbackGenerator?
-    private var rigid: UIImpactFeedbackGenerator?
-
-    func attach(to view: UIView) {
-        light = UIImpactFeedbackGenerator(style: .light, view: view)
-        rigid = UIImpactFeedbackGenerator(style: .rigid, view: view)
-    }
-
-    /// The keys are about to be used: the keyboard came up.
-    func prepare() {
-        light?.prepare()
-        rigid?.prepare()
-    }
-
-    /// A key acted. `click` also plays the keyboard's own click, which the
-    /// system plays only from an input or accessory view that asks for it,
-    /// and only when the user has key clicks on.
-    func keyActed(click: Bool = true) {
-        light?.impactOccurred()
-        light?.prepare()
-        if click { UIDevice.current.playInputClick() }
-    }
-
-    /// A modifier went from armed to locked.
-    func modifierLocked(click: Bool = true) {
-        rigid?.impactOccurred()
-        rigid?.prepare()
-        if click { UIDevice.current.playInputClick() }
-    }
-}
-
 /// The bar's content. It draws whatever layout it is given and calls the
 /// session; it does not know where it is hosted.
 struct RemoteKeyBar: View {
     let session: VNCMonitorSession
     let focus: MonitorKeyboardFocus
-    var layout: RemoteBarLayout
-    let feedback: MonitorKeyFeedback
+    var layout: KeyBarLayout
+    let feedback: KeyFeedback
     /// The Dictate key: the owner lets go of the keyboard and presents the
     /// dictation sheet.
     var onDictate: () -> Void
@@ -233,160 +144,20 @@ struct RemoteKeyBar: View {
     /// The page of the strip the user is on: where the last scroll of
     /// theirs ended, or the first one when the keyboard comes up.
     @State private var place = 0
-    /// The page that is in view, as the strip itself measures it: the dots.
-    @State private var shownPage = 0
-    /// The user's scroll is under way.
-    @State private var scrolling = false
-
-    static let rowHeight: CGFloat = 38
-    static let dotsHeight: CGFloat = 7
-    /// Two rows: how far the ten columns stand in from the bar's sides, so
-    /// that a key sits over the keyboard's key in its column. The keyboard's
-    /// own top row starts 6⅔ points in (measured on iOS 26.5 and 27.2 at 402
-    /// points wide), and a key is its cell less 3 points.
-    static let gridInset: CGFloat = 11.0 / 3
 
     var body: some View {
         let pc = session.server.effectiveVNCCommandSendsControl
-        let fixed = RemoteBarKeys.fixed(pc: pc)
-        let pages = layout.pages(of: RemoteBarKeys.groups(pc: pc))
-        Group {
-            if layout.rows == 2 {
-                // The paged strip on top, the fixed keys next to the keyboard.
-                VStack(spacing: 0) {
-                    pageDots(count: pages.count)
-                        .padding(.top, 2)
-                    strip(pages)
-                        .padding(.horizontal, Self.gridInset)
-                    fixedRow(fixed)
-                        .padding(.horizontal, Self.gridInset)
-                        .padding(.top, 4)
-                        .padding(.bottom, 5)
-                }
-            } else {
-                HStack(spacing: 0) {
-                    fixedRow(fixed)
-                        .frame(width: CGFloat(RemoteBarLayout.fixedKeys) * RemoteBarLayout.minimumPitch)
-                        .padding(.top, 5 + Self.dotsHeight)
-                        .padding(.bottom, 2)
-                    // A hairline between the keys that stay and the strip.
-                    Color(.separator)
-                        .frame(width: 0.5, height: 24)
-                        .padding(.top, 5 + Self.dotsHeight)
-                        .accessibilityHidden(true)
-                    VStack(spacing: 0) {
-                        pageDots(count: pages.count)
-                            .padding(.top, 5)
-                        strip(pages)
-                            .padding(.bottom, 2)
-                    }
-                }
+        PagedKeyBar(fixed: RemoteBarKeys.fixed(pc: pc), groups: RemoteBarKeys.groups(pc: pc), layout: layout,
+                    place: $place, pageIdentifier: "monitor.keybar.page", keyView: keyView)
+            // Like the keyboard it sits on, the bar is dark whatever the app's
+            // theme: the Monitor is a black surface.
+            .environment(\.colorScheme, .dark)
+            .onChange(of: focus.current == .systemKeyboard, initial: true) { _, up in
+                guard up else { return }
+                // Each time the keyboard comes up: the Shortcuts page.
+                place = 0
+                feedback.prepare()
             }
-        }
-        .frame(height: layout.height)
-        // Like the keyboard it sits on, the bar is dark whatever the app's
-        // theme: the Monitor is a black surface.
-        .environment(\.colorScheme, .dark)
-        .onChange(of: focus.current == .systemKeyboard, initial: true) { _, up in
-            guard up else { return }
-            // Each time the keyboard comes up: the Shortcuts page.
-            place = 0
-            feedback.prepare()
-        }
-        .onChange(of: layout) { old, new in
-            // A rotation: pages of another width. The user stays with the
-            // keys they were looking at (`strip` goes there).
-            place = new.page(showing: place, of: old, in: RemoteBarKeys.groups(pc: pc))
-        }
-    }
-
-    // MARK: - Rows
-
-    private func fixedRow(_ keys: [RemoteBarKey]) -> some View {
-        HStack(spacing: 0) {
-            ForEach(keys) { key in
-                keyView(key)
-            }
-        }
-        .frame(height: Self.rowHeight)
-    }
-
-    /// The paged strip: one page per group while a page holds ten keys, more
-    /// when it holds fewer. A page that is not full keeps the grid.
-    ///
-    /// The strip is another scroll view in portrait than in landscape, and a
-    /// new one starts at its first page, whatever it is told before it has a
-    /// size. So it goes to `place` whenever its own geometry says that it
-    /// shows another page and the user is not the one who is scrolling.
-    private func strip(_ pages: [[RemoteBarKey]]) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal) {
-                HStack(spacing: 0) {
-                    ForEach(Array(pages.enumerated()), id: \.offset) { index, keys in
-                        HStack(spacing: 0) {
-                            ForEach(keys) { key in
-                                keyView(key)
-                            }
-                            ForEach(keys.count..<max(keys.count, layout.pageColumns), id: \.self) { _ in
-                                Color.clear.frame(maxWidth: .infinity)
-                            }
-                        }
-                        .containerRelativeFrame(.horizontal)
-                        .id(index)
-                    }
-                }
-                .scrollTargetLayout()
-            }
-            .scrollTargetBehavior(.paging)
-            .scrollIndicators(.hidden)
-            .onScrollPhaseChange { _, phase, context in
-                // A new scroll view says once that it is idle, before
-                // anybody has scrolled it.
-                let ended = scrolling && phase == .idle
-                scrolling = phase != .idle
-                if ended { place = Self.page(in: context.geometry) }
-            }
-            .onScrollGeometryChange(for: StripView.self) { geometry in
-                StripView(width: geometry.containerSize.width, contentWidth: geometry.contentSize.width,
-                          page: Self.page(in: geometry))
-            } action: { _, now in
-                shownPage = now.page
-                if !scrolling, now.page != place { proxy.scrollTo(place, anchor: .leading) }
-            }
-            .onChange(of: place) {
-                if !scrolling, shownPage != place { proxy.scrollTo(place, anchor: .leading) }
-            }
-        }
-        .frame(height: Self.rowHeight)
-    }
-
-    /// What of the strip's geometry can move it to another page.
-    private struct StripView: Equatable {
-        var width: CGFloat
-        var contentWidth: CGFloat
-        var page: Int
-    }
-
-    private static func page(in geometry: ScrollGeometry) -> Int {
-        guard geometry.containerSize.width > 0 else { return 0 }
-        return max(0, Int((geometry.contentOffset.x / geometry.containerSize.width).rounded()))
-    }
-
-    private func pageDots(count: Int) -> some View {
-        HStack(spacing: 5) {
-            ForEach(0..<count, id: \.self) { index in
-                Circle()
-                    .fill(Color.primary.opacity(index == shownPage ? 0.8 : 0.25))
-                    .frame(width: 4, height: 4)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: Self.dotsHeight)
-        // Said as a page control is.
-        .accessibilityElement()
-        .accessibilityIdentifier("monitor.keybar.page")
-        .accessibilityLabel("Key Page")
-        .accessibilityValue("\(shownPage + 1) of \(count)")
     }
 
     // MARK: - One key
@@ -397,16 +168,14 @@ struct RemoteKeyBar: View {
         case .modifier(let modifier):
             modifierKey(key, modifier)
         case .hold(let usage):
-            HoldKey(key: key, session: session, feedback: feedback, usage: usage)
-                .disabled(!sends)
-                .opacity(sends ? 1 : Self.disabledOpacity)
+            holdKey(key, RemoteKeyPress(source: .drawn, usage: usage))
         case .tap(let remoteKey):
             plainKey(key) { session.tapKey(remoteKey) }
         case .shortcut(let shortcut):
             plainKey(key) { session.perform(shortcut) }
         case .secureTyping:
             let on = focus.secureTyping
-            RemoteKeyButton(key: key, face: .symbol(on ? "lock.fill" : "lock"), highlighted: on) {
+            KeyButton(key: key, face: .symbol(on ? "lock.fill" : "lock"), highlighted: on) {
                 focus.setSecureTyping(!on)
                 feedback.keyActed()
             }
@@ -418,7 +187,7 @@ struct RemoteKeyBar: View {
             plainKey(key, action: onDictate)
         case .hideKeyboard:
             // Acts on the phone only, so it also works while the host is away.
-            RemoteKeyButton(key: key) {
+            KeyButton(key: key) {
                 feedback.keyActed()
                 focus.keyboardWanted = false
             }
@@ -431,7 +200,7 @@ struct RemoteKeyBar: View {
     private static let disabledOpacity = 0.4
 
     private func plainKey(_ key: RemoteBarKey, action: @escaping () -> Void) -> some View {
-        RemoteKeyButton(key: key) {
+        KeyButton(key: key) {
             feedback.keyActed()
             action()
         }
@@ -439,10 +208,24 @@ struct RemoteKeyBar: View {
         .opacity(sends ? 1 : Self.disabledOpacity)
     }
 
+    /// An arrow key: down on the host when the finger lands, up when it lifts
+    /// or the touch is cancelled, so the host sees a real hold and the key
+    /// repeats.
+    private func holdKey(_ key: RemoteBarKey, _ press: RemoteKeyPress) -> some View {
+        HoldKeyButton(key: key) {
+            feedback.keyActed()
+            session.keyDown(press)
+        } onUp: {
+            session.keyUp(press.id)
+        }
+        .disabled(!sends)
+        .opacity(sends ? 1 : Self.disabledOpacity)
+    }
+
     private func modifierKey(_ key: RemoteBarKey, _ modifier: RemoteModifier) -> some View {
         let state = session.modifierStates[modifier] ?? .off
-        return RemoteKeyButton(key: key, highlighted: state != .off, locked: state == .locked,
-                               dot: modifier == .shift && session.capsLockOn) {
+        return KeyButton(key: key, highlighted: state != .off, locked: state == .locked,
+                         dot: modifier == .shift && session.capsLockOn) {
             session.tapModifier(modifier)
             if session.modifierStates[modifier] == .locked {
                 feedback.modifierLocked()
@@ -477,158 +260,6 @@ struct RemoteKeyBar: View {
     }
 }
 
-/// A key as it is drawn: the terminal bar's key, on the keyboard's grid. The
-/// key fills its grid cell less three points on each side; the whole cell
-/// takes the touch.
-private struct RemoteKeyCap: ButtonStyle {
-    var highlighted = false
-    var locked = false
-    var dot = false
-    /// Told when a finger lands on the key and when it leaves.
-    var onPressChange: ((Bool) -> Void)?
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(highlighted ? Color.white : Color.primary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(highlighted
-                        ? Color.accentColor
-                        : Color(configuration.isPressed ? .secondarySystemFill : .tertiarySystemFill))
-            }
-            .overlay(alignment: .bottom) {
-                // Locked is told by shape, not by a second colour.
-                if locked {
-                    Capsule()
-                        .fill(Color.white)
-                        .frame(width: 14, height: 2)
-                        .padding(.bottom, 4)
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                // Caps Lock is on, on the hardware keyboard.
-                if dot {
-                    Circle()
-                        .fill(highlighted ? Color.white : Color.accentColor)
-                        .frame(width: 4, height: 4)
-                        .padding(4)
-                }
-            }
-            .padding(3)
-            .contentShape(Rectangle())
-            .onChange(of: configuration.isPressed) { _, pressed in
-                onPressChange?(pressed)
-            }
-    }
-}
-
-/// A key that acts when the finger lifts inside it. On release, because a
-/// swipe across the paged strip must not type the key it started on.
-private struct RemoteKeyButton: View {
-    let key: RemoteBarKey
-    /// Another face than the key's own (Secure Typing, when it is on).
-    var face: RemoteBarKey.Face?
-    var highlighted = false
-    var locked = false
-    var dot = false
-    var action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            RemoteKeyFace(face: face ?? key.face)
-        }
-        .buttonStyle(RemoteKeyCap(highlighted: highlighted, locked: locked, dot: dot))
-        .accessibilityLabel(key.label)
-        .accessibilityIdentifier(key.id)
-        .accessibilityShowsLargeContentViewer { RemoteKeyLargeContent(key: key) }
-    }
-}
-
-/// An arrow key: down on the host when the finger lands, up when it lifts or
-/// the touch is cancelled, so the host sees a real hold and the key repeats.
-private struct HoldKey: View {
-    let key: RemoteBarKey
-    let session: VNCMonitorSession
-    let feedback: MonitorKeyFeedback
-    let usage: Int
-
-    /// A finger went down on the key since the button last acted.
-    @State private var pressSeen = false
-
-    private var press: RemoteKeyPress { RemoteKeyPress(source: .drawn, usage: usage) }
-
-    var body: some View {
-        Button {
-            // An activation that no finger made (VoiceOver's): one tap of
-            // the key. One that ends a touch has been sent already.
-            guard !pressSeen else { return }
-            feedback.keyActed()
-            session.keyDown(press)
-            session.keyUp(press.id)
-        } label: {
-            RemoteKeyFace(face: key.face)
-        }
-        .buttonStyle(RemoteKeyCap(onPressChange: { pressed in
-            if pressed {
-                pressSeen = true
-                feedback.keyActed()
-                session.keyDown(press)
-            } else {
-                session.keyUp(press.id)
-                // After the button's own action, which runs in this turn
-                // when the finger lifted inside the key.
-                Task { @MainActor in pressSeen = false }
-            }
-        }))
-        .accessibilityLabel(key.label)
-        .accessibilityIdentifier(key.id)
-        .accessibilityShowsLargeContentViewer { RemoteKeyLargeContent(key: key) }
-        .onDisappear {
-            // The key went away under the finger (a rotation redraws the bar).
-            session.keyUp(press.id)
-        }
-    }
-}
-
-private struct RemoteKeyFace: View {
-    let face: RemoteBarKey.Face
-
-    var body: some View {
-        switch face {
-        case .text(let text):
-            // The bar's metrics do not follow Dynamic Type, like the
-            // keyboard's own key caps; the large content viewer does.
-            if text.count >= 4 {
-                Text(text)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            } else {
-                Text(text)
-                    .font(.system(size: 14, weight: .medium, design: .monospaced))
-                    .lineLimit(1)
-            }
-        case .symbol(let name):
-            Image(systemName: name)
-                .font(.system(size: 15, weight: .medium))
-        }
-    }
-}
-
-private struct RemoteKeyLargeContent: View {
-    let key: RemoteBarKey
-
-    var body: some View {
-        switch key.face {
-        case .text:
-            Text(key.label)
-        case .symbol(let name):
-            Label(key.label, systemImage: name)
-        }
-    }
-}
-
 /// The bar's container: a keyboard-styled input view that hosts the SwiftUI
 /// bar, sizes itself from its own width, and lets the keys play the
 /// keyboard's click.
@@ -636,9 +267,9 @@ final class RemoteKeyBarHost: UIInputView, UIInputViewAudioFeedback {
     private let host: UIHostingController<AnyView>
     private var height: NSLayoutConstraint?
     private var contentHeight: NSLayoutConstraint?
-    private(set) var layout = RemoteBarLayout(width: 0)
+    private(set) var layout = KeyBarLayout(width: 0)
     /// Tells the SwiftUI bar which layout to draw.
-    var onLayout: (RemoteBarLayout) -> Void = { _ in }
+    var onLayout: (KeyBarLayout) -> Void = { _ in }
     /// Tells where the bar's top edge is on the screen (in the screen's
     /// coordinates, as the interface is turned), and nil when the bar has
     /// left its window. The bar is the one thing that knows: with a hardware
@@ -649,7 +280,7 @@ final class RemoteKeyBarHost: UIInputView, UIInputViewAudioFeedback {
 
     init(content: AnyView) {
         host = UIHostingController(rootView: content)
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: RemoteBarLayout.twoRowHeight),
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: KeyBarLayout.twoRowHeight),
                    inputViewStyle: .keyboard)
         allowsSelfSizing = true
         translatesAutoresizingMaskIntoConstraints = false
@@ -660,10 +291,10 @@ final class RemoteKeyBarHost: UIInputView, UIInputViewAudioFeedback {
         host.view.backgroundColor = .clear
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addSubview(host.view)
-        let height = heightAnchor.constraint(equalToConstant: RemoteBarLayout.twoRowHeight)
+        let height = heightAnchor.constraint(equalToConstant: KeyBarLayout.twoRowHeight)
         height.priority = .defaultHigh
         self.height = height
-        let contentHeight = host.view.heightAnchor.constraint(equalToConstant: RemoteBarLayout.twoRowHeight)
+        let contentHeight = host.view.heightAnchor.constraint(equalToConstant: KeyBarLayout.twoRowHeight)
         self.contentHeight = contentHeight
         NSLayoutConstraint.activate([
             height,
@@ -689,7 +320,7 @@ final class RemoteKeyBarHost: UIInputView, UIInputViewAudioFeedback {
     override func layoutSubviews() {
         super.layoutSubviews()
         let insets = safeAreaInsets
-        let next = RemoteBarLayout(width: bounds.width - insets.left - insets.right)
+        let next = KeyBarLayout(width: bounds.width - insets.left - insets.right)
         // With a keyboard under the bar the bottom inset is zero. With none
         // (a hardware keyboard) the bar is at the bottom of the screen and
         // grows by the inset, so its keys stay clear of the home indicator.
@@ -746,7 +377,7 @@ extension RemoteKeyBarHost {
     static func accessory(session: VNCMonitorSession, focus: MonitorKeyboardFocus,
                           onDictate: @escaping () -> Void) -> RemoteKeyBarHost {
         let box = LayoutBox()
-        let feedback = MonitorKeyFeedback()
+        let feedback = KeyFeedback()
         let host = RemoteKeyBarHost(content: AnyView(
             HostedBar(box: box, session: session, focus: focus, feedback: feedback, onDictate: onDictate)))
         // In the next turn of the main queue, not at once: the host measures
@@ -767,14 +398,14 @@ extension RemoteKeyBarHost {
     @MainActor
     @Observable
     fileprivate final class LayoutBox {
-        var layout = RemoteBarLayout(width: 0)
+        var layout = KeyBarLayout(width: 0)
     }
 
     private struct HostedBar: View {
         let box: LayoutBox
         let session: VNCMonitorSession
         let focus: MonitorKeyboardFocus
-        let feedback: MonitorKeyFeedback
+        let feedback: KeyFeedback
         var onDictate: () -> Void
 
         var body: some View {

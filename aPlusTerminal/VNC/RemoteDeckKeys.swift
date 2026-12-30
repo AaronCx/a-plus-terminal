@@ -222,7 +222,7 @@ enum RemoteDeckKeys {
         }
     }
 
-    private static func face(_ face: RemoteBarKey.Face) -> RemoteDeckKey.Face {
+    private static func face(_ face: KeyFace) -> RemoteDeckKey.Face {
         switch face {
         case .text(let text): return .text(text)
         case .symbol(let name): return .symbol(name)
