@@ -41,6 +41,11 @@ The device still has to confirm it.
   fold gets the normal layout, with the bar riding on it, so above the fold
   too. The key bar sits below the fold when the software keyboard is down,
   or with a hardware keyboard.
+- This run was before the terminal had its present key bar. The bar was 44 pt
+  tall then. On the inner display it is now one row of 52 pt, with ten keys
+  that are always there and pages of five beside them in the laptop pose. The
+  new bar has not been folded yet, in the simulator or on a device: watch A4
+  to A8 and C1.
 - The book pose and open flat use the inner display in landscape
   (951 x 669 pt). Closed uses the outer display. All three keep the normal
   layout.
@@ -58,14 +63,14 @@ The device still has to confirm it.
 
 | # | Do this | Expected |
 |---|---|---|
-| A1 | Closed (outer display). Open a session. | Normal layout. The terminal fills the screen above the key bar, and the bar sits on the keyboard. "Toggle Keyboard" hides the keyboard, and the terminal grows by a few rows. |
-| A2 | Open flat. | Normal layout on the inner display, using its full width with no letterboxing. No band or gap anywhere. |
+| A1 | Closed (outer display). Open a session. | Normal layout. The terminal fills the screen above the key bar, and the bar sits on the keyboard, in two rows with the phone upright. "Toggle Keyboard" hides the keyboard, the bar stays, and the terminal grows by a few rows. |
+| A2 | Open flat. | Normal layout on the inner display, using its full width with no letterboxing. No band or gap anywhere. The key bar is one row across that width. |
 | A3 | Fold like a book (fold running top to bottom). | Normal layout. The terminal spans the fold and the bar sits on the keyboard. The system may split the keyboard around the fold. |
 | A4 | Fold like a laptop and stand it on a table. Keyboard up. | The terminal and key bar are above the fold, and the keys are below it. Nothing is drawn or tappable on the fold. |
 | A5 | Laptop pose: tap "Toggle Keyboard" to hide the keyboard. | The terminal grows down to the fold and stops at it. An empty strip about the fold's width separates it from the key bar, which now sits just below the fold. The rest of the lower half is empty. |
 | A6 | Laptop pose: tap "Toggle Keyboard" again. | The keyboard comes back below the fold, and the bar moves back to just above the fold. Nothing sits on the fold, not even the bar's edge. The session stays put. |
 | A7 | Laptop pose: Settings → Display → turn "Laptop layout when half-folded" OFF, then go back to the session. | Today's layout: with the keyboard down, the terminal runs across the fold to the bar at the bottom of the screen. Turn it back ON: A5's layout returns. |
-| A8 | Laptop pose: tap a key on the bar right below the fold (esc, the arrows, paste). | It works, and so does every key that is reachable in the other poses. |
+| A8 | Laptop pose: tap a key on the bar right below the fold (esc, the arrows). Swipe the keys on the right to their second page and tap Paste. | Each works, and so does every key that is reachable in the other poses. The swipe types nothing. |
 | A9 | Laptop pose, keyboard down: turn Wi-Fi off (or stop the server) until "Reconnecting…" or "Connection Failed" shows, then turn it back on and reconnect. | The card sits above the fold, with nothing on the fold. The key bar is gone while disconnected, but the empty strip and the lower half stay, so the terminal keeps its size: the session comes back at the size it had, with no second resize after the reattach. |
 
 ## B. Folding mid-session
@@ -82,7 +87,7 @@ The device still has to confirm it.
 
 | # | Do this | Expected |
 |---|---|---|
-| C1 | Laptop pose, keyboard connected, session open. | No software keyboard. Below the fold: the key bar, then a key palette in the lower half with esc, tab, ctrl, C-b, Dictate and the four arrows. |
+| C1 | Laptop pose, keyboard connected, session open. | No software keyboard. Below the fold: the key bar in one row, then a key palette in the lower half with esc, tab, ctrl, C-b, Dictate and the four arrows. |
 | C2 | Tap the palette's ctrl (it lights up), then press `c` on the hardware keyboard while `sleep 100` runs. | The sleep is interrupted (Ctrl-C), and ctrl goes dark again. |
 | C3 | Tap C-b, then press `c` on the hardware keyboard in tmux. | tmux opens a new window. |
 | C4 | Tap the palette's up arrow at a shell prompt, then esc in `vi`. | The previous command comes back, and vi leaves insert mode. |

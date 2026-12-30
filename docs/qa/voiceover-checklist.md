@@ -10,10 +10,14 @@ Status from the PR 12 audit. Re-verify on device with VoiceOver on
 | Add server `+` | "Add Server" | TerminalTabView toolbar |
 | Session close ✕ | "Close Session" | SessionRow |
 | Ctrl sticky key | "Control" + selected trait when armed | KeyAccessoryBar |
-| tmux prefix key | "tmux prefix Control-B" | KeyAccessoryBar |
+| tmux prefix key | "tmux prefix Control-B" + selected trait when armed | KeyAccessoryBar |
+| Arrow keys | "Arrow Left", "Arrow Down", "Arrow Up", "Arrow Right"; a double tap sends one | KeyAccessoryBar |
 | Paste key | "Paste" | KeyAccessoryBar |
 | Mic | "Dictate" | KeyAccessoryBar |
+| Attach menu | "Attach image or file", with "Photo Library" and "Files" | KeyAccessoryBar |
 | Keyboard toggle | "Toggle Keyboard" | KeyAccessoryBar |
+| The other keys | The key's name in Settings, such as "Ctrl-C (^C)" or "Page Up" | KeyAccessoryBar |
+| Dots above the keys | "Key Page", "1 of 2" | KeyAccessoryBar, RemoteKeyBar |
 | Waveform | "Microphone level" | DictationSheet |
 | Font sliders | Visible text labels via `Slider(label:)` | SettingsScreen |
 | Terminal preview | "Terminal font preview" | SettingsScreen |

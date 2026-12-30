@@ -67,10 +67,11 @@ final class AppSettings {
         didSet { defaults.set(defaultMultiplexerProfileID, forKey: Keys.defaultMultiplexerProfileID) }
     }
 
-    /// Build 14 — the accessory key bar's items and order. Defaults to the
-    /// original bar; user-editable in Settings.
+    /// The keys on the paged strip of the terminal's key bar and their order,
+    /// editable in Settings. What is stored for them, and what an older stored
+    /// bar becomes, is `KeyBarItem`'s to say.
     var keyBarItems: [KeyBarItem] {
-        didSet { defaults.set(keyBarItems.map(\.rawValue), forKey: Keys.keyBarItems) }
+        didSet { defaults.set(KeyBarItem.storedBar(ofStrip: keyBarItems), forKey: Keys.keyBarItems) }
     }
 
     /// Pop-Out Sessions (beta) master toggle: a view-only PiP monitor of a
@@ -209,12 +210,8 @@ final class AppSettings {
         self.autoSendDictation = defaults.bool(forKey: Keys.autoSendDictation)
         self.defaultAgentProfileID = defaults.string(forKey: Keys.defaultAgentProfileID) ?? "auto"
         self.defaultMultiplexerProfileID = defaults.string(forKey: Keys.defaultMultiplexerProfileID) ?? "tmux"
-        if let raw = defaults.array(forKey: Keys.keyBarItems) as? [String] {
-            let items = raw.compactMap(KeyBarItem.init(rawValue:))
-            self.keyBarItems = items.isEmpty ? KeyBarItem.defaultItems : items
-        } else {
-            self.keyBarItems = KeyBarItem.defaultItems
-        }
+        self.keyBarItems = (defaults.array(forKey: Keys.keyBarItems) as? [String])
+            .map(KeyBarItem.strip(ofStoredBar:)) ?? KeyBarItem.defaultItems
         // Both default OFF for v1 (brief §3.3).
         self.popOutSessions = defaults.bool(forKey: Keys.popOutSessions)
         self.autoPopOutOnAppSwitch = defaults.bool(forKey: Keys.autoPopOutOnAppSwitch)

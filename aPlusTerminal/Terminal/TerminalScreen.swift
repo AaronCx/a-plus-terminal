@@ -22,9 +22,8 @@ struct TerminalScreen: View {
     private var hardwareKeyboard: HardwareKeyboardMonitor { .shared }
 
     @State private var showDictation = false
-    @State private var showPhotoPicker = false
-    @State private var showFileImporter = false
-    @State private var pickedPhoto: PhotosPickerItem?
+    /// What the user chose in the Attach key's menu, while its picker is up.
+    @State private var attaching: AttachSource?
     @State private var showPreview = false
     /// Port the preview should open on presentation — set when the user taps a
     /// loopback OSC 8 link, nil when they opened the sheet from the toolbar
@@ -234,27 +233,7 @@ struct TerminalScreen: View {
             session.pendingPreviewPort = nil
             showPreview = true
         }
-        .photosPicker(isPresented: $showPhotoPicker, selection: $pickedPhoto, matching: .images)
-        .onChange(of: pickedPhoto) { _, item in
-            guard let item else { return }
-            Task {
-                if let data = try? await item.loadTransferable(type: Data.self) {
-                    let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "png"
-                    await session.attach(data, suggestedName: "shot.\(ext)", kind: .image)
-                }
-                pickedPhoto = nil
-            }
-        }
-        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item]) { result in
-            guard case .success(let url) = result else { return }
-            Task {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url) {
-                    await session.attach(data, suggestedName: url.lastPathComponent, kind: .file)
-                }
-            }
-        }
+        .modifier(AttachPickers(attaching: $attaching, session: session))
         .onChange(of: session.state) { _, newState in
             if newState == .connected {
                 session.bridge.focus()
@@ -336,7 +315,7 @@ struct TerminalScreen: View {
     private func showsKeyPalette(_ split: DuoLaptopSplit) -> Bool {
         let softwareKeyboardUp = keyboardTop.map { $0 < fold.window.maxY } ?? false
         return hardwareKeyboard.isConnected && !softwareKeyboardUp
-            && split.input.height - DuoLaptopSplit.minimumInputHeight >= HardwareKeyPalette.minimumHeight
+            && split.input.height - split.keyBarHeight >= HardwareKeyPalette.minimumHeight
     }
 
     /// The bottom inset: the key bar (and meshyy's answer palette above it).
@@ -431,8 +410,7 @@ struct TerminalScreen: View {
         KeyAccessoryBar(
             bridge: session.bridge,
             onMic: { showDictation = true },
-            onAttachPhoto: { showPhotoPicker = true },
-            onAttachFile: { showFileImporter = true }
+            onAttach: { attaching = $0 }
         )
     }
 
@@ -504,6 +482,50 @@ struct TerminalScreen: View {
         content()
             .padding(20)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+/// The two pickers of the Attach key, and the way from a choice in them to
+/// the server.
+struct AttachPickers: ViewModifier {
+    /// The picker that is up.
+    @Binding var attaching: AttachSource?
+    let session: TerminalSession
+
+    @State private var pickedPhoto: PhotosPickerItem?
+
+    func body(content: Content) -> some View {
+        content
+            .photosPicker(isPresented: isUp(.photoLibrary), selection: $pickedPhoto, matching: .images)
+            .onChange(of: pickedPhoto) { _, item in
+                guard let item else { return }
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "png"
+                        await session.attach(data, suggestedName: "shot.\(ext)", kind: .image)
+                    }
+                    pickedPhoto = nil
+                }
+            }
+            .fileImporter(isPresented: isUp(.files), allowedContentTypes: [.item]) { result in
+                guard case .success(let url) = result else { return }
+                Task {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    if let data = try? Data(contentsOf: url) {
+                        await session.attach(data, suggestedName: url.lastPathComponent, kind: .file)
+                    }
+                }
+            }
+    }
+
+    private func isUp(_ source: AttachSource) -> Binding<Bool> {
+        Binding {
+            attaching == source
+        } set: { isUp in
+            // One that goes away does not take the other one with it.
+            if !isUp, attaching == source { attaching = nil }
+        }
     }
 }
 

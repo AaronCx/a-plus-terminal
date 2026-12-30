@@ -86,9 +86,10 @@ struct DuoLaptopSplit: Equatable, Sendable {
     /// From the band's bottom edge to the bottom of `bounds`.
     let input: CGRect
 
-    /// The accessory key bar's height plus a little slack (its fonts are
-    /// fixed-size, so it does not grow with Dynamic Type).
-    static let minimumInputHeight: CGFloat = 44
+    /// The height of the terminal's key bar across this screen (it does not
+    /// grow with Dynamic Type): one row on the Duo's inner display. A bar
+    /// without a strip can be lower, and then fits wherever this does.
+    var keyBarHeight: CGFloat { KeyBarLayout(width: input.width).height }
 
     /// - Parameters:
     ///   - band: the division, in the same coordinates as `bounds`.
@@ -115,10 +116,10 @@ struct DuoLaptopSplit: Equatable, Sendable {
     /// software keyboard up: its top (global, nil when hidden) must leave the
     /// bar uncovered. The Duo's own keyboard in the laptop pose starts at the
     /// band's top edge, so it never fits.
-    func fitsInput(barHeight: CGFloat = minimumInputHeight, keyboardTop: CGFloat?) -> Bool {
-        guard input.height >= barHeight else { return false }
+    func fitsInput(keyboardTop: CGFloat?) -> Bool {
+        guard input.height >= keyBarHeight else { return false }
         guard let keyboardTop else { return true }
-        return keyboardTop >= input.minY + barHeight
+        return keyboardTop >= input.minY + keyBarHeight
     }
 
     /// Where the key bar docks in the laptop pose. Both docks keep the bar
@@ -142,8 +143,8 @@ struct DuoLaptopSplit: Equatable, Sendable {
     /// the keyboard and so sits above the band too. Its geometry comes from
     /// the system's keyboard safe area, not from `keyboardTop`, so a stray
     /// keyboard frame (UIKit sends scaled ones mid-rotation) costs nothing.
-    func dock(barHeight: CGFloat = minimumInputHeight, keyboardTop: CGFloat?) -> Dock? {
-        if fitsInput(barHeight: barHeight, keyboardTop: keyboardTop) { return .belowBand }
+    func dock(keyboardTop: CGFloat?) -> Dock? {
+        if fitsInput(keyboardTop: keyboardTop) { return .belowBand }
         if let keyboardTop, keyboardTop < band.minY { return nil }
         return .aboveBand
     }

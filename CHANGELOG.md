@@ -5,6 +5,26 @@ unreleased work accumulates at the top.
 
 ## Unreleased
 
+In the first build after 85, App Store and TestFlight alike:
+
+- **Terminal: the Monitor's key bar.** The bar above the keyboard is now built
+  like the Monitor's. Its keys stand on the keyboard's own columns, larger and
+  in fixed places. Ten are always there: Esc, Tab, Ctrl, the four arrows,
+  Dictate, Attach (a photo or a file) and the keyboard key. The others are on
+  pages above them that you swipe: C-b, ^C, ^D, |, ~, -, /, Paste, Home, End,
+  Page Up and Page Down. A phone held upright shows two rows. Where the screen
+  is wide enough, all of it is one row. In the light theme the bar is light.
+  The large keys of the iPhone Duo's laptop pose have the same colours now.
+- **Terminal: hold an arrow key of the bar and it repeats**, until you lift the
+  finger or slide off the key. C-b goes with the first one only.
+- **Monitor: one tap on an arrow key above the keyboard is one arrow**, also
+  when the app is busy at that moment. Such a tap could count twice, and after
+  two quick ones the arrow could go on by itself. So far this was tried with
+  made touches on a Mac, and not on an iPhone.
+- **Settings, Customize key bar** now chooses the keys on the pages and their
+  order. A bar you had changed keeps its keys and their order. If you never
+  changed it, you get the new keys.
+
 In the first build after 84:
 
 - **Monitor: a Mac's video keeps moving when much changes at once** (TestFlight

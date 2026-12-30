@@ -262,8 +262,9 @@ final class ClaudeUsageUITests: XCTestCase {
         XCTAssertTrue(prompt.waitForExistence(timeout: 5))
         XCTAssertLessThanOrEqual(prompt.frame.maxY, chip.frame.minY)
         let deckFrame = deck.frame
-        // TestSeed's 40-point band is centered on the window. The 44-point
-        // key bar belongs immediately outside the band on either side.
+        // TestSeed's 40-point band is centered on the window. The fixture's
+        // 44-point deck, in the key bar's place, belongs immediately outside
+        // the band on either side.
         let fold = app.windows.firstMatch.frame.midY
         XCTAssertEqual(deckFrame.midY, fold + 20 + 22, accuracy: 1)
         let compactHeight = chip.frame.height
