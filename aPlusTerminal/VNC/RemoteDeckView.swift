@@ -16,7 +16,7 @@ final class RemoteDeckView: UIView {
     /// where it should be, as for a touch on the canvas.
     var onTouch: () -> Void = {}
 
-    private let feedback = MonitorKeyFeedback()
+    private let feedback = KeyFeedback()
     /// The caps, in a view of their own so that they dim together.
     private let caps = UIView()
     private var capViews: [RemoteDeckCapView] = []

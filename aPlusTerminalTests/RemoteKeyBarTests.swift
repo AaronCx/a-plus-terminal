@@ -23,33 +23,33 @@ final class RemoteKeyBarTests: XCTestCase {
     func testTwoRowsWhileOneRowCannotHoldTheFixedKeysAndFourMore() {
         // Every iPhone in portrait.
         for width: CGFloat in [375, 402, 440] {
-            let layout = RemoteBarLayout(width: width)
+            let layout = KeyBarLayout(width: width)
             XCTAssertEqual(layout.rows, 2, "\(width)")
             XCTAssertEqual(layout.pageColumns, 10, "\(width): the keyboard's own ten columns")
             XCTAssertEqual(layout.height, 94, "\(width)")
         }
         // The threshold: ten fixed keys and four more at 44 points each.
-        XCTAssertEqual(RemoteBarLayout(width: 615).rows, 2)
-        XCTAssertEqual(RemoteBarLayout(width: 615.9).rows, 2)
-        let atThreshold = RemoteBarLayout(width: 616)
+        XCTAssertEqual(KeyBarLayout(width: 615).rows, 2)
+        XCTAssertEqual(KeyBarLayout(width: 615.9).rows, 2)
+        let atThreshold = KeyBarLayout(width: 616)
         XCTAssertEqual(atThreshold.rows, 1)
         XCTAssertEqual(atThreshold.pageColumns, 4)
         XCTAssertEqual(atThreshold.height, 52)
         // Before the bar has been measured.
-        XCTAssertEqual(RemoteBarLayout(width: 0).rows, 2)
+        XCTAssertEqual(KeyBarLayout(width: 0).rows, 2)
     }
 
     func testOneRowInLandscapeAndOnTheDuoOpenFlat() {
         let expected: [(width: CGFloat, columns: Int)] = [(667, 5), (852, 9), (951, 11)]
         for (width, columns) in expected {
-            let layout = RemoteBarLayout(width: width)
+            let layout = KeyBarLayout(width: width)
             XCTAssertEqual(layout.rows, 1, "\(width)")
             XCTAssertEqual(layout.pageColumns, columns, "\(width)")
             XCTAssertEqual(layout.height, 52, "\(width)")
         }
         // An iPhone in landscape, less the Dynamic Island's inset each side.
-        XCTAssertEqual(RemoteBarLayout(width: 874 - 2 * 62).rows, 1)
-        XCTAssertEqual(RemoteBarLayout(width: 874 - 2 * 62).pageColumns, 7)
+        XCTAssertEqual(KeyBarLayout(width: 874 - 2 * 62).rows, 1)
+        XCTAssertEqual(KeyBarLayout(width: 874 - 2 * 62).pageColumns, 7)
     }
 
     func testEveryGroupStartsAPageAndNoPageIsLongerThanTheColumns() {
@@ -57,7 +57,7 @@ final class RemoteKeyBarTests: XCTestCase {
             let groups = RemoteBarKeys.groups(pc: pc)
             XCTAssertEqual(groups.map(\.count), [10, 10, 8, 3])
             for width: CGFloat in [375, 402, 440, 616, 667, 750, 852, 951] {
-                let layout = RemoteBarLayout(width: width)
+                let layout = KeyBarLayout(width: width)
                 let pages = layout.pages(of: groups)
                 XCTAssertEqual(pages.flatMap { $0 }, groups.flatMap { $0 }, "\(width): every key, in order, once")
                 for page in pages {
@@ -71,9 +71,9 @@ final class RemoteKeyBarTests: XCTestCase {
                 }
             }
             // Ten columns: one page a group.
-            XCTAssertEqual(RemoteBarLayout(width: 402).pages(of: groups).map(\.count), [10, 10, 8, 3])
+            XCTAssertEqual(KeyBarLayout(width: 402).pages(of: groups).map(\.count), [10, 10, 8, 3])
             // Seven: a group runs over to a second page.
-            XCTAssertEqual(RemoteBarLayout(width: 750).pages(of: groups).map(\.count), [7, 3, 7, 3, 7, 1, 3])
+            XCTAssertEqual(KeyBarLayout(width: 750).pages(of: groups).map(\.count), [7, 3, 7, 3, 7, 1, 3])
         }
     }
 
@@ -81,7 +81,7 @@ final class RemoteKeyBarTests: XCTestCase {
     /// that shows the first key that was in view, so the user's place is
     /// kept and the dots say the page that is shown.
     func testARotationKeepsTheKeysThatWereInView() {
-        let portrait = RemoteBarLayout(width: 402), landscape = RemoteBarLayout(width: 750)
+        let portrait = KeyBarLayout(width: 402), landscape = KeyBarLayout(width: 750)
         for pc in [false, true] {
             let groups = RemoteBarKeys.groups(pc: pc)
             // Shortcuts, the function keys, the navigation keys, the
@@ -89,7 +89,7 @@ final class RemoteKeyBarTests: XCTestCase {
             XCTAssertEqual((0..<4).map { landscape.page(showing: $0, of: portrait, in: groups) }, [0, 2, 4, 6])
             XCTAssertEqual((0..<7).map { portrait.page(showing: $0, of: landscape, in: groups) }, [0, 0, 1, 1, 2, 2, 3])
             for width: CGFloat in [616, 667, 750, 852, 951] {
-                let other = RemoteBarLayout(width: width)
+                let other = KeyBarLayout(width: width)
                 for (index, page) in portrait.pages(of: groups).enumerated() {
                     let target = other.page(showing: index, of: portrait, in: groups)
                     XCTAssertTrue(other.pages(of: groups)[target].contains(page[0]), "\(width), page \(index)")
@@ -245,11 +245,54 @@ final class RemoteKeyBarTests: XCTestCase {
         XCTAssertEqual(RemoteKeyBar.spoken(.locked), "locked")
     }
 
+    // MARK: - A finger on an arrow
+
+    /// The host sees the key held for as long as the finger is on it, and
+    /// each tap once, also when the main thread was busy and all of the tap
+    /// comes at once (`TerminalKeyBarTouchTests` has more of these).
+    func testAnArrowIsDownOnTheHostWhileTheFingerIsOnIt() async throws {
+        let factory = RecordingBackendFactory()
+        let session = VNCMonitorSession(
+            server: Server(name: "studio", host: "example.invalid", port: 5900, username: "u", kind: .vncMonitor,
+                           vncAuthMethod: .ard),
+            passwords: PasswordStore(secrets: InMemorySecretStore()), makeConnection: factory.make)
+        session.connect()
+        factory.latest.comeUp()
+        session.setControlEnabled(true)
+        let bar = UIHostingController(rootView: RemoteKeyBar(
+            session: session, focus: MonitorKeyboardFocus(), layout: KeyBarLayout(width: 402), feedback: KeyFeedback(),
+            onDictate: {}))
+        bar.safeAreaRegions = []
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene, "the test host's scene")
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 94)
+        window.rootViewController = bar
+        window.isHidden = false
+        self.window = window
+        bar.view.frame = window.bounds
+        bar.view.layoutIfNeeded()
+        // The seventh key of the lower row.
+        let left = CGPoint(x: KeyBarLayout.gridInset + (402 - 2 * KeyBarLayout.gridInset) / 10 * 6.5, y: 70)
+        let downs = { factory.latest.keys.filter { $0 == .key(RemoteKeysym(rawValue: 0xFF51), down: true) }.count }
+
+        let finger = try MadeFinger(on: left, in: window)
+        await settle { downs() > 0 }
+        XCTAssertTrue(factory.latest.text.hasSuffix("Left↓"), factory.latest.text)
+        try finger.lift()
+        await settle { factory.latest.text.hasSuffix("Left↑") }
+        XCTAssertTrue(factory.latest.text.hasSuffix("Left↑"), factory.latest.text)
+        _ = factory.latest.take()
+
+        try MadeFinger(on: left, in: window).lift()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(factory.latest.take(), "Left↓ Left↑", "a tap that comes all at once")
+    }
+
     // MARK: - The container
 
     /// The bar's container pinned to the bottom of a view controller that
     /// adds `insets` to its safe area, as wide as `width`.
-    private func hostedBar(width: CGFloat, insets: UIEdgeInsets) throws -> (host: RemoteKeyBarHost, layouts: () -> [RemoteBarLayout]) {
+    private func hostedBar(width: CGFloat, insets: UIEdgeInsets) throws -> (host: RemoteKeyBarHost, layouts: () -> [KeyBarLayout]) {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene, "the test host's scene")
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: width, height: 500)
@@ -265,7 +308,7 @@ final class RemoteKeyBarTests: XCTestCase {
         controller.additionalSafeAreaInsets = UIEdgeInsets(top: insets.top - own.top, left: insets.left - own.left,
                                                            bottom: insets.bottom - own.bottom, right: insets.right - own.right)
         let host = RemoteKeyBarHost(content: AnyView(Color.clear))
-        var seen: [RemoteBarLayout] = []
+        var seen: [KeyBarLayout] = []
         host.onLayout = { seen.append($0) }
         controller.view.addSubview(host)
         NSLayoutConstraint.activate([
@@ -284,17 +327,17 @@ final class RemoteKeyBarTests: XCTestCase {
         let (host, layouts) = try hostedBar(width: 874, insets: UIEdgeInsets(top: 0, left: 62, bottom: 0, right: 62))
         XCTAssertEqual(host.safeAreaInsets.left, 62)
         XCTAssertEqual(host.safeAreaInsets.right, 62)
-        XCTAssertEqual(host.layout, RemoteBarLayout(width: 750))
+        XCTAssertEqual(host.layout, KeyBarLayout(width: 750))
         XCTAssertEqual(host.layout.rows, 1)
         XCTAssertEqual(host.layout.pageColumns, 7)
-        XCTAssertEqual(layouts().last, RemoteBarLayout(width: 750), "the hosted bar is told")
+        XCTAssertEqual(layouts().last, KeyBarLayout(width: 750), "the hosted bar is told")
         XCTAssertEqual(host.frame.height, 52, "a keyboard is under it: no bottom inset")
         XCTAssertEqual(host.frame.width, 874, "the backdrop still runs edge to edge")
     }
 
     func testTheContainerHasTwoRowsInPortrait() throws {
         let (host, layouts) = try hostedBar(width: 402, insets: .zero)
-        XCTAssertEqual(host.layout, RemoteBarLayout(width: 402))
+        XCTAssertEqual(host.layout, KeyBarLayout(width: 402))
         XCTAssertEqual(host.layout.rows, 2)
         XCTAssertEqual(host.frame.height, 94)
         XCTAssertEqual(layouts(), [], "nothing to tell: two rows is what the hosted bar starts with")
