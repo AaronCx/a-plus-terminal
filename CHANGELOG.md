@@ -5,6 +5,20 @@ unreleased work accumulates at the top.
 
 ## Unreleased
 
+In the first build after 86:
+
+- **Monitor: a Mac's video on a Wi-Fi that loses packets** (TestFlight builds,
+  with "Encrypted (new)"). When a lot is lost twice within half a minute, the app
+  asks the Mac for a lower data rate, once, without ending the video. The picture
+  is a little coarser while things move, and it stays so until you connect again.
+  And when a single packet is lost, only the part of the picture it belongs to
+  waits for the Mac to send it anew. The rest goes on. Before, the whole picture
+  stood still each time. So far this was tried with a Mac as the receiver, and not
+  with an iPhone.
+- **Monitor telemetry overlay** (TestFlight builds, Settings, Diagnostics). It
+  says "low rate" once the app has asked for the lower data rate, and counts the
+  pictures in which an old part was left standing for a loss.
+
 In the first build after 85, App Store and TestFlight alike:
 
 - **Terminal: the Monitor's key bar.** The bar above the keyboard is now built

@@ -49,6 +49,8 @@ final class VNCFrameTelemetry: @unchecked Sendable {
         var keyPicturesAskedLately = 0
         /// Pictures that the Mac left a part out of, since then.
         var picturesCutLately = 0
+        /// Pictures shown with old rows because something was lost, since then.
+        var picturesPatchedLately = 0
         /// The longest silence of all figures.
         var longestSilenceMs = 0.0
 
@@ -247,6 +249,7 @@ final class VNCFrameTelemetry: @unchecked Sendable {
             var network = VideoNetwork(stats: stats)
             network.keyPicturesAskedLately = max(0, network.keyPicturesAsked - (videoNetwork?.keyPicturesAsked ?? 0))
             network.picturesCutLately = max(0, stats.picturesCut - (videoNetwork?.stats.picturesCut ?? 0))
+            network.picturesPatchedLately = max(0, stats.picturesPatched - (videoNetwork?.stats.picturesPatched ?? 0))
             network.longestSilenceMs = max(stats.longestSilenceMilliseconds, videoNetwork?.longestSilenceMs ?? 0)
             videoNetwork = network
         }
@@ -598,11 +601,15 @@ extension VNCFrameTelemetry.Report {
         guard let network = snapshot.videoNetwork else { return lines }
         let stats = network.stats
         lines.append(String(format: "silence %.0f ms (max %.0f)", stats.longestSilenceMilliseconds, network.longestSilenceMs))
-        lines.append(String(format: "packets lost \(stats.packetsLost)  jitter %.1f ms", stats.jitterMilliseconds))
+        lines.append(String(format: "packets lost \(stats.packetsLost)  jitter %.1f ms", stats.jitterMilliseconds)
+            + (stats.isRateLowered ? "  low rate" : ""))
         lines.append("key pictures \(network.keyPicturesAsked) asked (\(network.keyPicturesAskedLately)/s)"
             + "  \(stats.keyPicturesReceived) came")
         if stats.picturesCut > 0 {
             lines.append("pictures cut \(stats.picturesCut) (\(network.picturesCutLately)/s)")
+        }
+        if stats.picturesPatched > 0 {
+            lines.append("pictures patched \(stats.picturesPatched) (\(network.picturesPatchedLately)/s)")
         }
         // By reason, the most frequent first. Three fit the width.
         let reasons = stats.keyPicturesRequested.sorted { ($1.value, $0.key.rawValue) < ($0.value, $1.key.rawValue) }
@@ -705,6 +712,8 @@ extension VNCFrameTelemetry.Report {
         let totalVideoKeyPicturesAsked: [String: Int]
         let totalVideoKeyPicturesCame: Int
         let totalVideoPicturesCut: Int
+        let totalVideoPicturesPatched: Int
+        let videoRateLowered: Bool
 
         init(_ report: VNCFrameTelemetry.Report) {
             func rounded(_ value: Double, places: Double) -> Double {
@@ -768,6 +777,8 @@ extension VNCFrameTelemetry.Report {
                 .map { ($0.key.rawValue, $0.value) })
             totalVideoKeyPicturesCame = network?.stats.keyPicturesReceived ?? 0
             totalVideoPicturesCut = network?.stats.picturesCut ?? 0
+            totalVideoPicturesPatched = network?.stats.picturesPatched ?? 0
+            videoRateLowered = network?.stats.isRateLowered ?? false
         }
     }
 }
