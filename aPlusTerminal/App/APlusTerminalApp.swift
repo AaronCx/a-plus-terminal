@@ -189,6 +189,11 @@ struct APlusTerminalApp: App {
         #if DEBUG
         if ClaudeUsageTestScreen.testDefaults != nil {
             ClaudeUsageTestScreen()
+        } else if TestSeed.isHostOfUnitTests {
+            // The app's screens hear what a test does in a window of its own:
+            // the list of servers dismissed a keyboard that a test had
+            // brought up.
+            Color.clear
         } else {
             RootTabView()
         }

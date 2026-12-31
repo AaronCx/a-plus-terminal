@@ -130,6 +130,12 @@ final class MonitorKeyboardScreenTests: XCTestCase {
         try XCTUnwrap(pill, line: line).onKeyboard()
     }
 
+    /// The app's own screens would hear of the keyboard that these tests
+    /// bring up.
+    func testNothingOfTheAppIsOnTheScreenBesideTheTests() {
+        XCTAssertTrue(TestSeed.isHostOfUnitTests)
+    }
+
     /// The software keyboard has gone and the bar is alone at the bottom: the
     /// pill says "Show Keyboard", and every press lets go of the focus and
     /// takes it anew, once. The wish was true all along, so nothing but the
