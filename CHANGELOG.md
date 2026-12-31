@@ -32,6 +32,19 @@ In the first build after 85, App Store and TestFlight alike:
   And once iOS reports that the row of keys is alone, with no hardware keyboard
   attached, the button says "Show Keyboard" and a press asks iOS for the
   keyboard anew. So far this was tried in tests, and not on an iPhone.
+- **Select and copy text in the terminal by the word, the sentence or the
+  paragraph**, also in tmux and in Claude Code. A long press marks the word under
+  the finger, both ends have a handle to drag, and the menu makes a sentence, a
+  paragraph or a line of it. The text comes out without the indentation, the
+  frames and the pane beside it, and a paragraph that a program broke into rows
+  comes out as one. So far this was tried with made touches on a Mac, and not on
+  an iPhone.
+- **A finger that moves sideways no longer selects in tmux.** With the mouse on,
+  tmux took it for a drag, copied whole rows and replaced what was on the
+  clipboard. Now nothing happens. The border between two panes that stand side by
+  side can still be dragged, also from a cell beside it, and a mouse or trackpad
+  drags as before. A program's own upright line that is as long as the screen
+  still counts as such a border.
 
 In the first build after 84:
 
@@ -112,8 +125,8 @@ In the first build after 81, App Store and TestFlight alike:
   width of a character is no longer always rounded up.
 - **What you see:** the character under the cursor can be read, where it was
   gray on gray before; text in reverse video, such as the selected line of a
-  menu, shows its bar; text can blink (not with Reduce Motion); selected text is
-  teal; symbols that were drawn as emoji are drawn as text.
+  menu, shows its bar; text can blink (not with Reduce Motion); symbols that
+  were drawn as emoji are drawn as text.
 - **Copying from a program to the iPhone** (OSC 52) works with more programs.
   No program can read your clipboard.
 - **Hardware keyboard:** F10, F12 and Insert work, and Shift, Control and Option
