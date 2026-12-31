@@ -21,8 +21,8 @@ final class RemoteKeyViewTests: XCTestCase {
         try await super.tearDown()
     }
 
-    /// The two views in a key window, wired to a focus object as
-    /// `MonitorKeyInput` wires them.
+    /// The two views in a key window and in the hands of a focus object, as
+    /// `MonitorKeyInput` has them.
     private func makeFocus() throws -> (focus: MonitorKeyboardFocus, capture: RemoteKeyCaptureView, text: RemoteTextInputView) {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene, "the test host's scene")
         keyWindowBefore = scene.keyWindow
@@ -35,14 +35,9 @@ final class RemoteKeyViewTests: XCTestCase {
         window.rootViewController?.view.addSubview(capture)
         window.rootViewController?.view.addSubview(text)
         let focus = MonitorKeyboardFocus()
-        focus.captureView = capture
-        focus.textView = text
-        capture.focusLost = { [weak focus, weak capture] in
-            if let capture { focus?.viewResigned(capture) }
-        }
-        text.focusLost = { [weak focus, weak text] in
-            if let text { focus?.viewResigned(text) }
-        }
+        focus.attach(capture: capture, text: text)
+        // Whether this machine has a keyboard is not the test's to know.
+        focus.hardwareKeyboard = { false }
         return (focus, capture, text)
     }
 
@@ -93,6 +88,8 @@ final class RemoteKeyViewTests: XCTestCase {
         let capture = RemoteKeyCaptureView()
         let text = RemoteTextInputView()
         for view in [capture, text] {
+            XCTAssertFalse(view.canBecomeFirstResponder, "not before the app wants it to")
+            view.mayTakeFocus = true
             XCTAssertTrue(view.canBecomeFirstResponder)
             XCTAssertEqual(view.editingInteractionConfiguration, .none, "the canvas's three-finger pan")
             XCTAssertFalse(view.isUserInteractionEnabled)
@@ -110,6 +107,7 @@ final class RemoteKeyViewTests: XCTestCase {
             var lost = 0
             view.handlers.resigned = { resigned += 1 }
             view.focusLost = { lost += 1 }
+            view.mayTakeFocus = true
             XCTAssertTrue(view.becomeFirstResponder())
             XCTAssertTrue(view.isFirstResponder)
             XCTAssertEqual(resigned, 0)
@@ -259,6 +257,247 @@ final class RemoteKeyViewTests: XCTestCase {
         focus.apply(.systemKeyboard)
         focus.apply(.hardwareKeys)
         XCTAssertTrue(focus.keyboardWanted)
+    }
+
+    // MARK: - Focus that UIKit moves by itself
+
+    /// UIKit can remember a first responder it took the focus from and make
+    /// it first responder again by itself. Done to a keyboard that had been
+    /// put away, that leaves the key bar on the screen with nobody told, and
+    /// the pill offers to show a keyboard whose view has the focus already,
+    /// which does nothing. An iPhone Duo was seen in that state; that UIKit
+    /// had led it there is likely and was not observed. Here the test gives
+    /// the focus back in UIKit's place.
+    func testUIKitCannotGiveBackAKeyboardThatWasPutAway() throws {
+        let (focus, capture, text) = try makeFocus()
+        focus.keyboardWanted = true
+        focus.apply(.systemKeyboard)
+        XCTAssertTrue(text.isFirstResponder)
+
+        // The keyboard's own dismiss key: UIKit resigns the view.
+        XCTAssertTrue(text.resignFirstResponder())
+        XCTAssertFalse(focus.keyboardWanted)
+        XCTAssertFalse(text.becomeFirstResponder(), "UIKit gives the focus back, and nobody asked for it")
+        XCTAssertFalse(text.isFirstResponder)
+        XCTAssertEqual(focus.current, .none)
+
+        // The screen then gives the keys to the view for hardware keys.
+        focus.apply(.hardwareKeys)
+        XCTAssertFalse(text.becomeFirstResponder(), "nor from the view that has it now")
+        XCTAssertTrue(capture.isFirstResponder)
+        XCTAssertEqual(focus.current, .hardwareKeys)
+
+        // Put away from the pill or the bar.
+        focus.apply(.systemKeyboard)
+        XCTAssertTrue(text.isFirstResponder, "asked for, it takes the focus as before")
+        focus.apply(.hardwareKeys)
+        XCTAssertFalse(text.becomeFirstResponder())
+        XCTAssertTrue(capture.isFirstResponder)
+
+        // The dictation sheet, or the app not in front: neither view.
+        focus.apply(.none)
+        for view in [capture, text] {
+            XCTAssertFalse(view.canBecomeFirstResponder)
+            XCTAssertFalse(view.becomeFirstResponder())
+        }
+        XCTAssertEqual(focus.current, .none)
+    }
+
+    /// Focus that the app does want may come back by UIKit's hand, and the
+    /// record says so.
+    func testFocusThatUIKitGivesBackToTheViewTheAppWantsIsRecorded() throws {
+        let (focus, capture, _) = try makeFocus()
+        focus.apply(.hardwareKeys)
+        XCTAssertTrue(capture.resignFirstResponder(), "UIKit takes the keys: a presentation")
+        XCTAssertEqual(focus.current, .none)
+        XCTAssertTrue(capture.becomeFirstResponder(), "and gives them back after it")
+        XCTAssertEqual(focus.current, .hardwareKeys)
+    }
+
+    /// What the pill's keyboard item does: it says what `keyboardIsUp` says,
+    /// and the screen applies the focus after it (`VNCMonitorScreen`).
+    private func pressKeyboardItem(_ focus: MonitorKeyboardFocus, keepingInput: Bool = false) {
+        focus.toggleKeyboard()
+        focus.apply(focus.keyboardWanted ? .systemKeyboard : .hardwareKeys, keepingInput: keepingInput)
+    }
+
+    /// The software keyboard has gone, the text view kept the focus and the
+    /// bar is alone at the bottom, with no hardware keyboard: the item says
+    /// "Show Keyboard", and pressing it lets go of the focus and takes it
+    /// anew. A key that was down comes up once.
+    func testShowKeyboardTakesTheFocusAnewWhenOnlyTheSoftwareKeyboardHasGone() throws {
+        let (focus, _, text) = try makeFocus()
+        XCTAssertFalse(focus.keyboardIsUp)
+        pressKeyboardItem(focus)
+        XCTAssertTrue(focus.keyboardIsUp)
+        focus.keyboardRested(underBar: true)
+        XCTAssertTrue(focus.keyboardIsUp)
+        focus.setSecureTyping(true)
+
+        focus.keyboardRested(underBar: false)
+        XCTAssertFalse(focus.keyboardIsUp)
+        XCTAssertTrue(text.isFirstResponder)
+        XCTAssertEqual(focus.current, .systemKeyboard, "the bar is still on the screen, and has the keys")
+
+        let lines = record(text, focus: focus)
+        let key = ScriptedPress(ScriptedKey(.keyboardB, "b"))
+        text.pressesBegan([key], with: nil)
+        pressKeyboardItem(focus, keepingInput: true)
+        XCTAssertEqual(lines(), ["down 5", "resigned keepsInput=true", "up 5"], "let go once, and taken anew")
+        text.pressesEnded([key], with: nil)
+        XCTAssertEqual(lines().count, 3, "the late lift sends nothing")
+        XCTAssertTrue(text.isFirstResponder)
+        XCTAssertEqual(focus.current, .systemKeyboard)
+        XCTAssertTrue(focus.keyboardWanted)
+        XCTAssertTrue(focus.keyboardIsUp)
+        XCTAssertFalse(focus.secureTyping, "off each time the keyboard comes up")
+        XCTAssertFalse(text.isSecureTextEntry)
+
+        // Only the press takes the focus anew: the net that every touch on
+        // the canvas casts does not.
+        focus.apply(.systemKeyboard)
+        XCTAssertEqual(lines().count, 3)
+
+        // It is up, so the item hides it.
+        focus.keyboardRested(underBar: true)
+        pressKeyboardItem(focus)
+        XCTAssertFalse(text.isFirstResponder)
+        XCTAssertFalse(focus.keyboardWanted)
+        XCTAssertEqual(focus.current, .hardwareKeys)
+    }
+
+    /// The bar alone at the bottom is a keyboard that is up with a hardware
+    /// keyboard attached, and only then. It does not matter whether a
+    /// software keyboard was under it before: there was none after a raise
+    /// that iOS did not follow, nor after the way back into the app, and
+    /// there too one press has to raise it.
+    func testTheBarAloneIsAKeyboardThatIsUpOnlyWithAHardwareKeyboard() throws {
+        let (focus, _, text) = try makeFocus()
+        var lost = 0
+        let told = text.focusLost
+        text.focusLost = {
+            lost += 1
+            told?()
+        }
+
+        // Nobody knows yet: the keyboard is on its way.
+        pressKeyboardItem(focus)
+        XCTAssertTrue(focus.keyboardIsUp)
+        // The bar has come up and no keyboard with it, twice.
+        for raise in 1...2 {
+            focus.keyboardRested(underBar: false)
+            XCTAssertFalse(focus.keyboardIsUp, "iOS did not follow raise \(raise)")
+            pressKeyboardItem(focus)
+            XCTAssertEqual(lost, raise, "every press raises it anew")
+            XCTAssertTrue(text.isFirstResponder)
+            XCTAssertTrue(focus.keyboardIsUp, "on its way again")
+        }
+
+        // The app goes away and comes back, and the bar comes back alone.
+        focus.keyboardRested(underBar: true)
+        focus.apply(.none)
+        XCTAssertFalse(focus.keyboardIsUp)
+        focus.keyboardRested(underBar: false)
+        focus.apply(.systemKeyboard)
+        XCTAssertTrue(focus.keyboardIsUp, "not known yet: the last word was about the keyboard that left")
+        focus.keyboardRested(underBar: false)
+        XCTAssertFalse(focus.keyboardIsUp)
+        focus.keyboardRested(underBar: true)
+        XCTAssertTrue(focus.keyboardIsUp, "the keyboard came by itself")
+
+        // With a hardware keyboard the bar is all that comes up, and the
+        // item hides it.
+        var attached = true
+        focus.hardwareKeyboard = { attached }
+        focus.keyboardRested(underBar: false)
+        XCTAssertTrue(focus.keyboardIsUp)
+        attached = false
+        XCTAssertFalse(focus.keyboardIsUp, "it went, and no keyboard came")
+        attached = true
+        pressKeyboardItem(focus)
+        XCTAssertFalse(text.isFirstResponder)
+        XCTAssertEqual(focus.current, .hardwareKeys)
+        focus.keyboardRested(underBar: true)
+        XCTAssertFalse(focus.keyboardIsUp, "a word that comes late, of a keyboard that is leaving")
+    }
+
+    /// The bar is laid out while the keyboard rests: that puts right what is
+    /// known, and says nothing of a keyboard that nobody knows of yet.
+    func testALayoutOfTheBarPutsRightOnlyWhatIsKnown() throws {
+        let (focus, _, _) = try makeFocus()
+        pressKeyboardItem(focus)
+        focus.barLaidOut(underBar: false)
+        XCTAssertTrue(focus.keyboardIsUp, "the bar is there before its keyboard")
+
+        focus.keyboardRested(underBar: false)
+        focus.barLaidOut(underBar: true)
+        XCTAssertTrue(focus.keyboardIsUp)
+        focus.barLaidOut(underBar: false)
+        XCTAssertFalse(focus.keyboardIsUp)
+
+        // Raised anew: it is on its way again.
+        pressKeyboardItem(focus)
+        focus.barLaidOut(underBar: false)
+        XCTAssertTrue(focus.keyboardIsUp)
+    }
+
+    /// The Monitor's own bar tells the focus object, from where it stands.
+    func testTheMonitorsBarSaysThatTheSoftwareKeyboardHasGone() throws {
+        let (focus, _, text) = try makeFocus()
+        let view = try XCTUnwrap(text.superview)
+        let server = Server(name: "studio", host: "example.invalid", port: 5900, username: "u",
+                            kind: .vncMonitor, vncAuthMethod: VNCAuthMethod.none)
+        let session = VNCMonitorSession(server: server, passwords: PasswordStore(secrets: InMemorySecretStore()),
+                                        makeConnection: RecordingBackendFactory().make)
+        let bar = RemoteKeyBarHost.accessory(session: session, focus: focus, onDictate: {})
+        view.addSubview(bar)
+        let bottom = bar.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -300)
+        NSLayoutConstraint.activate([
+            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bottom,
+        ])
+        pressKeyboardItem(focus)
+        view.layoutIfNeeded()
+        // Not that it did show: the app's own list of servers, which is on the
+        // screen under a unit test, takes that for a keyboard that nobody
+        // needs, and dismisses it.
+        NotificationCenter.default.post(name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(focus.keyboardIsUp)
+
+        bottom.constant = 0
+        view.layoutIfNeeded()
+        NotificationCenter.default.post(name: UIResponder.keyboardDidHideNotification, object: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(focus.keyboardIsUp)
+        XCTAssertEqual(focus.current, .systemKeyboard)
+
+        // A turn: its last notification comes while the bar is still at the
+        // bottom, and the layout that puts it on the keyboard after that.
+        bottom.constant = -300
+        bar.setNeedsLayout()
+        view.layoutIfNeeded()
+        XCTAssertTrue(focus.keyboardIsUp)
+    }
+
+    /// The wish can be true with no keyboard on the screen: the text view
+    /// could not take the focus when it was asked. The item says "Show
+    /// Keyboard" then, and shows it.
+    func testShowKeyboardGoesByTheScreenAndNotByTheWish() throws {
+        let (focus, _, text) = try makeFocus()
+        let parent = try XCTUnwrap(text.superview)
+        text.removeFromSuperview()
+        pressKeyboardItem(focus)
+        XCTAssertTrue(focus.keyboardWanted)
+        XCTAssertEqual(focus.current, .none, "no window, no focus")
+        XCTAssertFalse(focus.keyboardIsUp)
+
+        parent.addSubview(text)
+        pressKeyboardItem(focus)
+        XCTAssertTrue(focus.keyboardWanted)
+        XCTAssertTrue(text.isFirstResponder)
+        XCTAssertEqual(focus.current, .systemKeyboard)
     }
 
     // MARK: - What a move of the keys' focus keeps (the laptop pose)

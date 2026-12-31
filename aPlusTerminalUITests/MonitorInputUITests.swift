@@ -27,6 +27,13 @@ final class MonitorInputUITests: XCTestCase {
         // A double tap synthesized on a busy runner can take longer than a
         // person's 0.35 seconds to be handled (`TestSeed.doubleTapWindow`).
         app.launchEnvironment["APLUSTERMINAL_TEST_DOUBLE_TAP_WINDOW"] = "1.0"
+        // A simulator can behave as if a hardware keyboard were connected and
+        // leave the key bar alone at the bottom, and GameController may know
+        // of none (`docs/qa/remote-keyboard.md`). The pill's item asks
+        // GameController whether the bar alone is right, and these tests
+        // have to hold on such a simulator too. With a software keyboard
+        // under the bar nobody asks.
+        app.launchEnvironment["APLUSTERMINAL_TEST_HARDWARE_KEYBOARD"] = "1"
         // The pill's corner is saved in the simulator's copy of the app: start
         // every test from the default one, whatever an earlier run left.
         app.launchArguments = ["-monitorPillCorner", "topTrailing"]
@@ -418,6 +425,78 @@ final class MonitorInputUITests: XCTestCase {
         let after = settledFrame(of: canvas)
         XCTAssertEqual(after.height, window.height, accuracy: 0.5, "the canvas is the window again: \(after)")
         XCTAssertEqual(log().words, [], "raising and hiding the keyboard sent input")
+    }
+
+    /// U20. However the keyboard was put away, the pill then says "Show
+    /// Keyboard" and one tap on it brings the software keyboard back: by the
+    /// pill's item, by the bar's hide key and by the keyboard's own dismiss
+    /// key, which only a large phone's keyboard has, each also with the app
+    /// left and opened again in between.
+    func testShowKeyboardBringsTheKeyboardBackHoweverItWasPutAway() throws {
+        // Without the hardware keyboard that `setUp` makes up: the bar alone
+        // must not pass for a keyboard that is up.
+        app.launchEnvironment["APLUSTERMINAL_TEST_HARDWARE_KEYBOARD"] = nil
+        launchMonitor()
+        raiseKeyboard()
+        try XCTSkipUnless(waitUntil { self.keyBar.softwareKeyboardShown },
+                          "no software keyboard on this simulator: it takes the Mac's for one that is attached")
+
+        // By its label, whatever kind of element it is, and not the bar's
+        // key of the same name.
+        let dismissKey = app.keyboards.firstMatch.descendants(matching: .any).matching(NSPredicate(
+            format: "(label ==[c] 'hide keyboard' OR label ==[c] 'dismiss') AND NOT identifier BEGINSWITH 'monitor.'")).firstMatch
+        var ways: [(name: String, putAway: () -> Void)] = [
+            ("the pill's item", { self.keyboardItem.tap() }),
+            ("the bar's hide key", {
+                let hide = self.keyBar.key("hideKeyboard")
+                self.keyBar.bringIntoView(hide)
+                hide.tap()
+            }),
+        ]
+        if dismissKey.exists {
+            ways.append(("the keyboard's own dismiss key", { dismissKey.tap() }))
+        }
+        print("U20: the keyboard \(dismissKey.exists ? "has" : "has no") dismiss key of its own")
+
+        for way in ways {
+            for leaves in [false, true] {
+                let name = "\(way.name)\(leaves ? ", then the Home screen and back" : "")"
+                way.putAway()
+                XCTAssertTrue(waitUntil { self.keyboardItem.label == "Show Keyboard" },
+                              "\(name): the pill says \(keyboardItem.label), the keys are with \(log().focus ?? "nil")")
+                XCTAssertTrue(waitUntil { !self.keyBar.softwareKeyboardShown }, "\(name): the keyboard stayed")
+                if leaves { leaveTheAppAndComeBack() }
+                XCTAssertEqual(keyboardItem.label, "Show Keyboard", name)
+                XCTAssertTrue(waitUntil { !self.keyBar.bar.exists || self.log().focus == "systemKeyboard" },
+                              "\(name): the bar is on the screen and nobody knows of it")
+                keyboardItem.tap()
+                XCTAssertTrue(waitUntil { self.keyBar.softwareKeyboardShown }, "\(name): one tap did not bring the keyboard back")
+                XCTAssertTrue(waitForFocus("systemKeyboard"), "\(name): \(log().focus ?? "nil")")
+                // The item goes by where the bar is once the keyboard has
+                // come to rest, which can be after it is first seen.
+                XCTAssertTrue(waitUntil { self.keyboardItem.label == "Hide Keyboard" },
+                              "\(name): the pill says \(keyboardItem.label) with the keyboard up")
+                _ = settledFrame(of: keyBar.bar)
+            }
+        }
+        XCTAssertEqual(log().words, [], "putting the keyboard away and bringing it back sent input")
+    }
+
+    /// The Home screen and back, to a monitor that is connected with Control
+    /// on.
+    private func leaveTheAppAndComeBack() {
+        XCUIDevice.shared.press(.home)
+        let away = NSPredicate { app, _ in (app as? XCUIApplication)?.state != .runningForeground }
+        expectation(for: away, evaluatedWith: app)
+        waitForExpectations(timeout: 30)
+        app.activate()
+        XCTAssertTrue(pill.waitForExistence(timeout: 30), "the Monitor is not in front")
+        // A stay of more than five seconds pauses the monitor.
+        let reconnect = app.buttons["Reconnect"].firstMatch
+        if reconnect.waitForExistence(timeout: 1) { reconnect.tap() }
+        XCTAssertTrue(pointerItem.waitForExistence(timeout: 10), "the monitor is not connected")
+        if pointerItem.label == "Enable Control" { pointerItem.tap() }
+        XCTAssertTrue(keyboardItem.waitForExistence(timeout: 5), "Control is off")
     }
 
     /// U3. Text from the keyboard, the delete key, an armed and a locked

@@ -82,6 +82,15 @@ class RemoteKeyCaptureView: UIView {
     /// Set by the focus controller, which has to hear of every resignation
     /// to tell the ones it did not start.
     var focusLost: (() -> Void)?
+    /// The same for every time this view becomes first responder.
+    var focusTaken: (() -> Void)?
+    /// Whether this view may become first responder: only while the focus
+    /// controller wants it to be. UIKit can make a view first responder by
+    /// itself too, one that it took the focus from earlier, and it asks here
+    /// first. A keyboard that was put away must not come back like that, with
+    /// its key bar on the screen and the focus controller sure that nothing
+    /// is there.
+    var mayTakeFocus = false
     #if DEBUG
     /// One line for every call the system makes on this view (a press, a key
     /// command, inserted text, a delete, focus), for looking at what a
@@ -111,7 +120,7 @@ class RemoteKeyCaptureView: UIView {
         fatalError("not used")
     }
 
-    override var canBecomeFirstResponder: Bool { true }
+    override var canBecomeFirstResponder: Bool { mayTakeFocus }
     /// The three-finger editing gestures belong to the canvas's pan.
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
@@ -121,7 +130,10 @@ class RemoteKeyCaptureView: UIView {
         #if DEBUG
         trace?("becomeFirstResponder \(became)")
         #endif
-        if became { holdsFocus = true }
+        if became, !holdsFocus {
+            holdsFocus = true
+            focusTaken?()
+        }
         return became
     }
 
@@ -417,7 +429,10 @@ enum MonitorKeyFocus: Equatable, Sendable {
 
 /// The only code that moves first responder between the two key views, and
 /// it does so by explicit calls, never from `updateUIView` (the terminal's
-/// rule). Owned by the screen as `@State`.
+/// rule). UIKit moves it as well: it can take the focus away at any time, and
+/// give it back only to the view that is wanted. Both are reported, so
+/// `current` is always who really has the keys. Owned by the screen as
+/// `@State`.
 @MainActor
 @Observable
 final class MonitorKeyboardFocus {
@@ -433,6 +448,15 @@ final class MonitorKeyboardFocus {
     /// window, as the bar itself last found it (`RemoteKeyBarHost`). The
     /// screen ends its canvas there while `current` is `.systemKeyboard`.
     private(set) var barTop: CGFloat?
+    /// What the key bar last said of the software keyboard while the text
+    /// view had the keys: it is under the bar (true), or the bar is alone at
+    /// the bottom (false). Nil from the moment the text view takes the focus
+    /// until the keyboard has come to rest: not known yet.
+    private(set) var keyboardUnderBar: Bool?
+    /// The next `apply` of `.systemKeyboard` lets go of the focus first.
+    @ObservationIgnored private var raisesAgain = false
+    /// With one attached, the bar alone at the bottom is all that comes up.
+    @ObservationIgnored var hardwareKeyboard: @MainActor () -> Bool = { HardwareKeyboardMonitor.shared.isConnected }
 
     @ObservationIgnored weak var captureView: RemoteKeyCaptureView?
     @ObservationIgnored weak var textView: RemoteTextInputView?
@@ -441,6 +465,42 @@ final class MonitorKeyboardFocus {
     /// causes takes the hardware keys along, and nothing else. Never for a
     /// resignation that UIKit started.
     @ObservationIgnored private(set) var keepsInput = false
+
+    /// Takes charge of the two key views.
+    func attach(capture: RemoteKeyCaptureView, text: RemoteTextInputView) {
+        captureView = capture
+        textView = text
+        for view in [capture, text] {
+            view.focusLost = { [weak self, weak view] in
+                if let view { self?.viewResigned(view) }
+            }
+            view.focusTaken = { [weak self, weak view] in
+                if let view { self?.viewTookFocus(view) }
+            }
+        }
+    }
+
+    /// Whether the system keyboard is up, as the pill's keyboard item says
+    /// it: "Hide Keyboard" or "Show Keyboard". One of which nothing is known
+    /// yet counts, because it is on its way. The bar alone counts only with a
+    /// hardware keyboard attached. The price is a keyboard that floats: it
+    /// leaves the bar alone too, and the item then says "Show Keyboard" with
+    /// the keyboard on the screen. That is accepted, because the app is for
+    /// the iPhone only and the bar's own Hide Keyboard key works all the same.
+    /// That key is also what is left where iOS acts on a hardware keyboard
+    /// that GameController does not report.
+    var keyboardIsUp: Bool {
+        current == .systemKeyboard && (keyboardUnderBar != false || hardwareKeyboard())
+    }
+
+    /// The pill's keyboard item does what it says. The wish alone does not
+    /// tell: it can be true with no keyboard on the screen, and then showing
+    /// the keyboard does not change it. So the caller applies the focus after
+    /// this, whether the wish changed or not.
+    func toggleKeyboard() {
+        raisesAgain = !keyboardIsUp
+        keyboardWanted = raisesAgain
+    }
 
     /// Makes first responder what `target` says. A view that is not in a
     /// window yet is tried again from the container's `didMoveToWindow`.
@@ -456,9 +516,15 @@ final class MonitorKeyboardFocus {
         case .hardwareKeys: captureView
         case .systemKeyboard: textView
         }
+        allowFocus(target)
+        // "Show Keyboard" while the text view has the focus already: only a
+        // view that takes the focus anew brings the software keyboard back.
+        let again = raisesAgain && target == .systemKeyboard
+        raisesAgain = false
         for view in [captureView as UIView?, textView as UIView?] {
-            if let view, view !== wanted, view.isFirstResponder { view.resignFirstResponder() }
+            if let view, view !== wanted || again, view.isFirstResponder { view.resignFirstResponder() }
         }
+        if again { settle(.none) }
         if let wanted, wanted.window != nil, !wanted.isFirstResponder, !wanted.becomeFirstResponder() {
             settle(.none)
             return
@@ -473,8 +539,38 @@ final class MonitorKeyboardFocus {
     /// does not raise it again.
     func viewResigned(_ view: UIView) {
         guard !applying else { return }
-        if view === textView { keyboardWanted = false }
+        if view === textView {
+            keyboardWanted = false
+            allowFocus(.none)
+        }
         settle(.none)
+    }
+
+    /// A key view became first responder. When `apply` did not do that, UIKit
+    /// gave the focus back to the view that is still wanted.
+    private func viewTookFocus(_ view: UIView) {
+        guard !applying else { return }
+        settle(view === textView ? .systemKeyboard : .hardwareKeys)
+    }
+
+    /// Lets the view that `target` names become first responder, and no other.
+    private func allowFocus(_ target: MonitorKeyFocus) {
+        captureView?.mayTakeFocus = target == .hardwareKeys
+        textView?.mayTakeFocus = target == .systemKeyboard
+    }
+
+    /// The keyboard has come to rest, with a software keyboard under the key
+    /// bar or with none.
+    func keyboardRested(underBar: Bool) {
+        guard current == .systemKeyboard else { return }
+        if keyboardUnderBar != underBar { keyboardUnderBar = underBar }
+    }
+
+    /// The key bar was laid out while the keyboard rests. That puts right
+    /// what is known. It says nothing of a keyboard that is on its way: the
+    /// bar can be there before it.
+    func barLaidOut(underBar: Bool) {
+        if keyboardUnderBar != nil { keyboardRested(underBar: underBar) }
     }
 
     /// The key bar moved, or left its window (nil).
@@ -491,7 +587,10 @@ final class MonitorKeyboardFocus {
 
     private func settle(_ next: MonitorKeyFocus) {
         if current != next { current = next }
-        if next != .systemKeyboard { setSecureTyping(false) }
+        if next != .systemKeyboard {
+            setSecureTyping(false)
+            if keyboardUnderBar != nil { keyboardUnderBar = nil }
+        }
     }
 }
 
@@ -533,15 +632,7 @@ struct MonitorKeyInput: UIViewRepresentable {
     func makeUIView(context: Context) -> Container {
         let container = Container()
         container.textView.accessoryBar = makeBar()
-        focus.captureView = container.captureView
-        focus.textView = container.textView
-        let focus = focus
-        container.captureView.focusLost = { [weak focus, weak view = container.captureView] in
-            if let view { focus?.viewResigned(view) }
-        }
-        container.textView.focusLost = { [weak focus, weak view = container.textView] in
-            if let view { focus?.viewResigned(view) }
-        }
+        focus.attach(capture: container.captureView, text: container.textView)
         #if DEBUG
         if TestSeed.recordsMonitorInput {
             container.captureView.trace = { MonitorKeyTrace.note("capture view: \($0)") }

@@ -24,6 +24,14 @@ In the first build after 85, App Store and TestFlight alike:
 - **Settings, Customize key bar** now chooses the keys on the pages and their
   order. A bar you had changed keeps its keys and their order. If you never
   changed it, you get the new keys.
+- **Monitor: bringing the keyboard back.** On an iPhone Duo the row of keys was
+  left alone at the bottom of the screen after the keyboard had been put away,
+  and the keyboard button then did not bring the keyboard back. What led there
+  was not observed. iOS can reopen a keyboard by itself, and the app would not
+  have noticed; that would explain it, and the app no longer lets iOS do that.
+  And once iOS reports that the row of keys is alone, with no hardware keyboard
+  attached, the button says "Show Keyboard" and a press asks iOS for the
+  keyboard anew. So far this was tried in tests, and not on an iPhone.
 
 In the first build after 84:
 

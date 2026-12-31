@@ -276,6 +276,21 @@ final class RemoteKeyBarHost: UIInputView, UIInputViewAudioFeedback {
     /// keyboard it is alone at the bottom, and UIKit's keyboard
     /// notifications then carry no frame that says where (seen on iOS 27.2).
     var onPlace: (CGFloat?) -> Void = { _ in }
+    /// Tells, each time the keyboard has come to rest, whether there is a
+    /// software keyboard under the bar. From where the bar is, for the same
+    /// reason: without one it is at the bottom of its window, and on a
+    /// keyboard that is not docked it stands higher still.
+    var onKeyboardRest: (_ underBar: Bool) -> Void = { _ in }
+    /// Tells the same when the bar is laid out while the keyboard rests. The
+    /// last notification of a turn or a fold may come before the bar is at
+    /// its place.
+    var onRestingLayout: (_ underBar: Bool) -> Void = { _ in }
+    /// The keyboard has said that it moves and not yet that it has arrived,
+    /// or it has said nothing since the bar came into its window. Where the
+    /// bar is then does not tell whether a keyboard is under it.
+    private var keyboardMoves = true
+    /// Lower than any keyboard, and more than the home indicator's inset.
+    static let leastKeyboardHeight: CGFloat = 100
     private var placeObservers: [NSObjectProtocol] = []
 
     init(content: AnyView) {
@@ -332,6 +347,7 @@ final class RemoteKeyBarHost: UIInputView, UIInputViewAudioFeedback {
             onLayout(next)
         }
         reportPlace()
+        if !keyboardMoves { reportKeyboard(to: onRestingLayout) }
     }
 
     override func didMoveToWindow() {
@@ -339,6 +355,7 @@ final class RemoteKeyBarHost: UIInputView, UIInputViewAudioFeedback {
         let center = NotificationCenter.default
         placeObservers.forEach(center.removeObserver)
         placeObservers = []
+        keyboardMoves = true
         guard window != nil else {
             onPlace(nil)
             return
@@ -351,8 +368,10 @@ final class RemoteKeyBarHost: UIInputView, UIInputViewAudioFeedback {
             UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification,
             UIResponder.keyboardDidHideNotification,
         ].map { name in
-            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.reportPlace() }
+            let rests = name != UIResponder.keyboardWillShowNotification
+                && name != UIResponder.keyboardWillChangeFrameNotification
+            return center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.keyboardSpoke(rests: rests) }
             }
         }
         reportPlace()
@@ -361,6 +380,17 @@ final class RemoteKeyBarHost: UIInputView, UIInputViewAudioFeedback {
     private func reportPlace() {
         guard let window else { return }
         onPlace(convert(bounds, to: window.screen.coordinateSpace).minY)
+    }
+
+    private func keyboardSpoke(rests: Bool) {
+        keyboardMoves = !rests
+        reportPlace()
+        if rests { reportKeyboard(to: onKeyboardRest) }
+    }
+
+    private func reportKeyboard(to report: (_ underBar: Bool) -> Void) {
+        guard let window else { return }
+        report(window.bounds.maxY - convert(bounds, to: window).maxY >= Self.leastKeyboardHeight)
     }
 
     override func safeAreaInsetsDidChange() {
@@ -390,6 +420,8 @@ extension RemoteKeyBarHost {
             DispatchQueue.main.async { box.layout = layout }
         }
         host.onPlace = { [weak focus] top in focus?.barPlaced(top: top) }
+        host.onKeyboardRest = { [weak focus] underBar in focus?.keyboardRested(underBar: underBar) }
+        host.onRestingLayout = { [weak focus] underBar in focus?.barLaidOut(underBar: underBar) }
         feedback.attach(to: host)
         return host
     }
