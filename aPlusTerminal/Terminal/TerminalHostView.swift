@@ -7,6 +7,8 @@ final class TerminalEmulatorView: TerminalView {
     var interceptInsert: ((String) -> Bool)?
     /// Takes the text of a paste that did not come from the key bar.
     var pasteText: ((String) -> Void)?
+    /// Selecting and copying text; nil only while the view is being made.
+    private(set) var textSelection: TerminalSelection?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -24,6 +26,9 @@ final class TerminalEmulatorView: TerminalView {
         // of that character (`caretTextColor`) is no way out, because a
         // program that ends resets it (OSC 112).
         nativeBackgroundColor = .black
+        // SwiftTerm's own selection only holds a place, see `TerminalSelection`.
+        selectionHandleColor = .clear
+        textSelection = TerminalSelection(view: self)
     }
 
     required init?(coder: NSCoder) {
@@ -44,8 +49,23 @@ final class TerminalEmulatorView: TerminalView {
     /// program that asks for it, but leaves control characters in: text with
     /// the end mark in it would pass the rest off as typing.
     override func paste(_ sender: Any?) {
+        textSelection?.clear()
         guard let pasteText else { return super.paste(sender) }
         if let text = UIPasteboard.general.string { pasteText(text) }
+    }
+
+    /// Command-C and Command-A.
+    override func copy(_ sender: Any?) {
+        textSelection?.copyText()
+    }
+
+    override func selectAll(_ sender: Any?) {
+        textSelection?.selectAll()
+    }
+
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get { textSelection?.accessibilityActions ?? super.accessibilityCustomActions }
+        set { super.accessibilityCustomActions = newValue }
     }
 
     /// Hardware keys that SwiftTerm 1.21.0 sends in another way than 1.13.0
@@ -186,6 +206,7 @@ final class TerminalEmulatorView: TerminalView {
     /// not come from the layout, such as a new font size.
     override func sizeChanged(source: Terminal) {
         dropLeftoverRows(of: source)
+        textSelection?.clear()
         super.sizeChanged(source: source)
     }
 
@@ -273,7 +294,11 @@ final class TerminalEmulatorView: TerminalView {
         let terminal = getTerminal()
         let gridBefore = (cols: terminal.cols, rows: terminal.rows)
         super.layoutSubviews()
-        if terminal.cols != gridBefore.cols || terminal.rows != gridBefore.rows { dropLeftoverRows(of: terminal) }
+        if terminal.cols != gridBefore.cols || terminal.rows != gridBefore.rows {
+            dropLeftoverRows(of: terminal)
+            textSelection?.clear()
+        }
+        textSelection?.layOut()
         guard let below = belowBeforeNewSize else { return }
         belowBeforeNewSize = nil
         rest(below: below)
@@ -294,6 +319,7 @@ final class TerminalEmulatorView: TerminalView {
     /// as long as its rows exist, and a finger on the glass comes first.
     override func setNeedsDisplay(_ rect: CGRect) {
         super.setNeedsDisplay(rect)
+        textSelection?.screenChanged()
         guard belowBeforeNewSize == nil else { return }  // the layout does it
         if isTracking { catchUpWhenTheFingerLifts() } else { catchUp() }
     }
@@ -351,6 +377,17 @@ final class TerminalEmulatorView: TerminalView {
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         hasFallenBehindUnderAFinger = false
         newestUnderTheDrag = nil
+    }
+
+    /// Scrolls by rows for a finger that holds an end of the marked text at the
+    /// edge of the view, as far as there are rows; returns the points it moved.
+    func scrollUnderAFinger(rows: Int) -> CGFloat {
+        let before = contentOffset.y
+        hasFallenBehindUnderAFinger = false
+        isPlacing = true
+        contentOffset.y = min(max(0, before + CGFloat(rows) * rowHeight), max(0, contentSize.height - viewportHeight))
+        isPlacing = false
+        return contentOffset.y - before
     }
 
     private var isWaitingForTheFinger = false
@@ -413,6 +450,11 @@ final class TerminalEmulatorView: TerminalView {
         if let priorityPan, gestureRecognizer !== priorityPan,
            gestureRecognizer is UIPanGestureRecognizer {
             gestureRecognizer.require(toFail: priorityPan)
+        }
+        // SwiftTerm's own; UIKit's are subclasses, and ScrollBridge's has a delegate.
+        if type(of: gestureRecognizer) == UIPanGestureRecognizer.self, gestureRecognizer.delegate == nil,
+           let drag = gestureRecognizer as? UIPanGestureRecognizer {
+            textSelection?.watch(drag)
         }
     }
 
