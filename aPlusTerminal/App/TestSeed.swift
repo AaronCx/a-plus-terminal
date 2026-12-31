@@ -7,6 +7,10 @@ import SwiftUI
 /// a real SSH session without scripting the onboarding UI. Compiled out of
 /// release builds entirely.
 enum TestSeed {
+    /// The process has the unit tests in it. The one that a UI test drives
+    /// has not: there the tests are in a program of their own.
+    static let isHostOfUnitTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
     struct SeedServer: Decodable {
         let name: String
         let host: String

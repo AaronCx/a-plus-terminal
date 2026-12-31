@@ -459,10 +459,7 @@ final class RemoteKeyViewTests: XCTestCase {
         ])
         pressKeyboardItem(focus)
         view.layoutIfNeeded()
-        // Not that it did show: the app's own list of servers, which is on the
-        // screen under a unit test, takes that for a keyboard that nobody
-        // needs, and dismisses it.
-        NotificationCenter.default.post(name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
+        NotificationCenter.default.post(name: UIResponder.keyboardDidShowNotification, object: nil)
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         XCTAssertTrue(focus.keyboardIsUp)
 
