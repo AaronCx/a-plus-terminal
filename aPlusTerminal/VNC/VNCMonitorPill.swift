@@ -360,7 +360,18 @@ struct VNCMonitorPill: View {
         var keyboardUp: Bool
     }
 
+    #if DEBUG
+    /// Hands a unit test the pill each time the screen has made it anew: what
+    /// it says and what a press on it does. A test cannot find an item that
+    /// is SwiftUI's own button, because without an assistive technology or
+    /// XCUITest running there are no accessibility elements.
+    static var made: ((VNCMonitorPill) -> Void)?
+    #endif
+
     var body: some View {
+        #if DEBUG
+        let _ = Self.made?(self)
+        #endif
         let items = VNCPillItems.visible(state: session.state, controlEnabled: session.controlEnabled,
                                          pipAvailable: pip.isAvailable, laptopPose: laptopPose,
                                          displayChoice: displayChoice, sound: hasSound)

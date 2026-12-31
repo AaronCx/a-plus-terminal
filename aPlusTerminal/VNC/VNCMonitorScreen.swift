@@ -244,10 +244,15 @@ struct VNCMonitorScreen: View {
                 VNCMonitorPill(
                     session: session,
                     area: CGRect(origin: .zero, size: room),
-                    keyboardUp: focus.current == .systemKeyboard,
+                    keyboardUp: focus.keyboardIsUp,
                     laptopPose: laptop != nil,
                     resting: $pillResting,
-                    onKeyboard: { focus.keyboardWanted.toggle() },
+                    onKeyboard: {
+                        focus.toggleKeyboard()
+                        // Here and not only in `onChange` below, which does
+                        // not see a wish that was true already.
+                        applyFocus()
+                    },
                     onMenu: { open in
                         pillMenuOpen = open
                         // A menu also closes because its entry left the

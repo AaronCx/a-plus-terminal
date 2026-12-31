@@ -401,6 +401,84 @@ final class RemoteKeyBarTests: XCTestCase {
         XCTAssertEqual(places.count, after, "and it has stopped listening")
     }
 
+    /// Whether a software keyboard is under the bar, from where the bar is:
+    /// on a keyboard, docked or not, it stands well above the bottom of its
+    /// window. Told when the keyboard has come to rest, and not on its way.
+    func testTheContainerSaysWhetherAKeyboardIsUnderIt() throws {
+        let (host, _) = try hostedBar(width: 402, insets: UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 0))
+        var seen: [Bool] = []
+        host.onKeyboardRest = { seen.append($0) }
+        func post(_ name: Notification.Name) {
+            NotificationCenter.default.post(name: name, object: nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        post(UIResponder.keyboardDidShowNotification)
+        XCTAssertEqual(seen, [false], "alone at the bottom")
+
+        // A keyboard comes in under it: the lowest there is, on a phone on
+        // its side, is about 160 points tall.
+        let bottom = try XCTUnwrap(host.superview?.constraints.first { $0.firstItem === host && $0.firstAttribute == .bottom })
+        bottom.constant = -160
+        host.superview?.layoutIfNeeded()
+        post(UIResponder.keyboardWillShowNotification)
+        post(UIResponder.keyboardWillChangeFrameNotification)
+        XCTAssertEqual(seen, [false], "still on its way")
+        post(UIResponder.keyboardDidChangeFrameNotification)
+        XCTAssertEqual(seen, [false, true])
+
+        // Down to the home indicator, before the bar has grown by its inset.
+        bottom.constant = -34
+        host.superview?.layoutIfNeeded()
+        post(UIResponder.keyboardDidHideNotification)
+        XCTAssertEqual(seen, [false, true, false])
+    }
+
+    /// The last word of a turn or a fold can come before the bar is at its
+    /// place, so the bar looks again when it is laid out: only while the
+    /// keyboard rests, and not before its first word in a window.
+    func testTheContainerLooksAgainWhenItIsLaidOutUnlessTheKeyboardMoves() throws {
+        let (host, _) = try hostedBar(width: 402, insets: UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 0))
+        let parent = try XCTUnwrap(host.superview)
+        var seen: [Bool] = []
+        host.onRestingLayout = { seen.append($0) }
+        let bottom = try XCTUnwrap(parent.constraints.first { $0.firstItem === host && $0.firstAttribute == .bottom })
+        func layOut(above height: CGFloat) {
+            bottom.constant = -height
+            host.setNeedsLayout()
+            parent.layoutIfNeeded()
+        }
+        func post(_ name: Notification.Name) {
+            NotificationCenter.default.post(name: name, object: nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        layOut(above: 0)
+        XCTAssertEqual(seen, [], "a bar that has just come in may still have to go up with its keyboard")
+
+        post(UIResponder.keyboardDidChangeFrameNotification)
+        seen = []
+        layOut(above: 160)
+        XCTAssertEqual(Set(seen), [true], "laid out on the keyboard after the last word")
+
+        for begins in [UIResponder.keyboardWillShowNotification, UIResponder.keyboardWillChangeFrameNotification] {
+            post(begins)
+            seen = []
+            layOut(above: 0)
+            XCTAssertEqual(seen, [], "a bar on its way is not alone")
+            post(UIResponder.keyboardDidShowNotification)
+            seen = []
+            layOut(above: 160)
+            XCTAssertEqual(Set(seen), [true])
+        }
+
+        // Out of its window and into it again: as at the start.
+        host.removeFromSuperview()
+        seen = []
+        parent.addSubview(host)
+        parent.setNeedsLayout()
+        parent.layoutIfNeeded()
+        XCTAssertEqual(seen, [])
+    }
+
     func testTheContainerLetsItsKeysClick() throws {
         let host = RemoteKeyBarHost(content: AnyView(Color.clear))
         XCTAssertTrue(host.enableInputClicksWhenVisible)
