@@ -93,7 +93,7 @@ final class VNCVideoSinkTests: XCTestCase {
     }
 
     private func waitUntil(_ message: String, _ condition: () -> Bool) async throws {
-        for _ in 0..<200 where !condition() { try await Task.sleep(nanoseconds: 5_000_000) }
+        for _ in 0..<4_000 where !condition() { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertTrue(condition(), message)
     }
 

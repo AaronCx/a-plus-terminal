@@ -57,10 +57,11 @@ final class TestGlass: @unchecked Sendable {
     var drawables: [TestDrawable] { withLock { made } }
     var onGlass: TestDrawable? { withLock { shown.map { made[$0] } } }
     /// What was drawn has been handed over: Metal does that on a thread of
-    /// its own.
+    /// its own, and on GitHub's Macs it once took longer than half a second.
     @MainActor
     func handedOver() async throws {
-        for _ in 0..<500 where drawables.contains(where: { $0.presentations.isEmpty }) {
+        for _ in 0..<20_000 {
+            guard drawables.contains(where: { $0.presentations.isEmpty }) else { return }
             try await Task.sleep(nanoseconds: 1_000_000)
         }
     }

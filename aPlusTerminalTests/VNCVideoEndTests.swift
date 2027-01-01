@@ -55,7 +55,7 @@ final class VNCVideoEndTests: XCTestCase {
     }
 
     private func waitUntil(_ message: String, line: UInt = #line, _ condition: () -> Bool) async throws {
-        for _ in 0..<300 where !condition() { try await Task.sleep(nanoseconds: 5_000_000) }
+        for _ in 0..<4_000 where !condition() { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertTrue(condition(), message, line: line)
     }
 
